@@ -199,11 +199,16 @@ def build_organize_combined_text(
     project_root: Path,
     target_info: Dict[str, Any],
     summary_text: str,
+    output_dir: Optional[Path] = None,
 ) -> str:
     """対象ディレクトリ1件の階層整理指示プロンプト・最新要約バンドル・直下ファイル一覧を統合する。"""
     rel_dir = str(target_info["rel_dir"])
     allow_rename = bool(target_info.get("allow_rename"))
-    default_prompt = load_default_prompt(project_root)
+    default_prompt = load_default_prompt(
+        project_root,
+        output_dir=output_dir,
+        include_constraints=False,
+    )
     organize_prompt = build_dir_organize_prompt(
         default_prompt=default_prompt,
         target_rel_dir=rel_dir,
@@ -215,6 +220,7 @@ def build_organize_combined_text(
         total_target_files=int(target_info["total_target_files"]),
         batch_index=int(target_info.get("batch_index") or 1),
         project_root=project_root,
+        output_dir=output_dir,
     )
     prompt_and_summary = format_summary_prompt_text(organize_prompt, summary_text)
     files_section = _format_target_dir_files_section(rel_dir, list(target_info.get("direct_files") or []))

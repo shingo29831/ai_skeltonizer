@@ -12,6 +12,9 @@ PATCH_HANDOFF_STOP_SIGNAL = "[AISKEL-NO-DEFECTS]"
 NO_OUTPUT_STOP_SIGNAL = "[AISKEL-DONE]"
 STOP_SIGNALS: Tuple[str, ...] = (PATCH_HANDOFF_STOP_SIGNAL, NO_OUTPUT_STOP_SIGNAL)
 TASK_HANDOFF_TAG = "task_handoff"
+PROJECT_CONSTRAINTS_SECTION_TITLE = "=== プロジェクト固有制約（書き込みパス・分割対象） ==="
+WRITE_POLICY_CONSTRAINTS_HEADER = "### Write Path Policy Constraints"
+SPLIT_TARGETS_CONSTRAINTS_HEADER = "### Split Target Files & Bloat Thresholds"
 
 _OUTPUT_FLOW_SECTION_RE = re.compile(
     r"^(?P<indent>[ \t]*)2\.[ \t]*コード修正・出力フロー[^\n]*\n[\s\S]*?(?=^(?P=indent)3\.[ \t]|\Z)",
@@ -162,7 +165,10 @@ _REVIEW_PATCH_FORMAT_RULES = f"""2. 修正パッチ出力フォーマット (ais
   - 外枠バッククォートを内部コードより多くし、最末尾に `{_COMMIT_OPEN}Conventional Commits形式(50字以内){_COMMIT_CLOSE}` を配置する。"""
 
 _CORE_ENGINEERING_RULES_TAIL = """3. 設計・分割と aiskel メタデータ規約
-- ファイル肥大化（目安500行）時は自律的に別ファイルへ分割せよ。
+- **書き込みパスポリシー（ホワイトリスト／ブラックリスト）厳守**:
+  - `### Write Path Policy Constraints` が提示されている場合、ブラックリスト（Denied）対象パスへの変更・作成・削除・移動の提案およびパッチ出力を絶対に行わないこと。
+  - ホワイトリスト（Allowed）が設定されている場合は、ホワイトリスト対象パスのみに変更・作業を限定すること（両方指定時はブラックリストを最優先して除外）。
+- ファイル肥大化（目安500行）時は自律的に別ファイルへ分割せよ。`### Split Target Files & Bloat Thresholds` が提示されている場合は、提示された分割対象ファイルの分割・整理を優先検討し、閾値を超過させないこと（ただし書き込み禁止対象には変更を加えないこと）。
 - ファイル過密・階層構造整理時はモードE（`移動:` / `名前変更:`）で責務別ディレクトリへ整理し、関連インポート参照も同一パッチ内で整合更新せよ。
 - 新規・分割作成時の記述規約:
   1. ファイル冒頭: `\"\"\"Module: @role: 【責務の簡潔な自然文】\"\"\"`

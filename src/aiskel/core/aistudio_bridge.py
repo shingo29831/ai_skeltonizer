@@ -256,7 +256,7 @@ class AiskelBridgeServer:
 
     def get_prompt_payload(self, pattern: str = PromptPattern.DEFAULT.value) -> Tuple[int, Dict[str, object]]:
         """指定パターンに対応する自動貼り付け用プロンプト文字列を返す。"""
-        return get_prompt_response(self.project_root, pattern)
+        return get_prompt_response(self.project_root, pattern, output_dir=self.output_dir)
 
     def handle_summary_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """最新のプロジェクト要約バンドルと指定パターンのプロンプトを取得し統合テキストを返す。"""

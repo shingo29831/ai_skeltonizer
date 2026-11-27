@@ -4,9 +4,23 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-from .aistudio_prompt_rules import NO_OUTPUT_STOP_SIGNAL, PATCH_HANDOFF_STOP_SIGNAL
+from .aistudio_prompt_rules import (
+    NO_OUTPUT_STOP_SIGNAL,
+    PATCH_HANDOFF_STOP_SIGNAL,
+    PROJECT_CONSTRAINTS_SECTION_TITLE,
+    SPLIT_TARGETS_CONSTRAINTS_HEADER,
+    WRITE_POLICY_CONSTRAINTS_HEADER,
+)
 
 _PROMPT_FILE_NAME = "prompts.txt"
+_PROJECT_CONSTRAINTS_PLACEHOLDER = "{{PROJECT_CONSTRAINTS}}"
+_WRITE_POLICY_CONSTRAINTS_PLACEHOLDER = "{{WRITE_POLICY_CONSTRAINTS}}"
+_SPLIT_TARGETS_CONSTRAINTS_PLACEHOLDER = "{{SPLIT_TARGETS_CONSTRAINTS}}"
+
+_INJECTED_CONSTRAINTS_SECTION_RE = re.compile(
+    rf"^{re.escape(PROJECT_CONSTRAINTS_SECTION_TITLE)}[ \t]*(?:\n[\s\S]*?)?(?=\n=== |\Z)",
+    re.MULTILINE,
+)
 
 _REQUIRED_BUILTIN_KEYS: Tuple[str, ...] = (
     "default",
@@ -103,6 +117,84 @@ def _render_template(template: str, replacements: Dict[str, str]) -> str:
     # 置換後の値に含まれる別プレースホルダへの再代入を防ぐため1パスで置換する
     pattern = re.compile("|".join(re.escape(key) for key in replacements))
     return pattern.sub(lambda match: replacements[match.group(0)], template)
+
+def build_prompt_constraints_section(
+    write_policy_text: str = "",
+    split_targets_text: str = "",
+    *,
+    include_header: bool = True,
+) -> str:
+    """書き込みパスポリシーと分割対象ファイル制約をプロンプト挿入用ブロックへ整形する。"""
+    sections = [s.strip() for s in (write_policy_text, split_targets_text) if s and s.strip()]
+    if not sections:
+        return ""
+    body = "\n\n".join(sections)
+    if not include_header:
+        return body
+    return f"{PROJECT_CONSTRAINTS_SECTION_TITLE}\n{body}"
+
+def strip_injected_prompt_constraints(prompt_text: str) -> str:
+    """プロンプトから自動挿入済みのプロジェクト固有制約セクションを除去する。"""
+    if not prompt_text or PROJECT_CONSTRAINTS_SECTION_TITLE not in prompt_text:
+        return prompt_text
+    cleaned = _INJECTED_CONSTRAINTS_SECTION_RE.sub("", prompt_text)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+def apply_prompt_constraints(
+    prompt_text: str,
+    *,
+    write_policy_text: str = "",
+    split_targets_text: str = "",
+) -> str:
+    """プロンプト内の制約プレースホルダ展開、または重複を避けた末尾への制約ブロック挿入を行う。"""
+    wp = (write_policy_text or "").strip()
+    sp = (split_targets_text or "").strip()
+
+    result = prompt_text or ""
+    has_combined_ph = _PROJECT_CONSTRAINTS_PLACEHOLDER in result
+    has_wp_ph = _WRITE_POLICY_CONSTRAINTS_PLACEHOLDER in result
+    has_sp_ph = _SPLIT_TARGETS_CONSTRAINTS_PLACEHOLDER in result
+
+    if has_combined_ph or has_wp_ph or has_sp_ph:
+        replacements: Dict[str, str] = {}
+        if has_combined_ph:
+            # なぜ必要か: 統合プレースホルダと個別プレースホルダ併用時の重複展開を防ぐため
+            wp_for_combined = "" if has_wp_ph else wp
+            sp_for_combined = "" if has_sp_ph else sp
+            replacements[_PROJECT_CONSTRAINTS_PLACEHOLDER] = build_prompt_constraints_section(
+                wp_for_combined,
+                sp_for_combined,
+            )
+            wp_remaining = ""
+            sp_remaining = ""
+        else:
+            wp_remaining = wp
+            sp_remaining = sp
+        if has_wp_ph:
+            replacements[_WRITE_POLICY_CONSTRAINTS_PLACEHOLDER] = wp
+            wp_remaining = ""
+        if has_sp_ph:
+            replacements[_SPLIT_TARGETS_CONSTRAINTS_PLACEHOLDER] = sp
+            sp_remaining = ""
+        result = _render_template(result, replacements)
+        result = re.sub(r"\n{3,}", "\n\n", result).strip()
+        wp = wp_remaining
+        sp = sp_remaining
+
+    # 既に同一制約セクションが含まれている場合は二重挿入を防止する
+    if wp and WRITE_POLICY_CONSTRAINTS_HEADER in result:
+        wp = ""
+    if sp and SPLIT_TARGETS_CONSTRAINTS_HEADER in result:
+        sp = ""
+
+    extra_block = build_prompt_constraints_section(wp, sp)
+    if not extra_block:
+        return result
+
+    base = result.rstrip()
+    if not base:
+        return extra_block
+    return f"{base}\n\n{extra_block}"
 
 def _parse_prompt_sections(raw_text: str) -> Dict[str, str]:
     sections: Dict[str, str] = {}

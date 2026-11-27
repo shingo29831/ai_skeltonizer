@@ -2,7 +2,7 @@
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
 from .aistudio_auto_organize import (
@@ -40,10 +40,11 @@ DEFAULT_NEW_CHAT_URL = "https://aistudio.google.com/prompts/new_chat"
 def get_prompt_response(
     project_root: Path,
     pattern: str = PromptPattern.DEFAULT.value,
+    output_dir: Optional[Path] = None,
 ) -> Tuple[int, Dict[str, object]]:
     """指定パターンに対応する自動貼り付け用プロンプト文字列を返す。"""
     try:
-        prompt_text = load_prompt_for_pattern(project_root, pattern)
+        prompt_text = load_prompt_for_pattern(project_root, pattern, output_dir=output_dir)
     except ValueError as e:
         return int(HTTPStatus.BAD_REQUEST), {
             "ok": False,
@@ -79,8 +80,13 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         if isinstance(raw_pattern, str) and raw_pattern.strip()
         else PromptPattern.DEFAULT.value
     )
+    bridge_output_dir = getattr(bridge, "output_dir", None)
     try:
-        requested_prompt_text = load_prompt_for_pattern(bridge.project_root, pattern)
+        requested_prompt_text = load_prompt_for_pattern(
+            bridge.project_root,
+            pattern,
+            output_dir=bridge_output_dir,
+        )
     except ValueError as e:
         return int(HTTPStatus.BAD_REQUEST), {
             "ok": False,
@@ -122,7 +128,11 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 prompt_text = (
                     requested_prompt_text
                     if pattern.lower() == PromptPattern.DISCOVERY.value
-                    else load_prompt_for_pattern(bridge.project_root, PromptPattern.DISCOVERY)
+                    else load_prompt_for_pattern(
+                        bridge.project_root,
+                        PromptPattern.DISCOVERY,
+                        output_dir=bridge_output_dir,
+                    )
                 )
                 index_text = build_directory_index_text(
                     bridge.project_root,
@@ -209,10 +219,16 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
     if target_err is not None or target_info is None:
         return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": target_err or "対象ファイル指定が不正です"}
 
+    bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
             summary_text = load_project_summary_text(bridge.project_root)
-            combined_text = build_split_combined_text(bridge.project_root, target_info, summary_text)
+            combined_text = build_split_combined_text(
+                bridge.project_root,
+                target_info,
+                summary_text,
+                output_dir=bridge_output_dir,
+            )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
                 "ok": False,
@@ -267,10 +283,16 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
     if parsed_url.scheme.lower() != "https" or (parsed_url.hostname or "").lower() != "aistudio.google.com":
         new_chat_url = DEFAULT_NEW_CHAT_URL
 
+    bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
             summary_text = load_project_summary_text(bridge.project_root)
-            combined_text = build_split_combined_text(bridge.project_root, target_info, summary_text)
+            combined_text = build_split_combined_text(
+                bridge.project_root,
+                target_info,
+                summary_text,
+                output_dir=bridge_output_dir,
+            )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
                 "ok": False,
@@ -375,10 +397,16 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         }
 
     allow_rename = bool(target_info["allow_rename"])
+    bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
             summary_text = load_project_summary_text(bridge.project_root)
-            combined_text = build_organize_combined_text(bridge.project_root, target_info, summary_text)
+            combined_text = build_organize_combined_text(
+                bridge.project_root,
+                target_info,
+                summary_text,
+                output_dir=bridge_output_dir,
+            )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
                 "ok": False,
@@ -448,10 +476,16 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
         new_chat_url = DEFAULT_NEW_CHAT_URL
 
     allow_rename = bool(target_info["allow_rename"])
+    bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
             summary_text = load_project_summary_text(bridge.project_root)
-            combined_text = build_organize_combined_text(bridge.project_root, target_info, summary_text)
+            combined_text = build_organize_combined_text(
+                bridge.project_root,
+                target_info,
+                summary_text,
+                output_dir=bridge_output_dir,
+            )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
                 "ok": False,

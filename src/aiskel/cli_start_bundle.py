@@ -254,7 +254,11 @@ def copy_start_bundle_or_discovery_index(
             custom_policy_path=policy_path,
         )
         index_text = index_path.read_text(encoding="utf-8")
-        discovery_prompt = load_prompt_for_pattern(project_root, PromptPattern.DISCOVERY)
+        discovery_prompt = load_prompt_for_pattern(
+            project_root,
+            PromptPattern.DISCOVERY,
+            output_dir=output_dir,
+        )
         combined = format_summary_prompt_text(discovery_prompt, index_text)
     except Exception as e:
         print(f"⚠ 2段階探索インデックスの生成に失敗したため通常バンドルへフォールバックします: {e}", file=sys.stderr)

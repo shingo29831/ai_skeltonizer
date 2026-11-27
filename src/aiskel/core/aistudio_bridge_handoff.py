@@ -592,7 +592,13 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
 
         bridge._handoff_manager.record_detected_patch(response_text, tab_id=req_tab_id)
         next_remaining = remaining_before - 1
-        review_prompt = load_prompt_for_pattern(bridge.project_root, PromptPattern.PATCH_REVIEW)
+        # なぜ必要か: 設定推論時はallowed_write_paths外のconfig.json更新自体をレビューAIが拒否しないようにするため
+        review_prompt = load_prompt_for_pattern(
+            bridge.project_root,
+            PromptPattern.PATCH_REVIEW,
+            output_dir=getattr(bridge, "output_dir", None),
+            include_constraints=not bool(config_infer_target),
+        )
         if config_infer_target:
             config_note = (
                 f"=== 設定ファイル推論モード補足 ({config_infer_target}) ===\n"

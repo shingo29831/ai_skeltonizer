@@ -91,9 +91,18 @@ def handle_discovery_handoff(
                 "message": f"指定されたディレクトリ・ファイルが見つかりませんでした: {missing_list}",
             }
 
+        bridge_output_dir = getattr(bridge, "output_dir", None)
         try:
-            discovery_prompt = load_prompt_for_pattern(bridge.project_root, PromptPattern.DISCOVERY)
-            second_stage_prompt = load_prompt_for_pattern(bridge.project_root, PromptPattern.DEFAULT)
+            discovery_prompt = load_prompt_for_pattern(
+                bridge.project_root,
+                PromptPattern.DISCOVERY,
+                output_dir=bridge_output_dir,
+            )
+            second_stage_prompt = load_prompt_for_pattern(
+                bridge.project_root,
+                PromptPattern.DEFAULT,
+                output_dir=bridge_output_dir,
+            )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
                 "ok": False,

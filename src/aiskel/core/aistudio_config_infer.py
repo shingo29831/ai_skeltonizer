@@ -107,12 +107,17 @@ def build_config_infer_combined_text(
     """設定ファイル作成専用プロンプト・プロジェクト要約・ai_meta/config.json を統合して返す。"""
     config_path, rel_path = resolve_target_config_file(project_root, output_dir)
     config_section, config_exists = _format_config_file_section(config_path, rel_path)
-    default_prompt = load_default_prompt(project_root)
+    default_prompt = load_default_prompt(
+        project_root,
+        output_dir=output_dir,
+        include_constraints=False,
+    )
     infer_prompt = build_config_infer_prompt(
         default_prompt=default_prompt,
         target_rel_path=rel_path,
         config_exists=config_exists,
         project_root=project_root,
+        output_dir=output_dir,
     )
     prompt_and_summary = format_summary_prompt_text(infer_prompt, summary_text)
     combined = f"{prompt_and_summary}\n\n{config_section}" if prompt_and_summary else config_section

@@ -9,6 +9,7 @@ from ..aistudio_command import (
     find_task_handoff_line_indices,
     parse_aiskel_copy_placeholder_args,
 )
+from ..aistudio_prompt_loader import strip_injected_prompt_constraints
 from ..aistudio_prompts import (
     NO_OUTPUT_STOP_SIGNAL,
     PATCH_HANDOFF_STOP_SIGNAL,
@@ -465,6 +466,10 @@ def extract_original_user_request(user_prompt_text: str, discovery_prompt: str =
     prompt_trimmed = (discovery_prompt or "").replace("\r\n", "\n").strip()
     if prompt_trimmed and prompt_trimmed in cleaned:
         cleaned = cleaned.replace(prompt_trimmed, "")
+    else:
+        prompt_base = strip_injected_prompt_constraints(prompt_trimmed)
+        if prompt_base and prompt_base in cleaned:
+            cleaned = cleaned.replace(prompt_base, "")
     # ユーザー本文中のタグ言及で原文が欠落しないようRole見出し付きブロックを優先除去する
     role_prefix = r"\[AISKEL-DISCOVERY\]\s*Role:[ \t]*エキスパートソフトウェアエンジニア（調査・設計フェーズ）"
     next_cleaned = re.sub(
@@ -490,7 +495,8 @@ def extract_original_user_request(user_prompt_text: str, discovery_prompt: str =
             "",
             cleaned,
         )
-    cleaned = re.sub(r"\n{3,}", "\n\n", next_cleaned).strip()
+    cleaned = strip_injected_prompt_constraints(next_cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned
 
 def format_discovery_handoff_text(

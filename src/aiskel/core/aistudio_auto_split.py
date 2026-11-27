@@ -158,10 +158,15 @@ def build_split_combined_text(
     project_root: Path,
     target_info: Dict[str, Any],
     summary_text: str,
+    output_dir: Optional[Path] = None,
 ) -> str:
     """対象ファイル1件の分割指示プロンプト・最新プロジェクト要約バンドル・対象ファイル本文を統合する。"""
     rel_path = str(target_info["rel_path"])
-    default_prompt = load_default_prompt(project_root)
+    default_prompt = load_default_prompt(
+        project_root,
+        output_dir=output_dir,
+        include_constraints=False,
+    )
     split_prompt = build_file_split_prompt(
         default_prompt=default_prompt,
         target_rel_path=rel_path,
@@ -172,6 +177,7 @@ def build_split_combined_text(
         file_index=int(target_info["file_index"]),
         total_files=int(target_info["total_files"]),
         project_root=project_root,
+        output_dir=output_dir,
     )
     prompt_and_summary = format_summary_prompt_text(split_prompt, summary_text)
     target_code_section = _format_split_target_code_section(project_root, rel_path)

@@ -408,7 +408,11 @@ def prepare_task_combined_text(
         if raw_prev_handoff.strip()
         else ""
     )
-    second_stage_prompt = load_prompt_for_pattern(project_root, PromptPattern.DEFAULT)
+    second_stage_prompt = load_prompt_for_pattern(
+        project_root,
+        PromptPattern.DEFAULT,
+        output_dir=output_dir,
+    )
     combined_text = format_discovery_handoff_text(
         second_stage_prompt,
         scoped_bundle_text,

@@ -2,6 +2,9 @@
 from pathlib import Path
 from typing import Optional, Tuple, Union
 
+from ..prompt_constraints import format_split_targets_prompt, load_split_target_info_from_meta
+from ..write_path_policy import format_write_path_policy_prompt
+from ..write_path_policy_loader import load_write_path_policy_from_meta
 from .aistudio_prompt_loader import (
     _DEFAULT_PROMPT_FILENAMES,
     _DISCOVERY_PROMPT_FILENAMES,
@@ -21,6 +24,8 @@ from .aistudio_prompt_loader import (
     _read_prompt_file_bytes,
     _render_template,
     _unescape_prompt_tokens,
+    apply_prompt_constraints,
+    strip_injected_prompt_constraints,
 )
 from .aistudio_prompt_rules import (
     NO_OUTPUT_STOP_SIGNAL,
@@ -47,8 +52,52 @@ from .aistudio_prompt_rules import (
 
 BUILTIN_DEFAULT_PROMPT: str = _load_builtin_sections()["default"]
 
+def _resolve_prompt_constraints_texts(
+    project_root: Optional[Path],
+    *,
+    output_dir: Optional[Path] = None,
+    include_constraints: bool = True,
+    include_write_policy: bool = True,
+    include_split_targets: bool = True,
+    write_policy_text: Optional[str] = None,
+    split_targets_text: Optional[str] = None,
+) -> Tuple[str, str]:
+    if not include_constraints:
+        return "", ""
+    resolved_wp = write_policy_text
+    resolved_sp = split_targets_text
+    if project_root is not None and (
+        (include_write_policy and resolved_wp is None)
+        or (include_split_targets and resolved_sp is None)
+    ):
+        resolved_root = project_root.resolve()
+        policy = load_write_path_policy_from_meta(resolved_root, output_dir)
+        if include_write_policy and resolved_wp is None:
+            resolved_wp = format_write_path_policy_prompt(policy)
+        if include_split_targets and resolved_sp is None:
+            split_info = load_split_target_info_from_meta(
+                project_root=resolved_root,
+                output_dir=output_dir,
+                write_policy=policy,
+                respect_write_policy=True,
+            )
+            resolved_sp = format_split_targets_prompt(
+                split_info,
+                include_rules_when_empty=True,
+            )
+    return (
+        (resolved_wp or "") if include_write_policy else "",
+        (resolved_sp or "") if include_split_targets else "",
+    )
 
-def load_default_prompt(project_root: Path) -> str:
+def load_default_prompt(
+    project_root: Path,
+    *,
+    output_dir: Optional[Path] = None,
+    include_constraints: bool = True,
+    write_policy_text: Optional[str] = None,
+    split_targets_text: Optional[str] = None,
+) -> str:
     """対象プロジェクトの設定ファイルまたは外部プロンプト定義ファイルからデフォルトプロンプトを読み込む。"""
     resolved = project_root.resolve()
     custom = _read_first_plain_or_section(
@@ -56,14 +105,31 @@ def load_default_prompt(project_root: Path) -> str:
         _DEFAULT_PROMPT_FILENAMES + _UNIFIED_PROMPT_FILENAMES,
         PromptPattern.DEFAULT.value,
     )
-    if custom is not None:
-        return custom
-    return _load_builtin_sections()["default"]
+    prompt_text = custom if custom is not None else _load_builtin_sections()["default"]
+    wp_text, sp_text = _resolve_prompt_constraints_texts(
+        resolved,
+        output_dir=output_dir,
+        include_constraints=include_constraints,
+        include_write_policy=True,
+        include_split_targets=True,
+        write_policy_text=write_policy_text,
+        split_targets_text=split_targets_text,
+    )
+    return apply_prompt_constraints(
+        prompt_text,
+        write_policy_text=wp_text,
+        split_targets_text=sp_text,
+    )
 
 def build_patch_review_prompt(
     default_prompt: str,
     project_root: Optional[Path] = None,
     review_template_override: Optional[str] = None,
+    *,
+    output_dir: Optional[Path] = None,
+    include_constraints: bool = True,
+    write_policy_text: Optional[str] = None,
+    split_targets_text: Optional[str] = None,
 ) -> str:
     """デフォルトプロンプトの規約をベースに新規実装内容の欠陥指摘を依頼するレビュー専用プロンプトを組み立てる。"""
     builtin_sections = _load_builtin_sections()
@@ -81,7 +147,8 @@ def build_patch_review_prompt(
         project_sections.get("review_patch_format_rules") or builtin_sections["review_patch_format_rules"]
     )
 
-    stripped = (default_prompt or "").strip()
+    # なぜ必要か: 制約注入済みdefault_promptを渡されてもis_builtin判定や二重注入を防ぐため
+    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
     builtin_default = builtin_sections["default"].strip()
     is_builtin = (
         (not stripped)
@@ -112,7 +179,7 @@ def build_patch_review_prompt(
         base_rules = sanitized
         base_section = f"{header}\n{sanitized}"
 
-    return _render_template(
+    rendered = _render_template(
         review_template,
         {
             "{{STOP_SIGNAL}}": PATCH_HANDOFF_STOP_SIGNAL,
@@ -121,20 +188,48 @@ def build_patch_review_prompt(
             "{{BASE_RULES}}": base_rules,
         },
     )
+    wp_text, sp_text = _resolve_prompt_constraints_texts(
+        project_root,
+        output_dir=output_dir,
+        include_constraints=include_constraints,
+        include_write_policy=True,
+        include_split_targets=True,
+        write_policy_text=write_policy_text,
+        split_targets_text=split_targets_text,
+    )
+    return apply_prompt_constraints(
+        rendered,
+        write_policy_text=wp_text,
+        split_targets_text=sp_text,
+    )
 
 def list_prompt_patterns() -> Tuple[str, ...]:
     """利用可能なプロンプトパターン名一覧を返す。"""
     return tuple(p.value for p in PromptPattern)
 
-
-def load_prompt_for_pattern(project_root: Path, pattern: Union[PromptPattern, str]) -> str:
+def load_prompt_for_pattern(
+    project_root: Path,
+    pattern: Union[PromptPattern, str],
+    *,
+    output_dir: Optional[Path] = None,
+    include_constraints: bool = True,
+) -> str:
     """指定されたパターンに対応する専用プロンプト文字列を返す。"""
     raw_value = pattern.value if isinstance(pattern, PromptPattern) else str(pattern or "").strip().lower()
     if not raw_value or raw_value == PromptPattern.DEFAULT.value:
-        return load_default_prompt(project_root)
+        return load_default_prompt(
+            project_root,
+            output_dir=output_dir,
+            include_constraints=include_constraints,
+        )
 
     resolved = project_root.resolve()
     if raw_value == PromptPattern.PATCH_REVIEW.value:
+        base_default = load_default_prompt(
+            resolved,
+            output_dir=output_dir,
+            include_constraints=False,
+        )
         custom_review = _read_first_plain_or_section(
             resolved,
             _REVIEW_PROMPT_FILENAMES,
@@ -143,28 +238,61 @@ def load_prompt_for_pattern(project_root: Path, pattern: Union[PromptPattern, st
         if custom_review is not None:
             if "{{BASE_SECTION}}" in custom_review or "{{BASE_RULES}}" in custom_review:
                 return build_patch_review_prompt(
-                    load_default_prompt(resolved),
+                    base_default,
                     project_root=resolved,
                     review_template_override=custom_review,
+                    output_dir=output_dir,
+                    include_constraints=include_constraints,
                 )
-            return _render_template(
+            rendered_custom = _render_template(
                 custom_review,
                 {"{{STOP_SIGNAL}}": PATCH_HANDOFF_STOP_SIGNAL},
+            )
+            wp_text, sp_text = _resolve_prompt_constraints_texts(
+                resolved,
+                output_dir=output_dir,
+                include_constraints=include_constraints,
+                include_write_policy=True,
+                include_split_targets=True,
+            )
+            return apply_prompt_constraints(
+                rendered_custom,
+                write_policy_text=wp_text,
+                split_targets_text=sp_text,
             )
         project_sections = _load_project_sections(resolved)
         unified_review = project_sections.get(PromptPattern.PATCH_REVIEW.value)
         if unified_review is not None:
             if "{{BASE_SECTION}}" in unified_review or "{{BASE_RULES}}" in unified_review:
                 return build_patch_review_prompt(
-                    load_default_prompt(resolved),
+                    base_default,
                     project_root=resolved,
                     review_template_override=unified_review,
+                    output_dir=output_dir,
+                    include_constraints=include_constraints,
                 )
-            return _render_template(
+            rendered_unified = _render_template(
                 unified_review,
                 {"{{STOP_SIGNAL}}": PATCH_HANDOFF_STOP_SIGNAL},
             )
-        return build_patch_review_prompt(load_default_prompt(resolved), project_root=resolved)
+            wp_text, sp_text = _resolve_prompt_constraints_texts(
+                resolved,
+                output_dir=output_dir,
+                include_constraints=include_constraints,
+                include_write_policy=True,
+                include_split_targets=True,
+            )
+            return apply_prompt_constraints(
+                rendered_unified,
+                write_policy_text=wp_text,
+                split_targets_text=sp_text,
+            )
+        return build_patch_review_prompt(
+            base_default,
+            project_root=resolved,
+            output_dir=output_dir,
+            include_constraints=include_constraints,
+        )
 
     if raw_value == PromptPattern.DISCOVERY.value:
         custom_discovery = _read_first_plain_or_section(
@@ -180,9 +308,27 @@ def load_prompt_for_pattern(project_root: Path, pattern: Union[PromptPattern, st
                 "{{DONE_SIGNAL}}": NO_OUTPUT_STOP_SIGNAL,
             }
             if "{{BASE_RULES}}" in custom_discovery:
-                replacements["{{BASE_RULES}}"] = load_default_prompt(resolved)
-            return _render_template(custom_discovery, replacements)
-        return _load_builtin_sections()["discovery"]
+                replacements["{{BASE_RULES}}"] = load_default_prompt(
+                    resolved,
+                    output_dir=output_dir,
+                    include_constraints=False,
+                )
+            discovery_text = _render_template(custom_discovery, replacements)
+        else:
+            discovery_text = _load_builtin_sections()["discovery"]
+
+        wp_text, sp_text = _resolve_prompt_constraints_texts(
+            resolved,
+            output_dir=output_dir,
+            include_constraints=include_constraints,
+            include_write_policy=True,
+            include_split_targets=True,
+        )
+        return apply_prompt_constraints(
+            discovery_text,
+            write_policy_text=wp_text,
+            split_targets_text=sp_text,
+        )
 
     raise ValueError(f"未対応のプロンプトパターンです: {pattern}")
 
@@ -196,15 +342,19 @@ def build_file_split_prompt(
     file_index: int = 1,
     total_files: int = 1,
     project_root: Optional[Path] = None,
+    *,
+    output_dir: Optional[Path] = None,
+    include_constraints: bool = True,
+    write_policy_text: Optional[str] = None,
 ) -> str:
     """肥大化した単一ファイルを責務ごとに分割するための専用プロンプトを組み立てる。"""
     builtin_sections = _load_builtin_sections()
     project_sections = _load_project_sections(project_root)
     split_template = project_sections.get("file_split") or builtin_sections["file_split"]
 
-    stripped = (default_prompt or "").strip()
+    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
     base_rules = stripped if stripped else builtin_sections["default"]
-    return _render_template(
+    rendered = _render_template(
         split_template,
         {
             "{{TARGET_REL_PATH}}": target_rel_path,
@@ -216,6 +366,19 @@ def build_file_split_prompt(
             "{{TOTAL_FILES}}": str(total_files),
             "{{BASE_RULES}}": base_rules,
         },
+    )
+    wp_text, _ = _resolve_prompt_constraints_texts(
+        project_root,
+        output_dir=output_dir,
+        include_constraints=include_constraints,
+        include_write_policy=True,
+        include_split_targets=False,
+        write_policy_text=write_policy_text,
+    )
+    return apply_prompt_constraints(
+        rendered,
+        write_policy_text=wp_text,
+        split_targets_text="",
     )
 
 def build_dir_organize_prompt(
@@ -230,6 +393,9 @@ def build_dir_organize_prompt(
     total_target_files: int = 1,
     batch_index: int = 1,
     project_root: Optional[Path] = None,
+    output_dir: Optional[Path] = None,
+    include_constraints: bool = True,
+    write_policy_text: Optional[str] = None,
 ) -> str:
     """過密な単一ディレクトリを責務別サブディレクトリへ階層整理するための専用プロンプトを組み立てる。"""
     builtin_sections = _load_builtin_sections()
@@ -255,9 +421,9 @@ def build_dir_organize_prompt(
     # 移動先サブディレクトリ自体が閾値超過しないよう1バッチ上限を制限
     group_max = max(1, min(8, max_files - 1)) if max_files > 1 else 1
     group_min = 1 if group_max <= 2 else min(3, group_max)
-    stripped = (default_prompt or "").strip()
+    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
     base_rules = stripped if stripped else builtin_sections["default"]
-    return _render_template(
+    rendered = _render_template(
         organize_template,
         {
             "{{TARGET_DIR}}": target_rel_dir,
@@ -274,6 +440,19 @@ def build_dir_organize_prompt(
             "{{BASE_RULES}}": base_rules,
         },
     )
+    wp_text, _ = _resolve_prompt_constraints_texts(
+        project_root,
+        output_dir=output_dir,
+        include_constraints=include_constraints,
+        include_write_policy=True,
+        include_split_targets=False,
+        write_policy_text=write_policy_text,
+    )
+    return apply_prompt_constraints(
+        rendered,
+        write_policy_text=wp_text,
+        split_targets_text="",
+    )
 
 def build_config_infer_prompt(
     default_prompt: str,
@@ -281,6 +460,10 @@ def build_config_infer_prompt(
     *,
     config_exists: bool = True,
     project_root: Optional[Path] = None,
+    output_dir: Optional[Path] = None,
+    include_constraints: bool = False,
+    write_policy_text: Optional[str] = None,
+    split_targets_text: Optional[str] = None,
 ) -> str:
     """プロジェクトに最適な ai_meta/config.json を推論・更新するための専用プロンプトを組み立てる。"""
     builtin_sections = _load_builtin_sections()
@@ -292,13 +475,27 @@ def build_config_infer_prompt(
         if config_exists
         else "未存在のため新規作成"
     )
-    stripped = (default_prompt or "").strip()
+    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
     base_rules = stripped if stripped else builtin_sections["default"]
-    return _render_template(
+    rendered = _render_template(
         config_template,
         {
             "{{CONFIG_REL_PATH}}": target_rel_path,
             "{{CONFIG_STATUS_LABEL}}": status_label,
             "{{BASE_RULES}}": base_rules,
         },
+    )
+    wp_text, sp_text = _resolve_prompt_constraints_texts(
+        project_root,
+        output_dir=output_dir,
+        include_constraints=include_constraints,
+        include_write_policy=True,
+        include_split_targets=True,
+        write_policy_text=write_policy_text,
+        split_targets_text=split_targets_text,
+    )
+    return apply_prompt_constraints(
+        rendered,
+        write_policy_text=wp_text,
+        split_targets_text=sp_text,
     )
