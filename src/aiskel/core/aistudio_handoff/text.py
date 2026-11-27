@@ -461,8 +461,13 @@ def extract_original_user_request(user_prompt_text: str, discovery_prompt: str =
     raw = (user_prompt_text or "").replace("\r\n", "\n").strip()
     if not raw:
         return ""
-    cleaned = _DISCOVERY_INDEX_BLOCK_RE.sub("", raw)
-    cleaned = _DISCOVERY_MD_INDEX_RE.sub("\n", cleaned)
+    # なぜ必要か: インデックス先行削除で制約セクションと後続ユーザー要望が直結し誤消去されるのを防ぐため
+    index_marker = "__AISKEL_INDEX_BOUNDARY__"
+    while index_marker in raw:
+        index_marker += "_"
+    marker_line = f"=== {index_marker} ==="
+    cleaned = _DISCOVERY_INDEX_BLOCK_RE.sub(f"\n{marker_line}\n", raw)
+    cleaned = _DISCOVERY_MD_INDEX_RE.sub(f"\n{marker_line}\n", cleaned)
     prompt_trimmed = (discovery_prompt or "").replace("\r\n", "\n").strip()
     if prompt_trimmed and prompt_trimmed in cleaned:
         cleaned = cleaned.replace(prompt_trimmed, "")
@@ -496,6 +501,7 @@ def extract_original_user_request(user_prompt_text: str, discovery_prompt: str =
             cleaned,
         )
     cleaned = strip_injected_prompt_constraints(next_cleaned)
+    cleaned = cleaned.replace(marker_line, "")
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned
 
