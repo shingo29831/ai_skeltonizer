@@ -4,7 +4,11 @@ import sys
 from pathlib import Path
 from typing import Iterator, List, Optional, Sequence
 
-from .write_path_policy import WritePathMode, WritePathPolicy
+from .write_path_policy import (
+    WritePathMode,
+    WritePathPolicy,
+    format_write_path_policy_prompt,
+)
 from .write_path_policy_constants import (
     ALLOWED_WRITE_PATHS_KEYS,
     ALLOWED_WRITE_PATH_TXT_FILES,
@@ -153,6 +157,14 @@ def load_allowed_write_paths_from_meta(
     if policy.mode in (WritePathMode.DISABLED, WritePathMode.BLACKLIST):
         return []
     return policy.allow_paths
+
+def load_write_path_policy_constraints_text(
+    project_root: Path,
+    output_dir: Optional[Path] = None,
+) -> str:
+    """ai_meta設定からホワイトリスト／ブラックリスト制約のプロンプト用テキストを生成する。"""
+    policy = load_write_path_policy_from_meta(project_root, output_dir)
+    return format_write_path_policy_prompt(policy)
 
 def ensure_write_paths_sample_file(output_dir: Path, project_root: Path) -> Optional[Path]:
     """ai_meta内に書き込み可能パス指定方法のサンプルファイルが存在しない場合に出力する。"""

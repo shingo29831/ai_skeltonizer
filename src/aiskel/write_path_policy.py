@@ -370,3 +370,50 @@ class WritePathPolicy:
     def is_allowed(self, target_path: Path) -> bool:
         allowed, _ = self.check_path(target_path)
         return allowed
+
+    def format_prompt_constraints(self) -> str:
+        """現在有効なホワイトリスト／ブラックリスト設定をプロンプト制約文字列へ整形する。"""
+        return format_write_path_policy_prompt(self)
+
+def format_write_path_policy_prompt(policy: WritePathPolicy) -> str:
+    """有効なホワイトリスト／ブラックリスト設定をプロンプト埋め込み用の制約テキストへ整形する。"""
+    if not policy.is_active:
+        return ""
+
+    allow_items = list(
+        dict.fromkeys(p for p in (strip_matching_quotes(raw) for raw in policy.allow_patterns) if p)
+    )
+    deny_items = list(
+        dict.fromkeys(p for p in (strip_matching_quotes(raw) for raw in policy.deny_patterns) if p)
+    )
+
+    show_whitelist = policy.has_whitelist_rule
+    show_blacklist = policy.has_blacklist_rule and bool(deny_items)
+    if not show_whitelist and not show_blacklist:
+        return ""
+
+    lines: List[str] = ["### Write Path Policy Constraints"]
+    if show_whitelist and show_blacklist:
+        lines.append(
+            f"- Policy mode: {policy.mode.value} "
+            "(blacklist takes precedence over whitelist; applies to create, modify, move, and delete)"
+        )
+    else:
+        lines.append(
+            f"- Policy mode: {policy.mode.value} (applies to create, modify, move, and delete)"
+        )
+
+    if show_whitelist:
+        if allow_items:
+            lines.append("- Allowed write paths (whitelist — ONLY matching paths may be written):")
+            for item in allow_items:
+                lines.append(f"  - {item}")
+        else:
+            lines.append("- Allowed write paths (whitelist): (none — all write operations are blocked)")
+
+    if show_blacklist:
+        lines.append("- Denied write paths (blacklist — MUST NOT be written):")
+        for item in deny_items:
+            lines.append(f"  - {item}")
+
+    return "\n".join(lines)
