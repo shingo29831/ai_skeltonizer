@@ -1,4 +1,6 @@
 """Module: @role: Google AI Studioブリッジ連携用のブラウザ拡張機能ポップアップUI(HTML/JS)を生成する。"""
+from .popup_ui import build_popup_html, build_popup_js
+
 
 
 def build_popup_html() -> str:
@@ -709,3 +711,9 @@ def build_popup_js() -> str:
         "refreshBtn.addEventListener('click', () => refresh());\n"
         "refresh();\n"
     )
+
+
+"""Module: @role: Google AI Studioブリッジ連携用のブラウザ拡張機能ポップアップUI(HTML/JS)の公開ファサードを提供する。"""
+
+
+__all__ = ["build_popup_html", "build_popup_js"]
