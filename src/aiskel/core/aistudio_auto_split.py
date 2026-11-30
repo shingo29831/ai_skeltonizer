@@ -1,9 +1,14 @@
 """Module: @role: 自動分割モード向けの肥大化ファイル抽出・対象検証・プロンプト統合を担当する。"""
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..config import load_bloat_config_from_meta
+from .aistudio_bridge_types import (
+    EMPTY_SPLIT_SELECTION_MESSAGE,
+    extract_target_selection_filter,
+    normalize_target_rel_path,
+)
 from .aistudio_handoff import format_summary_prompt_text
 from .aistudio_prompts import build_file_split_prompt, load_default_prompt
 from .bloat_detector import (
@@ -20,9 +25,29 @@ def _resolve_positive_threshold(value: Optional[int], default: int) -> int:
         return int(value)
     return default
 
+def filter_bloat_targets_by_selection(
+    bloated: List[BloatFileInfo],
+    selected_files: Optional[Sequence[str]],
+    project_root: Optional[Path] = None,
+) -> List[BloatFileInfo]:
+    """選択された相対パス一覧に一致する肥大化ファイルのみへ絞り込む。"""
+    if selected_files is None:
+        return list(bloated)
+    if len(selected_files) == 0:
+        return []
+    selected_set: Set[str] = set()
+    for raw in selected_files:
+        norm, err = normalize_target_rel_path(raw, project_root=project_root, allow_dot=False)
+        if err is None and norm is not None:
+            selected_set.add(norm)
+    if not selected_set:
+        return []
+    return [item for item in bloated if item.rel_path in selected_set]
+
 def collect_bloat_targets_sorted_by_size(
     project_root: Path,
     output_dir: Optional[Path] = None,
+    selected_files: Optional[Sequence[str]] = None,
 ) -> Tuple[List[BloatFileInfo], int, int]:
     """aiskel b と同一基準で肥大化ファイルを検出し、ファイルサイズ(文字数→行数)降順で返す。"""
     resolved_root = project_root.resolve()
@@ -36,6 +61,8 @@ def collect_bloat_targets_sorted_by_size(
         max_chars=max_chars,
         exclude_paths=meta_excludes,
     )
+    if selected_files is not None:
+        bloated = filter_bloat_targets_by_selection(bloated, selected_files, project_root=resolved_root)
     bloated.sort(key=lambda item: (item.chars, item.lines), reverse=True)
     return bloated, max_lines, max_chars
 
@@ -44,9 +71,11 @@ def format_bloat_targets_payload(
     bloated: List[BloatFileInfo],
     max_lines: int,
     max_chars: int,
+    *,
+    selected_files: Optional[Sequence[str]] = None,
 ) -> Dict[str, object]:
     """検出した肥大化ファイル群をブリッジAPI応答用の辞書へ整形する。"""
-    return {
+    result: Dict[str, object] = {
         "ok": True,
         "project_root": str(project_root.resolve()),
         "max_lines": max_lines,
@@ -62,6 +91,11 @@ def format_bloat_targets_payload(
             for item in bloated
         ],
     }
+    if selected_files is not None:
+        matched_paths = [item.rel_path for item in bloated]
+        result["selected_files"] = matched_paths
+        result["target_files"] = matched_paths
+    return result
 
 def _parse_positive_int(raw: object, default: int) -> int:
     if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
@@ -74,7 +108,15 @@ def validate_split_target_request(
     output_dir: Optional[Path] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """分割リクエスト内の対象ファイルパスと各種メトリクスを検証・正規化する。"""
+    selection, sel_err = extract_target_selection_filter(payload, project_root, allow_dot=False)
+    if sel_err is not None:
+        return None, sel_err
+    if selection.is_empty_selection:
+        return None, EMPTY_SPLIT_SELECTION_MESSAGE
+
     raw_target = payload.get("target_file")
+    if raw_target is None and selection.provided and selection.items:
+        raw_target = selection.items[0]
     if not isinstance(raw_target, str) or not raw_target.strip():
         return None, "target_file を文字列で指定してください"
     if "\x00" in raw_target or "\n" in raw_target or "\r" in raw_target:
@@ -97,6 +139,9 @@ def validate_split_target_request(
         return None, f"分割対象ファイルが存在しません: {clean_target}"
 
     rel_path = resolved_target.relative_to(resolved_root).as_posix()
+    if selection.provided and rel_path not in selection.to_set():
+        return None, f"選択対象に含まれていないファイルです: {rel_path}"
+
     metrics = count_file_metrics(resolved_target)
 
     meta_lines, meta_chars, _ = load_bloat_config_from_meta(resolved_root, output_dir)
@@ -111,8 +156,14 @@ def validate_split_target_request(
         chars = _parse_positive_int(payload.get("chars"), 1)
     max_lines = _parse_positive_int(payload.get("max_lines"), default_max_lines)
     max_chars = _parse_positive_int(payload.get("max_chars"), default_max_chars)
-    total_files = _parse_positive_int(payload.get("total_files"), 1)
-    file_index = max(1, min(total_files, _parse_positive_int(payload.get("file_index"), 1)))
+    default_total_files = len(selection.items) if selection.provided else 1
+    default_file_index = (
+        selection.items.index(rel_path) + 1
+        if (selection.provided and rel_path in selection.items)
+        else 1
+    )
+    total_files = _parse_positive_int(payload.get("total_files"), default_total_files)
+    file_index = max(1, min(total_files, _parse_positive_int(payload.get("file_index"), default_file_index)))
 
     return {
         "rel_path": rel_path,

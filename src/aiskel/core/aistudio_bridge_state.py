@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .aistudio_bridge_types import (
     MAX_COMMAND_KIND_CHARS,
@@ -37,6 +37,26 @@ class TabBindingInfo:
     tab_title: str
     tab_url: str
     bound_at: str
+
+@dataclass(frozen=True)
+class TargetSelectionState:
+    """自動分割・階層整理等の候補一覧および選択対象ファイル状態を保持する。"""
+
+    mode: str
+    candidates: Tuple[str, ...] = ()
+    selected_files: Tuple[str, ...] = ()
+    selection_provided: bool = False
+    updated_at: str = ""
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "mode": self.mode,
+            "candidates": list(self.candidates),
+            "selected_files": list(self.selected_files),
+            "target_files": list(self.selected_files),
+            "selection_provided": self.selection_provided,
+            "updated_at": self.updated_at,
+        }
 
 
 class CommandExecutionTracker:
@@ -108,6 +128,7 @@ class TabBindingManager:
         self._lock = threading.Lock()
         self._binding: Optional[TabBindingInfo] = None
         self._execution_tracker = CommandExecutionTracker()
+        self._target_selections: Dict[str, TargetSelectionState] = {}
 
     @classmethod
     def _normalize_tab_id(cls, raw_tab_id: Optional[str]) -> str:
@@ -172,6 +193,9 @@ class TabBindingManager:
             bound_at=datetime.now().isoformat(timespec="seconds"),
         )
         with self._lock:
+            # タブ切り替え時に旧タブの候補選択状態が残留するのを防ぐ
+            if self._binding is not None and self._binding.tab_id != normalized_id:
+                self._target_selections.clear()
             self._binding = info
             built = self._build_info_locked()
         return self._with_execution_status(built)
@@ -208,9 +232,47 @@ class TabBindingManager:
                 changed = False
             else:
                 self._binding = None
+                self._target_selections.clear()
                 built = self._build_info_locked()
                 changed = True
         return changed, self._with_execution_status(built)
+
+    def set_target_selection(
+        self,
+        mode: str,
+        *,
+        candidates: Optional[Sequence[str]] = None,
+        selected_files: Optional[Sequence[str]] = None,
+        selection_provided: bool = False,
+    ) -> Dict[str, object]:
+        """指定モードの候補一覧および選択対象ファイル状態を記録する。"""
+        clean_mode = sanitize_console_text(mode, MAX_COMMAND_KIND_CHARS) or "default"
+        state = TargetSelectionState(
+            mode=clean_mode,
+            candidates=tuple(str(item) for item in (candidates or ())),
+            selected_files=tuple(str(item) for item in (selected_files or ())),
+            selection_provided=bool(selection_provided),
+            updated_at=datetime.now().isoformat(timespec="seconds"),
+        )
+        with self._lock:
+            self._target_selections[clean_mode] = state
+        return state.to_dict()
+
+    def get_target_selection(self, mode: str) -> Optional[Dict[str, object]]:
+        """指定モードに保持されている選択対象ファイル状態を返す。"""
+        clean_mode = sanitize_console_text(mode, MAX_COMMAND_KIND_CHARS) or "default"
+        with self._lock:
+            state = self._target_selections.get(clean_mode)
+        return state.to_dict() if state is not None else None
+
+    def clear_target_selection(self, mode: Optional[str] = None) -> None:
+        """指定モード（未指定時は全モード）の選択対象ファイル状態をクリアする。"""
+        with self._lock:
+            if mode is None:
+                self._target_selections.clear()
+            else:
+                clean_mode = sanitize_console_text(mode, MAX_COMMAND_KIND_CHARS) or "default"
+                self._target_selections.pop(clean_mode, None)
 
     def validate_execute_payload(self, payload: Dict[str, object]) -> Optional[str]:
         """実行リクエストが紐づけ済みタブと整合するか検証し、不整合時は理由メッセージを返す。"""

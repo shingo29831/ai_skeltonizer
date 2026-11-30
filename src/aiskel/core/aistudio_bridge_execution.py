@@ -24,10 +24,15 @@ from .aistudio_bridge_shell import (
 )
 from .aistudio_bridge_state import bridge_command_scope
 from .aistudio_bridge_types import (
+    EMPTY_ORGANIZE_SELECTION_MESSAGE,
+    EMPTY_SPLIT_SELECTION_MESSAGE,
+    SELECTED_DIRS_PAYLOAD_KEYS,
+    SELECTED_FILES_PAYLOAD_KEYS,
     BridgeCommandKind,
     BridgeExecutionResult,
     TeeTextIO,
     extract_error_detail,
+    extract_target_selection_filter,
     normalize_system_exit_code,
 )
 from .aistudio_command import (
@@ -64,6 +69,34 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             message=tab_error,
             skipped=True,
         )
+
+    for keys, empty_msg in (
+        (SELECTED_FILES_PAYLOAD_KEYS, EMPTY_SPLIT_SELECTION_MESSAGE),
+        (SELECTED_DIRS_PAYLOAD_KEYS, EMPTY_ORGANIZE_SELECTION_MESSAGE),
+    ):
+        selection, sel_err = extract_target_selection_filter(
+            payload,
+            bridge.project_root,
+            keys=keys,
+            allow_dot=True,
+        )
+        if sel_err is not None:
+            return int(HTTPStatus.BAD_REQUEST), BridgeExecutionResult(
+                ok=False,
+                exit_code=1,
+                command="",
+                argv=(),
+                message=sel_err,
+            )
+        if selection.is_empty_selection:
+            return int(HTTPStatus.BAD_REQUEST), BridgeExecutionResult(
+                ok=False,
+                exit_code=1,
+                command="",
+                argv=(),
+                message=empty_msg,
+                skipped=True,
+            )
 
     commands = bridge._normalize_incoming_commands(payload)
     if not commands:

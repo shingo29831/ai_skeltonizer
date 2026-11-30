@@ -2,10 +2,12 @@
 import io
 import threading
 import time
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from http import HTTPStatus
-from typing import Any, Dict, List, Optional, TextIO, Tuple
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, List, Optional, Set, TextIO, Tuple
 from urllib.parse import urlsplit
 
 MAX_PAYLOAD_BYTES = 65536
@@ -16,7 +18,14 @@ MAX_ERROR_DETAIL_CHARS = 240
 MAX_COMMAND_KIND_CHARS = 64
 MAX_RUNNING_COMMAND_CHARS = 240
 MAX_PATCH_HANDOFF_MAX_TABS = 999
+MAX_SELECTED_TARGET_ITEMS = 5000
+DEFAULT_NEW_CHAT_URL = "https://aistudio.google.com/prompts/new_chat"
+SELECTED_FILES_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_files", "target_files")
+SELECTED_DIRS_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_dirs", "target_dirs")
+EMPTY_SPLIT_SELECTION_MESSAGE = "実行対象ファイルが1件も選択されていません"
+EMPTY_ORGANIZE_SELECTION_MESSAGE = "実行対象の整理候補が1件も選択されていません"
 ALLOWED_EXTENSION_SCHEMES = frozenset({"chrome-extension", "moz-extension", "edge-extension"})
+_TARGET_PATH_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 class BridgeCommandKind(str, Enum):
     """ブリッジ上で実行されるコマンド種別を表す列挙型。"""
@@ -222,3 +231,115 @@ def resolve_target_title_keywords(binding_manager: Any, payload: Dict[str, objec
     if len(normalized) >= 4:
         return (normalized,)
     return ("google ai studio", "aistudio")
+
+@dataclass(frozen=True)
+class TargetSelectionFilter:
+    """リクエストペイロードから抽出された選択対象候補一覧を保持する。"""
+
+    provided: bool = False
+    items: Tuple[str, ...] = ()
+
+    @property
+    def is_empty_selection(self) -> bool:
+        return self.provided and len(self.items) == 0
+
+    def to_set(self) -> Set[str]:
+        return set(self.items)
+
+def normalize_target_rel_path(
+    raw_path: str,
+    project_root: Optional[Path] = None,
+    *,
+    allow_dot: bool = False,
+) -> Tuple[Optional[str], Optional[str]]:
+    """選択対象として渡された相対パスをPOSIX相対パスへ検証・正規化する。"""
+    if not isinstance(raw_path, str):
+        return None, "選択対象パスを文字列で指定してください"
+    if _TARGET_PATH_CONTROL_RE.search(raw_path):
+        return None, "選択対象パスに不正な制御文字が含まれています"
+    cleaned = raw_path.strip()
+    if not cleaned:
+        return None, "選択対象パスに空文字列は指定できません"
+    if cleaned.startswith("\\\\") or Path(cleaned).is_absolute():
+        return None, f"選択対象パスはプロジェクトルートからの相対パスで指定してください: {cleaned}"
+
+    posix_raw = cleaned.replace("\\", "/")
+    if posix_raw.startswith("/") or Path(posix_raw).is_absolute():
+        return None, f"選択対象パスはプロジェクトルートからの相対パスで指定してください: {cleaned}"
+
+    collapsed = re.sub(r"/+", "/", posix_raw)
+    stripped = collapsed.rstrip("/")
+    if not stripped:
+        return None, f"不正な選択対象パスです: {cleaned}"
+    while stripped.startswith("./"):
+        stripped = stripped[2:]
+    if not stripped or stripped == ".":
+        if allow_dot:
+            return ".", None
+        return None, f"不正な選択対象パスです: {cleaned}"
+
+    pure = PurePosixPath(stripped)
+    if pure.is_absolute() or ".." in pure.parts:
+        return None, f"プロジェクト外のパスは選択対象に指定できません: {cleaned}"
+    if len(pure.parts) > 0 and len(pure.parts[0]) >= 2 and pure.parts[0][1] == ":":
+        return None, f"選択対象パスはプロジェクトルートからの相対パスで指定してください: {cleaned}"
+
+    normalized = pure.as_posix()
+    if project_root is not None:
+        resolved_root = project_root.resolve()
+        try:
+            resolved_target = (resolved_root / normalized).resolve()
+        except OSError:
+            return None, f"選択対象パスの解決に失敗しました: {cleaned}"
+        if not resolved_target.is_relative_to(resolved_root):
+            return None, f"プロジェクト外のパスは選択対象に指定できません: {cleaned}"
+        rel = resolved_target.relative_to(resolved_root).as_posix()
+        if rel == ".":
+            return (".", None) if allow_dot else (None, f"不正な選択対象パスです: {cleaned}")
+        return rel, None
+
+    return normalized, None
+
+def extract_target_selection_filter(
+    payload: Dict[str, object],
+    project_root: Optional[Path] = None,
+    *,
+    keys: Tuple[str, ...] = SELECTED_FILES_PAYLOAD_KEYS,
+    allow_dot: bool = False,
+) -> Tuple[TargetSelectionFilter, Optional[str]]:
+    """ペイロードから選択対象リストを抽出・検証し、(TargetSelectionFilter, エラー文言)を返す。"""
+    matched_key: Optional[str] = None
+    raw_value: object = None
+    for key in keys:
+        if key in payload and payload.get(key) is not None:
+            matched_key = key
+            raw_value = payload.get(key)
+            break
+
+    if matched_key is None:
+        return TargetSelectionFilter(provided=False, items=()), None
+
+    if not isinstance(raw_value, (list, tuple, set)):
+        return TargetSelectionFilter(provided=True, items=()), f"{matched_key} は配列で指定してください"
+
+    # set入力時の先頭フォールバック順序を決定的に保つためソートして扱う
+    raw_list = sorted(raw_value, key=str) if isinstance(raw_value, set) else list(raw_value)
+    if len(raw_list) > MAX_SELECTED_TARGET_ITEMS:
+        return (
+            TargetSelectionFilter(provided=True, items=()),
+            f"{matched_key} の指定件数が上限({MAX_SELECTED_TARGET_ITEMS})を超えています",
+        )
+
+    normalized_items: List[str] = []
+    seen: Set[str] = set()
+    for entry in raw_list:
+        if not isinstance(entry, str):
+            return TargetSelectionFilter(provided=True, items=()), f"{matched_key} の要素はすべて文字列で指定してください"
+        norm, err = normalize_target_rel_path(entry, project_root=project_root, allow_dot=allow_dot)
+        if err is not None or norm is None:
+            return TargetSelectionFilter(provided=True, items=()), err or f"{matched_key} のパスが不正です"
+        if norm not in seen:
+            seen.add(norm)
+            normalized_items.append(norm)
+
+    return TargetSelectionFilter(provided=True, items=tuple(normalized_items)), None
