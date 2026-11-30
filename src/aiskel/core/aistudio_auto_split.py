@@ -5,7 +5,9 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..config import load_bloat_config_from_meta
 from .aistudio_bridge_types import (
+    DEFAULT_ALLOW_REORGANIZE,
     EMPTY_SPLIT_SELECTION_MESSAGE,
+    extract_allow_reorganize_option,
     extract_target_selection_filter,
     normalize_target_rel_path,
 )
@@ -106,8 +108,18 @@ def validate_split_target_request(
     project_root: Path,
     payload: Dict[str, object],
     output_dir: Optional[Path] = None,
+    *,
+    default_allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """分割リクエスト内の対象ファイルパスと各種メトリクスを検証・正規化する。"""
+    reorg_opt, reorg_err = extract_allow_reorganize_option(
+        payload,
+        default=default_allow_reorganize,
+        required=False,
+    )
+    if reorg_err is not None:
+        return None, reorg_err
+
     selection, sel_err = extract_target_selection_filter(payload, project_root, allow_dot=False)
     if sel_err is not None:
         return None, sel_err
@@ -173,6 +185,7 @@ def validate_split_target_request(
         "max_chars": max_chars,
         "file_index": file_index,
         "total_files": total_files,
+        "allow_reorganize": reorg_opt.allow_reorganize,
     }, None
 
 def _read_split_target_text(target_path: Path) -> str:

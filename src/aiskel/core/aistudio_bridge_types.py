@@ -19,7 +19,9 @@ MAX_COMMAND_KIND_CHARS = 64
 MAX_RUNNING_COMMAND_CHARS = 240
 MAX_PATCH_HANDOFF_MAX_TABS = 999
 MAX_SELECTED_TARGET_ITEMS = 5000
+DEFAULT_ALLOW_REORGANIZE = False
 DEFAULT_NEW_CHAT_URL = "https://aistudio.google.com/prompts/new_chat"
+ALLOW_REORGANIZE_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_reorganize",)
 SELECTED_FILES_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_files", "target_files")
 SELECTED_DIRS_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_dirs", "target_dirs")
 EMPTY_SPLIT_SELECTION_MESSAGE = "実行対象ファイルが1件も選択されていません"
@@ -343,3 +345,80 @@ def extract_target_selection_filter(
             normalized_items.append(norm)
 
     return TargetSelectionFilter(provided=True, items=tuple(normalized_items)), None
+
+@dataclass(frozen=True)
+class ReorganizeOptionValue:
+    """ペイロードから抽出された階層構造・ファイル名変更許可設定を保持する。"""
+
+    provided: bool = False
+    allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "provided": self.provided,
+            "allow_reorganize": self.allow_reorganize,
+        }
+
+def extract_allow_reorganize_option(
+    payload: Dict[str, object],
+    *,
+    default: bool = DEFAULT_ALLOW_REORGANIZE,
+    required: bool = False,
+    keys: Tuple[str, ...] = ALLOW_REORGANIZE_PAYLOAD_KEYS,
+) -> Tuple[ReorganizeOptionValue, Optional[str]]:
+    """ペイロードから階層構造・ファイル名変更許可フラグを抽出・検証し、(ReorganizeOptionValue, エラー文言)を返す。"""
+    matched_key: Optional[str] = None
+    raw_value: object = None
+    for key in keys:
+        if key in payload and payload.get(key) is not None:
+            matched_key = key
+            raw_value = payload.get(key)
+            break
+
+    default_flag = default if isinstance(default, bool) else DEFAULT_ALLOW_REORGANIZE
+    if matched_key is None:
+        if required:
+            key_label = keys[0] if keys else "allow_reorganize"
+            return (
+                ReorganizeOptionValue(provided=False, allow_reorganize=default_flag),
+                f"{key_label} を真偽値で指定してください",
+            )
+        return ReorganizeOptionValue(provided=False, allow_reorganize=default_flag), None
+
+    if not isinstance(raw_value, bool):
+        return (
+            ReorganizeOptionValue(provided=True, allow_reorganize=default_flag),
+            f"{matched_key} を真偽値で指定してください",
+        )
+
+    return ReorganizeOptionValue(provided=True, allow_reorganize=raw_value), None
+
+def parse_optional_bool_query_param(
+    raw_value: Optional[str],
+    *,
+    name: str = "allow_reorganize",
+) -> Tuple[Optional[bool], Optional[str]]:
+    """クエリ文字列の真偽値パラメータを検証・変換する。"""
+    if raw_value is None or not raw_value.strip():
+        return None, None
+    low = raw_value.strip().lower()
+    if low in ("true", "1", "yes", "on"):
+        return True, None
+    if low in ("false", "0", "no", "off"):
+        return False, None
+    return None, f"{name} を真偽値で指定してください"
+
+def resolve_bridge_allow_reorganize(bridge: Any) -> bool:
+    """ブリッジまたは状態マネージャから現在の階層構造・ファイル名変更許可フラグを安全に取得する。"""
+    getter = getattr(bridge, "get_allow_reorganize", None)
+    if callable(getter):
+        val = getter()
+        if isinstance(val, bool):
+            return val
+    binding_manager = getattr(bridge, "_binding_manager", None)
+    bm_getter = getattr(binding_manager, "get_allow_reorganize", None)
+    if callable(bm_getter):
+        val = bm_getter()
+        if isinstance(val, bool):
+            return val
+    return DEFAULT_ALLOW_REORGANIZE

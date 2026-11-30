@@ -13,13 +13,17 @@ from .aistudio_bridge_handoff_create import (
     DEFAULT_NEW_CHAT_URL,
     handle_handoff_create,
 )
-from .aistudio_bridge_types import MAX_PATCH_HANDOFF_MAX_TABS
+from .aistudio_bridge_types import (
+    MAX_PATCH_HANDOFF_MAX_TABS,
+    extract_allow_reorganize_option,
+)
 
 __all__ = [
     "DEFAULT_NEW_CHAT_URL",
     "get_patch_handoff_max_tabs",
     "set_patch_handoff_max_tabs",
     "handle_handoff_max_tabs",
+    "handle_reorganize_option",
     "run_terminal_auto_apply",
     "handle_handoff_create",
     "handle_handoff_claim",
@@ -68,6 +72,21 @@ def handle_handoff_max_tabs(bridge: Any, payload: Dict[str, object]) -> Tuple[in
     info = bridge.set_patch_handoff_max_tabs(raw_val)
     timestamp = datetime.now().strftime("%H:%M:%S")
     print(f"\n[{timestamp}] ⚙ パッチ自動新タブ上限を変更しました: {raw_val} 回", flush=True)
+    return int(HTTPStatus.OK), info
+
+def handle_reorganize_option(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+    """ブラウザUI等からの階層構造・ファイル名変更許可設定の変更リクエストを検証・反映する。"""
+    opt, err = extract_allow_reorganize_option(payload, required=True)
+    if err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": err}
+    _, tab_err = bridge._validate_optional_tab_id(payload, required=False)
+    if tab_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": tab_err}
+
+    info = bridge.set_allow_reorganize(opt.allow_reorganize)
+    timestamp = datetime.now().strftime("%H:%M:%S")
+    label = "許可" if opt.allow_reorganize else "禁止"
+    print(f"\n[{timestamp}] ⚙ 階層構造・ファイル名変更許可を変更しました: {label}", flush=True)
     return int(HTTPStatus.OK), info
 
 def handle_handoff_claim(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:

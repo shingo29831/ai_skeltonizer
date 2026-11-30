@@ -14,7 +14,12 @@ from .aistudio_bridge_task_prompts import (
     handle_split_handoff,
     handle_split_prompt,
 )
-from .aistudio_bridge_types import DEFAULT_NEW_CHAT_URL
+from .aistudio_bridge_types import (
+    DEFAULT_ALLOW_REORGANIZE,
+    DEFAULT_NEW_CHAT_URL,
+    extract_allow_reorganize_option,
+    resolve_bridge_allow_reorganize,
+)
 from .aistudio_config_infer import (
     build_config_infer_combined_text,
     load_project_summary_for_config_infer,
@@ -50,8 +55,15 @@ def get_prompt_response(
     project_root: Path,
     pattern: str = PromptPattern.DEFAULT.value,
     output_dir: Optional[Path] = None,
+    *,
+    allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
 ) -> Tuple[int, Dict[str, object]]:
     """指定パターンに対応する自動貼り付け用プロンプト文字列を返す。"""
+    if not isinstance(allow_reorganize, bool):
+        return int(HTTPStatus.BAD_REQUEST), {
+            "ok": False,
+            "message": "allow_reorganize を真偽値で指定してください",
+        }
     try:
         prompt_text = load_prompt_for_pattern(project_root, pattern, output_dir=output_dir)
     except ValueError as e:
@@ -64,6 +76,7 @@ def get_prompt_response(
     return int(HTTPStatus.OK), {
         "ok": True,
         "pattern": normalized,
+        "allow_reorganize": allow_reorganize,
         "prompt": prompt_text,
         "available_patterns": list(list_prompt_patterns()),
     }
@@ -83,6 +96,15 @@ def _normalize_two_stage_param(raw_val: object) -> object:
 
 def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
     """最新のプロジェクト要約バンドル(または2段階探索インデックス)と指定パターンのプロンプトを取得し統合テキストを返す。"""
+    reorg_opt, reorg_err = extract_allow_reorganize_option(
+        payload,
+        default=resolve_bridge_allow_reorganize(bridge),
+        required=False,
+    )
+    if reorg_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": reorg_err}
+    allow_reorganize = reorg_opt.allow_reorganize
+
     raw_pattern = payload.get("pattern")
     pattern = (
         str(raw_pattern).strip()
@@ -158,6 +180,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 "ok": True,
                 "pattern": PromptPattern.DISCOVERY.value,
                 "two_stage_used": True,
+                "allow_reorganize": allow_reorganize,
                 "full_tokens": full_tokens,
                 "index_tokens": index_tokens,
                 "prompt": prompt_text,
@@ -171,6 +194,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         "ok": True,
         "pattern": pattern.lower(),
         "two_stage_used": False,
+        "allow_reorganize": allow_reorganize,
         "full_tokens": full_tokens,
         "index_tokens": full_tokens,
         "prompt": requested_prompt_text,

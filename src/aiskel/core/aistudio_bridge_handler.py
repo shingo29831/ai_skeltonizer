@@ -5,10 +5,39 @@ import socket
 import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from .aistudio_bridge_state import sanitize_console_text
+from .aistudio_bridge_types import (
+    extract_allow_reorganize_option,
+    parse_optional_bool_query_param,
+    resolve_bridge_allow_reorganize,
+)
+
+# (allow_empty, use_handoff_max_bytes, bridge_method_name, error_prefix)
+_JSON_POST_ROUTES: Dict[str, Tuple[bool, bool, str, str]] = {
+    "/api/handoff": (False, True, "_dispatch_handoff_payload", "パッチ引き継ぎ処理中にエラーが発生しました"),
+    "/api/handoff/claim": (True, False, "handle_handoff_claim", "引き継ぎ取得処理中にエラーが発生しました"),
+    "/api/handoff/ack": (True, False, "handle_handoff_ack", "引き継ぎ完了通知処理中にエラーが発生しました"),
+    "/api/reorganize": (False, False, "handle_reorganize_option_payload", "階層構造・ファイル名変更許可設定の更新中にエラーが発生しました"),
+    "/api/handoff/max_tabs": (False, False, "handle_handoff_max_tabs_payload", "自動新タブ上限更新中にエラーが発生しました"),
+    "/api/trigger_run": (True, False, "_dispatch_trigger_run_payload", "自動Run送信処理中にエラーが発生しました"),
+    "/api/summary_prompt": (True, False, "_dispatch_summary_prompt_payload", "要約・プロンプト取得中にエラーが発生しました"),
+    "/api/bloat/targets": (True, False, "_dispatch_bloat_targets_payload", "自動分割対象取得中にエラーが発生しました"),
+    "/api/split/prompt": (False, False, "_dispatch_split_prompt_payload", "自動分割プロンプト取得中にエラーが発生しました"),
+    "/api/split/handoff": (False, False, "_dispatch_split_handoff_payload", "自動分割引き継ぎ処理中にエラーが発生しました"),
+    "/api/organize/targets": (True, False, "_dispatch_organize_targets_payload", "階層整理対象取得中にエラーが発生しました"),
+    "/api/organize/prompt": (False, False, "_dispatch_organize_prompt_payload", "階層整理プロンプト取得中にエラーが発生しました"),
+    "/api/organize/handoff": (False, False, "_dispatch_organize_handoff_payload", "階層整理引き継ぎ処理中にエラーが発生しました"),
+    "/api/config/prompt": (True, False, "_dispatch_config_prompt_payload", "設定推論プロンプト取得中にエラーが発生しました"),
+    "/api/config/handoff": (True, False, "_dispatch_config_handoff_payload", "設定推論引き継ぎ処理中にエラーが発生しました"),
+    "/api/tasks/advance": (True, False, "_dispatch_tasks_advance_payload", "次タスク進行処理中にエラーが発生しました"),
+    "/api/tasks/consume_open": (True, False, "_dispatch_tasks_consume_open_payload", "保留タスク引き継ぎ取得中にエラーが発生しました"),
+    "/api/tasks/clear": (True, False, "_dispatch_tasks_clear_payload", "タスクキュー破棄中にエラーが発生しました"),
+    "/api/tasks/no_patch": (True, True, "_dispatch_tasks_no_patch_payload", "パッチ未出力完了処理中にエラーが発生しました"),
+    "/api/run_command": (False, False, "handle_run_command_payload", "コマンド実行中にエラーが発生しました"),
+}
 
 _BRIDGE_LANDING_HTML = (
     "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'>"
@@ -195,6 +224,7 @@ def build_bridge_request_handler_class(
                                 "unbind": "/api/unbind",
                                 "prompt": "/api/prompt",
                                 "summary_prompt": "/api/summary_prompt",
+                                "reorganize": "/api/reorganize",
                                 "handoff_max_tabs": "/api/handoff/max_tabs",
                                 "bloat_targets": "/api/bloat/targets",
                                 "split_prompt": "/api/split/prompt",
@@ -240,13 +270,32 @@ def build_bridge_request_handler_class(
                     },
                 )
                 return
+            if req_path == "/api/reorganize":
+                if not self._verify_access():
+                    return
+                self._send_json(
+                    int(HTTPStatus.OK),
+                    {
+                        "ok": True,
+                        "allow_reorganize": resolve_bridge_allow_reorganize(bridge),
+                    },
+                )
+                return
             if req_path == "/api/prompt":
                 if not self._verify_access():
                     return
                 query = parse_qs(urlsplit(self.path).query)
                 pattern = (query.get("pattern") or ["default"])[0]
+                raw_allow = (query.get("allow_reorganize") or [None])[0]
+                allow_reorganize, allow_err = parse_optional_bool_query_param(raw_allow, name="allow_reorganize")
+                if allow_err is not None:
+                    self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": allow_err})
+                    return
                 try:
-                    status_code, body = bridge.get_prompt_payload(pattern)
+                    if allow_reorganize is None:
+                        status_code, body = bridge.get_prompt_payload(pattern)
+                    else:
+                        status_code, body = bridge.get_prompt_payload(pattern, allow_reorganize=allow_reorganize)
                     self._send_json(status_code, body)
                 except Exception as e:
                     print(f"✖ プロンプト取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
@@ -294,29 +343,39 @@ def build_bridge_request_handler_class(
                         {"ok": False, "message": "only_if_unbound を真偽値で指定してください"},
                     )
                     return
+                opt_reorg, reorg_err = extract_allow_reorganize_option(payload, required=False)
+                if reorg_err is not None:
+                    self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": reorg_err})
+                    return
                 only_if_unbound = raw_only_if_unbound
                 newly_bound = True
+                bind_kwargs: Dict[str, object] = {
+                    "tab_id": raw_tab_id,
+                    "tab_title": str(payload.get("tab_title") or ""),
+                    "tab_url": str(payload.get("tab_url") or ""),
+                }
+                if handoff_id is not None:
+                    bind_kwargs["handoff_id"] = handoff_id
+                if opt_reorg.provided:
+                    bind_kwargs["allow_reorganize"] = opt_reorg.allow_reorganize
                 try:
                     if only_if_unbound:
-                        newly_bound, info = bridge.bind_tab_if_unbound(
-                            tab_id=raw_tab_id,
-                            tab_title=str(payload.get("tab_title") or ""),
-                            tab_url=str(payload.get("tab_url") or ""),
-                            handoff_id=handoff_id,
-                        )
-                    elif handoff_id is not None:
-                        info = bridge.bind_tab(
-                            tab_id=raw_tab_id,
-                            tab_title=str(payload.get("tab_title") or ""),
-                            tab_url=str(payload.get("tab_url") or ""),
-                            handoff_id=handoff_id,
-                        )
+                        newly_bound, info = bridge.bind_tab_if_unbound(**bind_kwargs)
                     else:
-                        info = bridge.bind_tab(
-                            tab_id=raw_tab_id,
-                            tab_title=str(payload.get("tab_title") or ""),
-                            tab_url=str(payload.get("tab_url") or ""),
-                        )
+                        info = bridge.bind_tab(**bind_kwargs)
+                except TypeError:
+                    # 旧シグネチャのテストダブル等でallow_reorganize引数未対応時の後方互換フォールバック
+                    bind_kwargs.pop("allow_reorganize", None)
+                    try:
+                        if only_if_unbound:
+                            newly_bound, info = bridge.bind_tab_if_unbound(**bind_kwargs)
+                        else:
+                            info = bridge.bind_tab(**bind_kwargs)
+                    except ValueError as e:
+                        self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
+                        return
+                    if opt_reorg.provided and newly_bound and hasattr(bridge, "set_allow_reorganize"):
+                        info = bridge.set_allow_reorganize(opt_reorg.allow_reorganize)
                 except ValueError as e:
                     self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
                     return
@@ -349,262 +408,22 @@ def build_bridge_request_handler_class(
                 self._send_json(int(HTTPStatus.OK), info)
                 return
 
-            if req_path == "/api/handoff":
+            route = _JSON_POST_ROUTES.get(req_path)
+            if route is not None:
+                allow_empty, use_handoff_limit, method_name, error_prefix = route
                 if not self._verify_access():
                     return
-                payload = self._read_json_body(allow_empty=False, max_bytes=max_handoff_payload_bytes)
+                payload = self._read_json_body(
+                    allow_empty=allow_empty,
+                    max_bytes=max_handoff_payload_bytes if use_handoff_limit else None,
+                )
                 if payload is None:
                     return
                 try:
-                    status_code, body = bridge._dispatch_handoff_payload(payload)
+                    status_code, body = getattr(bridge, method_name)(payload)
                     self._send_json(status_code, body)
                 except Exception as e:
-                    print(f"✖ パッチ引き継ぎ処理中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/handoff/claim":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                status_code, body = bridge.handle_handoff_claim(payload)
-                self._send_json(status_code, body)
-                return
-
-            if req_path == "/api/handoff/ack":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                status_code, body = bridge.handle_handoff_ack(payload)
-                self._send_json(status_code, body)
-                return
-
-            if req_path == "/api/handoff/max_tabs":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=False)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge.handle_handoff_max_tabs_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 自動新タブ上限更新中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/trigger_run":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_trigger_run_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 自動Run送信処理中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/summary_prompt":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_summary_prompt_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 要約・プロンプト取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/bloat/targets":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_bloat_targets_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 自動分割対象取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/split/prompt":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=False)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_split_prompt_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 自動分割プロンプト取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/split/handoff":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=False)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_split_handoff_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 自動分割引き継ぎ処理中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/organize/targets":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_organize_targets_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 階層整理対象取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/organize/prompt":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=False)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_organize_prompt_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 階層整理プロンプト取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/organize/handoff":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=False)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_organize_handoff_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 階層整理引き継ぎ処理中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/config/prompt":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_config_prompt_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 設定推論プロンプト取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/config/handoff":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_config_handoff_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 設定推論引き継ぎ処理中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/tasks/advance":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_tasks_advance_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 次タスク進行処理中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/tasks/consume_open":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_tasks_consume_open_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ 保留タスク引き継ぎ取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/tasks/clear":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_tasks_clear_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ タスクキュー破棄中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/tasks/no_patch":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True, max_bytes=max_handoff_payload_bytes)
-                if payload is None:
-                    return
-                try:
-                    status_code, body = bridge._dispatch_tasks_no_patch_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ パッチ未出力完了処理中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path == "/api/run_command":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=False)
-                if payload is None:
-                    return
-                try:
-                    # 外部サブプロセス待機でメインスレッドキューを占有しないようHTTPスレッドで直接実行
-                    status_code, body = bridge.handle_run_command_payload(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ コマンド実行中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+                    print(f"✖ {error_prefix}: {e}", file=sys.stderr, flush=True)
                     self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
                 return
 

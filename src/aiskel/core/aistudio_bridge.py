@@ -29,6 +29,7 @@ from .aistudio_bridge_handoff import (
     handle_handoff_claim as _handle_handoff_claim,
     handle_handoff_create as _handle_handoff_create,
     handle_handoff_max_tabs as _handle_handoff_max_tabs,
+    handle_reorganize_option as _handle_reorganize_option,
     run_terminal_auto_apply as _run_terminal_auto_apply_impl,
     set_patch_handoff_max_tabs as _set_patch_handoff_max_tabs,
 )
@@ -65,6 +66,7 @@ from .aistudio_no_patch_handoff import handle_tasks_no_patch as _handle_tasks_no
 from .aistudio_handoff.task_queue import load_pending_task_queue, summarize_task_title
 from .aistudio_bridge_types import (
     ALLOWED_EXTENSION_SCHEMES,
+    DEFAULT_ALLOW_REORGANIZE,
     EXECUTION_WAIT_TIMEOUT_SEC,
     MAX_DEDUP_HISTORY,
     MAX_ERROR_DETAIL_CHARS,
@@ -128,6 +130,7 @@ class AiskelBridgeServer:
         patch_handoff_max_tabs: Optional[int] = None,
         command_cwd: Optional[Path] = None,
         two_stage: Optional[bool] = None,
+        allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
     ) -> None:
         self.project_root = project_root.resolve()
         self.command_cwd = command_cwd.resolve() if command_cwd is not None else self.project_root
@@ -154,7 +157,14 @@ class AiskelBridgeServer:
             self._auto_run_mode = "enabled"
         else:
             self._auto_run_mode = "manual"
-        self._binding_manager = TabBindingManager(self.project_root, require_binding=require_tab_binding)
+        resolved_allow_reorg = DEFAULT_ALLOW_REORGANIZE if allow_reorganize is None else allow_reorganize
+        if not isinstance(resolved_allow_reorg, bool):
+            raise ValueError("allow_reorganize を真偽値で指定してください")
+        self._binding_manager = TabBindingManager(
+            self.project_root,
+            require_binding=require_tab_binding,
+            allow_reorganize=resolved_allow_reorg,
+        )
         self._handoff_manager = PatchHandoffManager()
         self._exec_lock = threading.Lock()
         self._shell_cmd_lock = threading.Lock()
@@ -206,8 +216,22 @@ class AiskelBridgeServer:
         """ブラウザUI等からの新規タブ自動作成上限回数の変更リクエストを検証・反映する。"""
         return _handle_handoff_max_tabs(self, payload)
 
+    def get_allow_reorganize(self) -> bool:
+        """現在の階層構造・ファイル名変更許可フラグを返す。"""
+        return self._binding_manager.get_allow_reorganize()
+
+    def set_allow_reorganize(self, allow_reorganize: bool) -> Dict[str, object]:
+        """階層構造・ファイル名変更許可フラグを更新し、最新の紐づけ情報を返す。"""
+        return self._enrich_binding_info(self._binding_manager.set_allow_reorganize(allow_reorganize))
+
+    def handle_reorganize_option_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """ブラウザUI等からの階層構造・ファイル名変更許可設定の変更リクエストを検証・反映する。"""
+        return _handle_reorganize_option(self, payload)
+
     def _enrich_binding_info(self, info: Dict[str, object]) -> Dict[str, object]:
         enriched = dict(info)
+        if not isinstance(enriched.get("allow_reorganize"), bool):
+            enriched["allow_reorganize"] = self.get_allow_reorganize()
         bound_tab_id = str(enriched.get("tab_id") or "") if enriched.get("bound") else ""
         is_auto_tab = self._handoff_manager.is_auto_generated_tab(bound_tab_id) if bound_tab_id else False
         # 自動生成タブはmanualモードでも自動送信ONで開始する
@@ -254,9 +278,25 @@ class AiskelBridgeServer:
         enriched["pending_task_handoff"] = self._handoff_manager.get_pending_external_task_handoff()
         return enriched
 
-    def get_prompt_payload(self, pattern: str = PromptPattern.DEFAULT.value) -> Tuple[int, Dict[str, object]]:
+    def get_prompt_payload(
+        self,
+        pattern: str = PromptPattern.DEFAULT.value,
+        *,
+        allow_reorganize: Optional[bool] = None,
+    ) -> Tuple[int, Dict[str, object]]:
         """指定パターンに対応する自動貼り付け用プロンプト文字列を返す。"""
-        return get_prompt_response(self.project_root, pattern, output_dir=self.output_dir)
+        if allow_reorganize is None:
+            resolved_allow = self.get_allow_reorganize()
+        elif isinstance(allow_reorganize, bool):
+            resolved_allow = allow_reorganize
+        else:
+            raise ValueError("allow_reorganize を真偽値で指定してください")
+        return get_prompt_response(
+            self.project_root,
+            pattern,
+            output_dir=self.output_dir,
+            allow_reorganize=resolved_allow,
+        )
 
     def handle_summary_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """最新のプロジェクト要約バンドルと指定パターンのプロンプトを取得し統合テキストを返す。"""
@@ -316,9 +356,16 @@ class AiskelBridgeServer:
         tab_title: str = "",
         tab_url: str = "",
         handoff_id: Optional[str] = None,
+        *,
+        allow_reorganize: Optional[bool] = None,
     ) -> Dict[str, object]:
         """指定されたブラウザタブをこのブリッジへ紐づける。"""
-        raw_info = self._binding_manager.bind(tab_id=tab_id, tab_title=tab_title, tab_url=tab_url)
+        raw_info = self._binding_manager.bind(
+            tab_id=tab_id,
+            tab_title=tab_title,
+            tab_url=tab_url,
+            allow_reorganize=allow_reorganize,
+        )
         # assign_tabで自動生成タブの残り回数を確定させてからbinding情報を拡張する
         if handoff_id:
             self._handoff_manager.assign_tab(handoff_id, str(raw_info.get("tab_id") or tab_id))
@@ -330,12 +377,15 @@ class AiskelBridgeServer:
         tab_title: str = "",
         tab_url: str = "",
         handoff_id: Optional[str] = None,
+        *,
+        allow_reorganize: Optional[bool] = None,
     ) -> Tuple[bool, Dict[str, object]]:
         """未紐づけの場合のみブラウザタブを紐づけ、(今回新規紐づけしたか, 紐づけ情報) を返す。"""
         newly_bound, raw_info = self._binding_manager.bind_if_unbound(
             tab_id=tab_id,
             tab_title=tab_title,
             tab_url=tab_url,
+            allow_reorganize=allow_reorganize,
         )
         if newly_bound and handoff_id:
             self._handoff_manager.assign_tab(handoff_id, str(raw_info.get("tab_id") or tab_id))
@@ -612,6 +662,7 @@ def run_bridge_server(
     patch_handoff_max_tabs: Optional[int] = None,
     command_cwd: Optional[Path] = None,
     two_stage: Optional[bool] = None,
+    allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
 ) -> int:
     """ローカルブリッジサーバーと拡張機能を準備し、ブラウザからの推論完了通知を待機する。"""
     if not project_root.exists() or not project_root.is_dir():
@@ -637,6 +688,7 @@ def run_bridge_server(
         patch_handoff_max_tabs=patch_handoff_max_tabs,
         command_cwd=command_cwd,
         two_stage=two_stage,
+        allow_reorganize=allow_reorganize,
     )
 
     return run_bridge_lifecycle(

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .aistudio_bridge_types import (
+    DEFAULT_ALLOW_REORGANIZE,
     MAX_COMMAND_KIND_CHARS,
     MAX_RUNNING_COMMAND_CHARS,
     BridgeCommandKind,
@@ -122,13 +123,21 @@ class CommandExecutionTracker:
 class TabBindingManager:
     """ブラウザタブの紐づけ・解除およびコマンド実行時のタブ一致検証をスレッドセーフに管理する。"""
 
-    def __init__(self, project_root: Path, require_binding: bool = False) -> None:
+    def __init__(
+        self,
+        project_root: Path,
+        require_binding: bool = False,
+        allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
+    ) -> None:
+        if not isinstance(allow_reorganize, bool):
+            raise ValueError("allow_reorganize を真偽値で指定してください")
         self.project_root = project_root.resolve()
         self.require_binding = require_binding
         self._lock = threading.Lock()
         self._binding: Optional[TabBindingInfo] = None
         self._execution_tracker = CommandExecutionTracker()
         self._target_selections: Dict[str, TargetSelectionState] = {}
+        self._allow_reorganize: bool = allow_reorganize
 
     @classmethod
     def _normalize_tab_id(cls, raw_tab_id: Optional[str]) -> str:
@@ -157,6 +166,7 @@ class TabBindingManager:
             "bound_at": binding.bound_at if binding is not None else None,
             "project_root": str(self.project_root),
             "project_name": sanitize_console_text(self.project_root.name, MAX_TAB_TITLE_CHARS),
+            "allow_reorganize": self._allow_reorganize,
         }
 
     def _with_execution_status(self, info: Dict[str, object]) -> Dict[str, object]:
@@ -177,14 +187,37 @@ class TabBindingManager:
         """現在のコマンド実行中状態を返す。"""
         return self._execution_tracker.get_status()
 
+    def get_allow_reorganize(self) -> bool:
+        """現在の階層構造・ファイル名変更許可フラグを返す。"""
+        with self._lock:
+            return self._allow_reorganize
+
+    def set_allow_reorganize(self, allow_reorganize: bool) -> Dict[str, object]:
+        """階層構造・ファイル名変更許可フラグを更新し、最新状態を返す。"""
+        if not isinstance(allow_reorganize, bool):
+            raise ValueError("allow_reorganize を真偽値で指定してください")
+        with self._lock:
+            self._allow_reorganize = allow_reorganize
+            built = self._build_info_locked()
+        return self._with_execution_status(built)
+
     def get_info(self) -> Dict[str, object]:
         """現在のタブ紐づけ状態を返す。"""
         with self._lock:
             info = self._build_info_locked()
         return self._with_execution_status(info)
 
-    def bind(self, tab_id: str, tab_title: str = "", tab_url: str = "") -> Dict[str, object]:
+    def bind(
+        self,
+        tab_id: str,
+        tab_title: str = "",
+        tab_url: str = "",
+        *,
+        allow_reorganize: Optional[bool] = None,
+    ) -> Dict[str, object]:
         """指定されたブラウザタブをこのブリッジへ紐づける。"""
+        if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
+            raise ValueError("allow_reorganize を真偽値で指定してください")
         normalized_id = self._normalize_tab_id(tab_id)
         info = TabBindingInfo(
             tab_id=normalized_id,
@@ -197,11 +230,22 @@ class TabBindingManager:
             if self._binding is not None and self._binding.tab_id != normalized_id:
                 self._target_selections.clear()
             self._binding = info
+            if allow_reorganize is not None:
+                self._allow_reorganize = allow_reorganize
             built = self._build_info_locked()
         return self._with_execution_status(built)
 
-    def bind_if_unbound(self, tab_id: str, tab_title: str = "", tab_url: str = "") -> Tuple[bool, Dict[str, object]]:
+    def bind_if_unbound(
+        self,
+        tab_id: str,
+        tab_title: str = "",
+        tab_url: str = "",
+        *,
+        allow_reorganize: Optional[bool] = None,
+    ) -> Tuple[bool, Dict[str, object]]:
         """未紐づけの場合のみ指定タブを紐づけ、(今回新規紐づけしたか, 最新状態) を返す。"""
+        if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
+            raise ValueError("allow_reorganize を真偽値で指定してください")
         normalized_id = self._normalize_tab_id(tab_id)
         info = TabBindingInfo(
             tab_id=normalized_id,
@@ -215,6 +259,8 @@ class TabBindingManager:
                 changed = False
             else:
                 self._binding = info
+                if allow_reorganize is not None:
+                    self._allow_reorganize = allow_reorganize
                 built = self._build_info_locked()
                 changed = True
         return changed, self._with_execution_status(built)

@@ -24,6 +24,7 @@ from .aistudio_bridge_types import (
     EMPTY_ORGANIZE_SELECTION_MESSAGE,
     EMPTY_SPLIT_SELECTION_MESSAGE,
     extract_target_selection_filter,
+    resolve_bridge_allow_reorganize,
 )
 from .aistudio_handoff import HandoffKind, load_project_summary_text
 
@@ -112,6 +113,7 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
         bridge.project_root,
         payload,
         output_dir=bridge.output_dir,
+        default_allow_reorganize=resolve_bridge_allow_reorganize(bridge),
     )
     if target_err is not None or target_info is None:
         body: Dict[str, object] = {"ok": False, "message": target_err or "対象ファイル指定が不正です"}
@@ -157,6 +159,7 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
     return int(HTTPStatus.OK), {
         "ok": True,
         "target_file": target_info["rel_path"],
+        "allow_reorganize": bool(target_info["allow_reorganize"]),
         "combined_text": combined_text,
     }
 
@@ -174,6 +177,7 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
         bridge.project_root,
         payload,
         output_dir=bridge.output_dir,
+        default_allow_reorganize=resolve_bridge_allow_reorganize(bridge),
     )
     if target_err is not None or target_info is None:
         body: Dict[str, object] = {"ok": False, "message": target_err or "対象ファイル指定が不正です"}
@@ -231,6 +235,7 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
         "handoff_id": handoff.handoff_id,
         "new_chat_url": handoff.new_chat_url,
         "target_file": target_info["rel_path"],
+        "allow_reorganize": bool(target_info["allow_reorganize"]),
         "message": "次ファイルの自動分割を新規タブへ引き継ぎます",
     }
 
@@ -317,6 +322,7 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         bridge.project_root,
         payload,
         output_dir=bridge.output_dir,
+        default_allow_reorganize=resolve_bridge_allow_reorganize(bridge),
     )
     if target_err is not None or target_info is None:
         body: Dict[str, object] = {"ok": False, "message": target_err or "対象ディレクトリ指定が不正です"}
@@ -330,6 +336,7 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             "skipped_empty": True,
             "target_dir": target_info["rel_dir"],
             "file_count": 0,
+            "allow_reorganize": bool(target_info["allow_reorganize"]),
             "message": f"対象ディレクトリ直下に整理対象ファイルが残っていません: {target_info['rel_dir']}",
         }
 
@@ -377,6 +384,7 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         "max_files": target_info["max_files"],
         "batch_index": target_info["batch_index"],
         "allow_rename": allow_rename,
+        "allow_reorganize": bool(target_info["allow_reorganize"]),
         "combined_text": combined_text,
     }
 
@@ -394,6 +402,7 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
         bridge.project_root,
         payload,
         output_dir=bridge.output_dir,
+        default_allow_reorganize=resolve_bridge_allow_reorganize(bridge),
     )
     if target_err is not None or target_info is None:
         body: Dict[str, object] = {"ok": False, "message": target_err or "対象ディレクトリ指定が不正です"}
@@ -467,5 +476,6 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
         "max_files": target_info["max_files"],
         "batch_index": target_info["batch_index"],
         "allow_rename": allow_rename,
+        "allow_reorganize": bool(target_info["allow_reorganize"]),
         "message": "階層整理の次ステップを新規タブへ引き継ぎます",
     }

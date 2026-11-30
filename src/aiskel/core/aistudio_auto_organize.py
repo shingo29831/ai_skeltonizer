@@ -7,10 +7,12 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from ..config import DEFAULT_ORGANIZE_MAX_FILES, load_organize_config_from_meta
 from .aistudio_auto_split import _parse_positive_int, _resolve_positive_threshold
 from .aistudio_bridge_types import (
+    DEFAULT_ALLOW_REORGANIZE,
     EMPTY_ORGANIZE_SELECTION_MESSAGE,
     SELECTED_DIRS_PAYLOAD_KEYS,
     SELECTED_FILES_PAYLOAD_KEYS,
     TargetSelectionFilter,
+    extract_allow_reorganize_option,
     extract_target_selection_filter,
     normalize_target_rel_path,
 )
@@ -296,8 +298,18 @@ def validate_organize_target_request(
     project_root: Path,
     payload: Dict[str, object],
     output_dir: Optional[Path] = None,
+    *,
+    default_allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """階層整理リクエスト内の対象ディレクトリパスと各種メトリクスを検証・正規化する。"""
+    reorg_opt, reorg_err = extract_allow_reorganize_option(
+        payload,
+        default=default_allow_reorganize,
+        required=False,
+    )
+    if reorg_err is not None:
+        return None, reorg_err
+
     resolved_root = project_root.resolve()
     dir_selection, file_selection, sel_err = extract_organize_selection_filters(payload, resolved_root)
     if sel_err is not None:
@@ -358,7 +370,13 @@ def validate_organize_target_request(
     dir_index = max(1, min(total_dirs, _parse_positive_int(payload.get("dir_index"), default_dir_index)))
     total_target_files = _parse_positive_int(payload.get("total_target_files"), max(1, len(direct_files)))
     batch_index = _parse_positive_int(payload.get("batch_index"), 1)
-    allow_rename = bool(payload.get("allow_rename"))
+    raw_allow_rename = payload.get("allow_rename")
+    if "allow_rename" in payload and raw_allow_rename is not None:
+        if not isinstance(raw_allow_rename, bool):
+            return None, "allow_rename を真偽値で指定してください"
+        allow_rename = raw_allow_rename
+    else:
+        allow_rename = reorg_opt.allow_reorganize
 
     return {
         "rel_dir": rel_dir,
@@ -370,6 +388,7 @@ def validate_organize_target_request(
         "total_target_files": total_target_files,
         "batch_index": batch_index,
         "allow_rename": allow_rename,
+        "allow_reorganize": reorg_opt.allow_reorganize,
     }, None
 
 def _format_target_dir_files_section(rel_dir: str, direct_files: List[Tuple[str, int, int]]) -> str:
