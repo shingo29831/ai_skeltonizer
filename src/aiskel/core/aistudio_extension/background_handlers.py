@@ -321,13 +321,11 @@ def build_background_handoff_handlers_js() -> str:
 
         "        : (message.type === 'AISKEL_CONFIG_HANDOFF' ? '/api/config/handoff' : '/api/handoff'));\n"
 
-        "    const payload = Object.assign({}, message.payload || {});\n"
-        "    const senderTabId = getSenderTabId(sender);\n"
-        "    if (senderTabId) payload.tab_id = senderTabId;\n"
+        "    const payload = buildForwardPayload(message, sender);\n"
         "    const finishCommand = beginLocalCommand({\n"
         "      command: describeHandoffCommand(message.type, payload),\n"
         "      kind: message.type.toLowerCase(),\n"
-        "      tab_id: senderTabId || '',\n"
+        "      tab_id: payload.tab_id || '',\n"
         "    });\n"
         "    bridgeRequest(apiPath, 'POST', payload)\n"
         "      .then((res) => {\n"
@@ -355,9 +353,7 @@ def build_background_handoff_handlers_js() -> str:
         "  }\n"
 
         "  if (message.type === 'AISKEL_NO_PATCH_TASK') {\n"
-        "    const payload = Object.assign({}, message.payload || {});\n"
-        "    const senderTabId = getSenderTabId(sender);\n"
-        "    if (senderTabId) payload.tab_id = senderTabId;\n"
+        "    const payload = buildForwardPayload(message, sender);\n"
         "    bridgeRequest('/api/tasks/no_patch', 'POST', payload)\n"
         "      .then((res) => {\n"
         "        const data = res.data || {};\n"
