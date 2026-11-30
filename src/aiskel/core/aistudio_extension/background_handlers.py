@@ -292,52 +292,38 @@ def build_background_handoff_handlers_js() -> str:
 
         "      suppressedAutoBindTabIds.delete(newTabIdStr);\n"
 
+        "      const syncSeq = reorganizeMutationSeq;\n"
         "      // 新規タブ側の早期AISKEL_TAKE_HANDOFFが/api/bind完了を待機できるよう先にPromiseを登録\n"
-
         "      const bindPromise = bridgeRequest('/api/bind', 'POST', {\n"
-
         "        tab_id: newTabIdStr,\n"
-
         "        tab_title: newTab.title || 'Google AI Studio',\n"
-
         "        tab_url: newTab.url || newTab.pendingUrl || targetUrl,\n"
-
         "        handoff_id: data.handoff_id,\n"
-
         "      });\n"
-
         "      pendingHandoffsByTab.set(newTabIdStr, { handoffId: data.handoff_id, bindPromise });\n"
-
         "      bindPromise\n"
-
-        "        .then((bindRes) => {\n"
-
+        "        .then(async (bindRes) => {\n"
         "          if (!bindRes || !bindRes.connected) {\n"
-
         "            pendingHandoffsByTab.delete(newTabIdStr);\n"
-
         "            sendResponse({\n"
-
         "              reachable: Boolean(bindRes && bindRes.reachable),\n"
-
         "              connected: false,\n"
-
         "              status: (bindRes && bindRes.status) || 500,\n"
-
         "              data: { ok: false, message: (bindRes && bindRes.error) || '新規タブの紐づけに失敗しました' },\n"
-
         "              error: (bindRes && bindRes.error) || '新規タブの紐づけに失敗しました',\n"
-
         "            });\n"
-
         "            return;\n"
-
         "          }\n"
-
         "          if (bindRes.data) {\n"
-
+        "            if (syncSeq === reorganizeMutationSeq) {\n"
+        "              await syncReorganizeFromBridgeBinding(bindRes, syncSeq);\n"
+        "            } else {\n"
+        "              const latestStored = await readStoredReorganizeState();\n"
+        "              if (latestStored.hasStored) {\n"
+        "                bindRes.data = Object.assign({}, bindRes.data, { allow_reorganize: latestStored.value });\n"
+        "              }\n"
+        "            }\n"
         "            broadcastBindingUpdated(bindRes.data);\n"
-
         "          }\n"
 
         "          sendResponse({\n"
@@ -430,11 +416,11 @@ def build_background_handoff_handlers_js() -> str:
         "    return true;\n"
         "  }\n"
         "  if (message.type === 'AISKEL_CONSUME_TASK_HANDOFF') {\n"
-
         "    const senderTabId = getSenderTabId(sender);\n"
-
         "    const body = senderTabId ? { tab_id: senderTabId } : {};\n"
-
+        "    if (typeof message.handoff_id === 'string' && message.handoff_id) {\n"
+        "      body.handoff_id = message.handoff_id;\n"
+        "    }\n"
         "    bridgeRequest('/api/tasks/consume_open', 'POST', body)\n"
 
         "      .then((res) => {\n"
