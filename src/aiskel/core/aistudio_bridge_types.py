@@ -17,6 +17,8 @@ SOCKET_TIMEOUT_SEC = 10.0
 MAX_ERROR_DETAIL_CHARS = 240
 MAX_COMMAND_KIND_CHARS = 64
 MAX_RUNNING_COMMAND_CHARS = 240
+MAX_RECOVERY_COMMAND_CHARS = 4096
+MAX_RECOVERY_SNIPPET_CHARS = 16000
 MAX_PATCH_HANDOFF_MAX_TABS = 999
 MAX_SELECTED_TARGET_ITEMS = 5000
 DEFAULT_ALLOW_REORGANIZE = False
@@ -36,6 +38,74 @@ class BridgeCommandKind(str, Enum):
     RUN_COMMAND = "run_command"
     AUTO_APPLY = "auto_apply"
     AUTO_CHECK = "auto_check"
+
+class BridgeStopReason(str, Enum):
+    """ブリッジ監視・実行フローで停止が発生した理由コードを表す列挙型。"""
+
+    CODE_BLOCK_INCOMPLETE = "code_block_incomplete"
+    RESPONSE_TRUNCATED = "response_truncated"
+    NO_PATCH_EXHAUSTED = "no_patch_exhausted"
+    EXECUTE_FAILED = "execute_failed"
+    EXECUTE_VALIDATION_ERROR = "execute_validation_error"
+    EXECUTE_PASTE_FAILED = "execute_paste_failed"
+    HANDOFF_ERROR = "handoff_error"
+    MANUAL_STOP = "manual_stop"
+
+class BridgeRecoveryAction(str, Enum):
+    """停止状態からブラウザUIまたはスクリプトが実行できる復旧アクションを表す列挙型。"""
+
+    RETRY_PROMPT = "retry_prompt"
+    CONTINUE_PROMPT = "continue_prompt"
+    FORCE_EXECUTE = "force_execute"
+    FORCE_HANDOFF = "force_handoff"
+    RESUME_TASK = "resume_task"
+    SKIP_TASK = "skip_task"
+    DISMISS = "dismiss"
+
+@dataclass(frozen=True)
+class RecoveryStateInfo:
+    """タブ単位の停止状態・停止理由および利用可能な復旧候補情報を保持する。"""
+
+    stopped: bool = False
+    tab_id: str = ""
+    reason: str = ""
+    category: str = ""
+    message: str = ""
+    detail: str = ""
+    command: str = ""
+    response_text: str = ""
+    retry_prompt: str = ""
+    suggested_actions: Tuple[str, ...] = ()
+    tab_mode: str = ""
+    turn_id: str = ""
+    retry_count: int = 0
+    max_retries: int = 0
+    can_skip_task: bool = False
+    has_pending_patch: bool = False
+    updated_at: str = ""
+    updated_at_ms: int = 0
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "stopped": self.stopped,
+            "tab_id": self.tab_id,
+            "reason": self.reason,
+            "category": self.category,
+            "message": self.message,
+            "detail": self.detail,
+            "command": self.command,
+            "response_text": self.response_text,
+            "retry_prompt": self.retry_prompt,
+            "suggested_actions": list(self.suggested_actions),
+            "tab_mode": self.tab_mode,
+            "turn_id": self.turn_id,
+            "retry_count": self.retry_count,
+            "max_retries": self.max_retries,
+            "can_skip_task": self.can_skip_task,
+            "has_pending_patch": self.has_pending_patch,
+            "updated_at": self.updated_at,
+            "updated_at_ms": self.updated_at_ms,
+        }
 
 @dataclass(frozen=True)
 class RunningCommandInfo:
@@ -82,6 +152,9 @@ _DICT_RESPONSE_ACTIONS = frozenset(
         "tasks_consume_open",
         "tasks_clear",
         "tasks_no_patch",
+        "recovery_report",
+        "recovery_action",
+        "recovery_clear",
         "run_command",
     }
 )
@@ -100,9 +173,14 @@ class BridgeExecutionResult:
     auto_run: bool = False
     auto_run_allowed: bool = False
     paste_reason: str = ""
+    paste_text: str = ""
+    error_report: str = ""
+    retry_prompt: str = ""
+    paste_suppressed: bool = False
+    recovery: Optional[Dict[str, object]] = None
 
     def to_dict(self) -> Dict[str, object]:
-        return {
+        payload: Dict[str, object] = {
             "ok": self.ok,
             "exit_code": self.exit_code,
             "command": self.command,
@@ -113,6 +191,17 @@ class BridgeExecutionResult:
             "auto_run_allowed": self.auto_run_allowed,
             "paste_reason": self.paste_reason,
         }
+        if self.paste_text:
+            payload["paste_text"] = self.paste_text
+        if self.error_report:
+            payload["error_report"] = self.error_report
+        if self.retry_prompt:
+            payload["retry_prompt"] = self.retry_prompt
+        if self.paste_suppressed:
+            payload["paste_suppressed"] = True
+        if self.recovery is not None:
+            payload["recovery"] = self.recovery
+        return payload
 
 @dataclass
 class ExecutionJob:

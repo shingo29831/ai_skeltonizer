@@ -22,6 +22,8 @@ from .aistudio_bridge_shell import (
     _truncate_shell_output,
     handle_run_shell_command,
 )
+from .aistudio_auto_apply import extract_apply_error_detail
+from .aistudio_bridge_prompts import build_execute_recovery_prompt
 from .aistudio_bridge_state import bridge_command_scope
 from .aistudio_bridge_types import (
     EMPTY_ORGANIZE_SELECTION_MESSAGE,
@@ -30,6 +32,7 @@ from .aistudio_bridge_types import (
     SELECTED_FILES_PAYLOAD_KEYS,
     BridgeCommandKind,
     BridgeExecutionResult,
+    BridgeStopReason,
     TeeTextIO,
     extract_error_detail,
     extract_target_selection_filter,
@@ -98,14 +101,55 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 skipped=True,
             )
 
+    turn_id = str(payload.get("turn_id") or "").strip()
+    raw_tab_id = payload.get("tab_id")
+    req_tab_id = raw_tab_id.strip() if isinstance(raw_tab_id, str) else ""
+    raw_resp_text = payload.get("response_text")
+    response_text = raw_resp_text if isinstance(raw_resp_text, str) else ""
+    tab_mode = (
+        bridge._handoff_manager.get_tab_mode(req_tab_id)
+        if req_tab_id and hasattr(bridge._handoff_manager, "get_tab_mode")
+        else ""
+    ) or ""
+    rec_stop_fn = getattr(bridge, "record_recovery_stop", None)
+    if not callable(rec_stop_fn) and hasattr(bridge, "_binding_manager"):
+        rec_stop_fn = getattr(bridge._binding_manager, "record_recovery_stop", None)
+    clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
+    if not callable(clear_stop_fn) and hasattr(bridge, "_binding_manager"):
+        clear_stop_fn = getattr(bridge._binding_manager, "clear_recovery_stop", None)
+
     commands = bridge._normalize_incoming_commands(payload)
     if not commands:
+        err_msg = "実行可能な aiskel c コマンドが含まれていません"
+        retry_prompt = build_execute_recovery_prompt(
+            "",
+            err_msg,
+            exit_code=1,
+            validation_error=True,
+        )
+        recovery_state = (
+            rec_stop_fn(
+                tab_id=req_tab_id,
+                reason=BridgeStopReason.EXECUTE_VALIDATION_ERROR.value,
+                message=err_msg,
+                detail=err_msg,
+                response_text=response_text,
+                retry_prompt=retry_prompt,
+                tab_mode=tab_mode,
+                turn_id=turn_id,
+            )
+            if callable(rec_stop_fn)
+            else None
+        )
         return int(HTTPStatus.BAD_REQUEST), BridgeExecutionResult(
             ok=False,
             exit_code=1,
             command="",
             argv=(),
-            message="実行可能な aiskel c コマンドが含まれていません",
+            message=err_msg,
+            error_report=retry_prompt,
+            retry_prompt=retry_prompt,
+            recovery=recovery_state if isinstance(recovery_state, dict) else None,
         )
 
     # 別ウィンドウ作業中のフォーカス奪取・誤ペースト・クリップボード破壊を防ぐため非フォーカス時は自動無効化
@@ -124,17 +168,41 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             no_error_clipboard=effective_no_error_clipboard,
         )
     except CommandValidationError as e:
+        cmd_str = " ; ".join(commands)
+        err_msg = str(e)
+        retry_prompt = build_execute_recovery_prompt(
+            cmd_str,
+            err_msg,
+            exit_code=1,
+            validation_error=True,
+        )
+        recovery_state = (
+            rec_stop_fn(
+                tab_id=req_tab_id,
+                reason=BridgeStopReason.EXECUTE_VALIDATION_ERROR.value,
+                message=err_msg,
+                detail=err_msg,
+                command=cmd_str,
+                response_text=response_text,
+                retry_prompt=retry_prompt,
+                tab_mode=tab_mode,
+                turn_id=turn_id,
+            )
+            if callable(rec_stop_fn)
+            else None
+        )
         return int(HTTPStatus.BAD_REQUEST), BridgeExecutionResult(
             ok=False,
             exit_code=1,
-            command=" ; ".join(commands),
+            command=cmd_str,
             argv=(),
-            message=str(e),
+            message=err_msg,
+            error_report=retry_prompt,
+            retry_prompt=retry_prompt,
+            recovery=recovery_state if isinstance(recovery_state, dict) else None,
         )
 
-    turn_id = str(payload.get("turn_id") or "").strip()
-    raw_tab_id = payload.get("tab_id")
-    req_tab_id = raw_tab_id.strip() if isinstance(raw_tab_id, str) else ""
+    force_exec = payload.get("force") is True
     # タブ切替直後の同一ターン位置・同一コマンドの誤スキップを防ぐためtab_idで重複キーを分離
     dedup_key = f"{req_tab_id}::{turn_id}::{display_cmd}" if turn_id else ""
 
@@ -143,7 +211,7 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
     focus_browser = (not effective_no_focus) and (page_focused is not True)
 
     with bridge._exec_lock:
-        if dedup_key and dedup_key in bridge._recent_keys:
+        if (not force_exec) and dedup_key and dedup_key in bridge._recent_keys:
             return int(HTTPStatus.OK), BridgeExecutionResult(
                 ok=True,
                 exit_code=0,
@@ -156,17 +224,20 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         timestamp = datetime.now().strftime("%H:%M:%S")
         print(f"\n[{timestamp}] 🤖 AI Studio 推論完了を検知 -> 自動実行: {display_cmd}", flush=True)
 
+        tee_stdout = TeeTextIO(sys.stdout)
         tee_stderr = TeeTextIO(sys.stderr)
         system_exit_note = ""
         exec_pasted = False
         exec_paste_reason = ""
+        exec_paste_text = ""
+        exec_error_message = ""
         with bridge_command_scope(
             bridge,
             kind=BridgeCommandKind.EXECUTE.value,
             command=display_cmd,
             tab_id=req_tab_id,
         ):
-            with contextlib.redirect_stderr(tee_stderr):
+            with contextlib.redirect_stdout(tee_stdout), contextlib.redirect_stderr(tee_stderr):
                 try:
                     if bridge.structured_command_runner is not None:
                         raw_res = bridge.structured_command_runner(
@@ -183,6 +254,12 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                         exit_code = int(getattr(raw_res, "exit_code", 1))
                         exec_pasted = bool(getattr(raw_res, "pasted", False))
                         exec_paste_reason = str(getattr(raw_res, "paste_reason", "") or "")
+                        exec_error_message = str(getattr(raw_res, "error_message", "") or "").strip()
+                        exec_paste_text = str(
+                            getattr(raw_res, "clipboard_text", "")
+                            or getattr(raw_res, "output_text", "")
+                            or ""
+                        )
                 except SystemExit as e:
                     # argparse等のSystemExitでブリッジワーカーループが崩壊するのを防止
                     exit_code = normalize_system_exit_code(e)
@@ -198,12 +275,7 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             if not isinstance(raw_handoff_source, str) or not raw_handoff_source.strip():
                 raw_handoff_source = payload.get("response_text")
             if isinstance(raw_handoff_source, str) and raw_handoff_source.strip():
-                tab_mode = (
-                    bridge._handoff_manager.get_tab_mode(req_tab_id)
-                    if req_tab_id and hasattr(bridge._handoff_manager, "get_tab_mode")
-                    else None
-                )
-                if tab_mode in (None, HandoffKind.DISCOVERY.value):
+                if tab_mode in ("", HandoffKind.DISCOVERY.value):
                     capture_task_handoff_xml_from_response(
                         bridge,
                         tab_id=req_tab_id,
@@ -221,15 +293,68 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             or (bridge._auto_run_mode != "disabled" and is_auto_tab)
         )
 
+        recovery_state: Optional[Dict[str, object]] = None
+        error_report = ""
+        retry_prompt = ""
+        paste_text = exec_paste_text
+
         if exit_code == 0:
             status_msg = "コマンドを実行しました"
+            if (not paste_suppressed) and (not pasted) and exec_paste_reason:
+                if callable(rec_stop_fn):
+                    res_rec = rec_stop_fn(
+                        tab_id=req_tab_id,
+                        reason=BridgeStopReason.EXECUTE_PASTE_FAILED.value,
+                        message=f"コマンド実行後の貼り付けに失敗しました: {exec_paste_reason}",
+                        detail=exec_paste_reason,
+                        command=display_cmd,
+                        response_text=response_text,
+                        tab_mode=tab_mode,
+                        turn_id=turn_id,
+                    )
+                    if isinstance(res_rec, dict):
+                        recovery_state = res_rec
+            elif callable(clear_stop_fn):
+                clear_stop_fn(req_tab_id)
         else:
-            detail = extract_error_detail(tee_stderr.getvalue()) or system_exit_note
+            detail = (
+                extract_error_detail(tee_stderr.getvalue())
+                or extract_apply_error_detail(
+                    tee_stderr.getvalue(),
+                    tee_stdout.getvalue(),
+                    fallback_note=exec_error_message or system_exit_note,
+                )
+                or exec_error_message
+                or system_exit_note
+            )
             status_msg = (
                 f"コマンドが終了コード {exit_code} で失敗しました: {detail}"
                 if detail
                 else f"コマンドが終了コード {exit_code} で失敗しました"
             )
+            retry_prompt = build_execute_recovery_prompt(
+                display_cmd,
+                detail,
+                exit_code=exit_code,
+                validation_error=False,
+            )
+            error_report = retry_prompt
+            if not paste_text:
+                paste_text = retry_prompt
+            if callable(rec_stop_fn):
+                res_rec = rec_stop_fn(
+                    tab_id=req_tab_id,
+                    reason=BridgeStopReason.EXECUTE_FAILED.value,
+                    message=status_msg,
+                    detail=detail,
+                    command=display_cmd,
+                    response_text=response_text,
+                    retry_prompt=retry_prompt,
+                    tab_mode=tab_mode,
+                    turn_id=turn_id,
+                )
+                if isinstance(res_rec, dict):
+                    recovery_state = res_rec
 
         return int(HTTPStatus.OK), BridgeExecutionResult(
             ok=(exit_code == 0),
@@ -241,6 +366,11 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             auto_run=auto_run,
             auto_run_allowed=auto_run_allowed,
             paste_reason=paste_reason,
+            paste_text=paste_text,
+            error_report=error_report,
+            retry_prompt=retry_prompt,
+            paste_suppressed=paste_suppressed,
+            recovery=recovery_state,
         )
 
 def handle_trigger_run(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:

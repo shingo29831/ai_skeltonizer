@@ -4,6 +4,12 @@ from datetime import datetime
 from http import HTTPStatus
 from typing import Any, Dict, Optional, Tuple
 
+from .aistudio_bridge_prompts import (
+    CodeBlockStopAnalysis,
+    analyze_code_block_stop_response,
+    build_no_patch_recovery_prompt,
+)
+from .aistudio_bridge_types import BridgeStopReason
 from .aistudio_command import extract_aiskel_copy_commands
 from .aistudio_config_infer import resolve_target_config_file
 from .aistudio_discovery_handoff import (
@@ -73,73 +79,44 @@ def _build_no_patch_retry_report(
     has_apply_command_mention: bool = False,
     is_first_stage_discovery: bool = False,
     has_task_tags: bool = False,
+    analysis: Optional[CodeBlockStopAnalysis] = None,
 ) -> str:
-    if is_first_stage_discovery:
-        missing_detail = (
-            "`<task>...</task>` は出力されていましたが、対応する有効な `<dirs>...</dirs>`（実在パス指定）が見つかりませんでした。"
-            if has_task_tags
-            else "応答に有効な `<task>...</task>` と `<dirs>...</dirs>` のペアが含まれていませんでした。"
-        )
-        return (
-            "=== 探索出力フォーマットエラー（<task> / <dirs> 未出力） ===\n"
-            "現在は**1度目探索フェーズ（タスク分割・対象選定）**です。"
-            "このフェーズでは `aiskel a` パッチや `aiskel c` コマンドは実行・出力しません。\n"
-            f"{missing_detail}\n"
-            "- 修正パッチ（`<<<<`・`====`・`>>>>`）や `aiskel c` コマンドは出力せず、"
-            "先の `<ai_directory_index>` に記載された実在ディレクトリ・ファイルパスを指定して "
-            "`<task>...</task>` と `<dirs>...</dirs>` の組を出力してください。\n"
-            "- `...` や `path/to/dir1` などのダミーパスは使用しないでください。\n"
-            f"- 対象なし・変更不要・質問のみで `<dirs>` を出力せず終了する場合は、空行を挟んで最末尾の単独行に `{NO_OUTPUT_STOP_SIGNAL}` を出力してください。"
-        )
-    task_hint = ""
-    if queue is not None:
-        task_hint = f"（現在タスク {queue.current_index + 1}/{queue.total_tasks}）"
-    if has_pending_patch:
-        return (
-            "=== パッチ未出力エラー（レビュー応答） ===\n"
-            "先のパッチに対するレビュー応答に、修正パッチ（コードブロック内の `ファイルパス:` / `<<<<`・`====`・`>>>>` / `<commit>`）"
-            f"も完了合図（`{PATCH_HANDOFF_STOP_SIGNAL}`）も含まれていませんでした。\n"
-            "- 修正が必要な場合は、現行コードベースへ単体適用できる修正パッチをコードブロックで出力してください。\n"
-            f"- 修正が不要な場合は、コードブロック外の単独行に `{PATCH_HANDOFF_STOP_SIGNAL}` を出力してください。"
-        )
-    if config_infer_target:
-        return (
-            f"=== パッチ未出力エラー ({config_infer_target}) ===\n"
-            f"`{config_infer_target}` に対する適用可能なパッチが出力されませんでした。\n"
-            "コードブロック内に `ファイルパス:` / `<<<<`・`====`・`>>>>` / `<commit>` 形式でパッチを出力するか、"
-            f"変更不要の場合のみコードブロック外に `{PATCH_HANDOFF_STOP_SIGNAL}` を単独行で出力してください。"
-        )
-    patch_format_note = (
-        "`移動:` / `名前変更:` または `ファイルパス:` / `<<<<`・`====`・`>>>>` / `<commit>` 形式のパッチ"
-        if tab_mode == HandoffKind.DIR_ORGANIZE.value
-        else "`ファイルパス:` / `<<<<`・`====`・`>>>>` / `<commit>` 形式のパッチ"
+    task_index = (queue.current_index + 1) if queue is not None else None
+    total_tasks = queue.total_tasks if queue is not None else None
+    return build_no_patch_recovery_prompt(
+        tab_mode=tab_mode,
+        has_pending_patch=has_pending_patch,
+        has_code_blocks=has_code_blocks,
+        config_infer_target=config_infer_target,
+        task_index=task_index,
+        total_tasks=total_tasks,
+        has_apply_command_mention=has_apply_command_mention,
+        is_first_stage_discovery=is_first_stage_discovery,
+        has_task_tags=has_task_tags,
+        analysis=analysis,
     )
-    if has_apply_command_mention:
-        return (
-            f"=== パッチ未添付エラー{task_hint} ===\n"
-            f"`aiskel a` の実行指示が記載されていましたが、適用可能なパッチ（{patch_format_note}）が含まれていませんでした。\n"
-            "`aiskel a` 単体ではパッチ本体なしに適用を実行できないため、以下を出力してください。\n"
-            f"- 変更を適用する場合: コードブロック内に {patch_format_note} を出力してください。\n"
-            f"- 変更が一切不要な場合のみ: コードブロック外の単独行に `{PATCH_HANDOFF_STOP_SIGNAL}` を出力してください。"
-        )
-    if has_code_blocks:
-        return (
-            f"=== パッチ形式不備エラー{task_hint} ===\n"
-            f"応答内のコードブロックに `aiskel a` で適用可能なパッチ（{patch_format_note}）"
-            "および `aiskel c` コマンドが含まれていませんでした。\n"
-            "- コードを調査・取得する場合は `aiskel c ...` コマンドを出力してください。\n"
-            "- 変更を適用する場合は、通常の解説用コードではなく `aiskel a` 準拠のパッチブロックを出力してください。\n"
-            f"- 調査のみ・修正不要で変更が一切ない場合のみ、コードブロック外の単独行に `{PATCH_HANDOFF_STOP_SIGNAL}` を出力してください。"
-        )
-        return (
-            f"=== コードブロック／コマンド未出力エラー{task_hint} ===\n"
-            "推論結果にコードブロック・`aiskel c` コマンド・適用可能パッチのいずれも出力されなかったため、"
-            "`aiskel a` を実行できず次の処理へ進めませんでした。\n"
-            "以下のいずれかを必ず出力してください。\n"
-            "1. 追加ファイル確認が必要な場合: コードブロック内に `aiskel c ...` コマンド\n"
-            f"2. 実装・修正を行う場合: コードブロック内に {patch_format_note}\n"
-            f"3. このタスクでコード変更が一切不要、または確認のみで終了する場合のみ: 空行を挟んでコードブロック外の最末尾単独行に `{NO_OUTPUT_STOP_SIGNAL}`（または `{PATCH_HANDOFF_STOP_SIGNAL}`）"
-        )
+
+def _clear_recovery_stop_safe(bridge: Any, req_tab_id: str) -> None:
+    clear_fn = getattr(bridge, "clear_recovery_stop", None)
+    if callable(clear_fn):
+        clear_fn(req_tab_id)
+        return
+    bm = getattr(bridge, "_binding_manager", None)
+    bm_clear = getattr(bm, "clear_recovery_stop", None)
+    if callable(bm_clear):
+        bm_clear(req_tab_id)
+
+def _record_recovery_stop_safe(bridge: Any, **kwargs: object) -> Optional[Dict[str, object]]:
+    rec_fn = getattr(bridge, "record_recovery_stop", None)
+    if callable(rec_fn):
+        res = rec_fn(**kwargs)
+        return res if isinstance(res, dict) else None
+    bm = getattr(bridge, "_binding_manager", None)
+    bm_rec = getattr(bm, "record_recovery_stop", None)
+    if callable(bm_rec):
+        res = bm_rec(**kwargs)
+        return res if isinstance(res, dict) else None
+    return None
 
 def _clear_tab_task_state(bridge: Any, req_tab_id: str) -> None:
     if not req_tab_id:
@@ -214,7 +191,12 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         bool(response_text.strip()) and has_handoff_stop_signal_in_text(response_text)
     )
     effective_mode = "no_change" if (raw_mode == "auto" and stop_signal_detected) else raw_mode
-    has_code_blocks = payload.get("has_code_blocks") is True
+    analysis = analyze_code_block_stop_response(
+        response_text,
+        has_code_blocks=(payload.get("has_code_blocks") is True),
+        explicit_truncated=(payload.get("is_truncated") is True),
+    )
+    has_code_blocks = analysis.has_code_blocks
     has_apply_command_mention = payload.get("has_apply_command_mention") is True
     allow_advance_on_exhausted = payload.get("allow_advance_on_exhausted") is True
     store_pending_external = payload.get("store_pending_external") is True
@@ -277,6 +259,7 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             # 1度目探索が終了サインで完結した場合は既存キューや旧パッチへ干渉せず正常終了させる
             if req_tab_id and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
                 bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
+            _clear_recovery_stop_safe(bridge, req_tab_id)
             if dedup_key:
                 bridge._recent_keys.append(dedup_key)
             timestamp = datetime.now().strftime("%H:%M:%S")
@@ -328,10 +311,24 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 has_error = bool(next_info.get("error"))
                 if not has_error:
                     _clear_tab_task_state(bridge, req_tab_id)
+                    _clear_recovery_stop_safe(bridge, req_tab_id)
                     if effective_mode == "skip" and pending_patch:
                         bridge._handoff_manager.consume_detected_patch(req_tab_id, pending_patch)
                     if dedup_key:
                         bridge._recent_keys.append(dedup_key)
+                else:
+                    _record_recovery_stop_safe(
+                        bridge,
+                        tab_id=req_tab_id,
+                        reason=BridgeStopReason.HANDOFF_ERROR.value,
+                        message=f"次タスク引き継ぎに失敗しました: {next_info.get('error', '')}",
+                        detail=str(next_info.get("error") or ""),
+                        response_text=response_text,
+                        tab_mode=tab_mode or "",
+                        turn_id=turn_id,
+                        can_skip_task=True,
+                        has_pending_patch=bool(pending_patch),
+                    )
                 action = (
                     "advanced"
                     if next_info.get("advanced")
@@ -362,6 +359,7 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 return int(HTTPStatus.OK), resp_body
 
             _clear_tab_task_state(bridge, req_tab_id)
+            _clear_recovery_stop_safe(bridge, req_tab_id)
             if effective_mode == "skip" and pending_patch:
                 bridge._handoff_manager.consume_detected_patch(req_tab_id, pending_patch)
             if dedup_key:
@@ -390,21 +388,29 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         )
         active_queue_for_hint = queue if is_discovery_tab_eligible else None
         has_task_tags = bool(response_text.strip() and _DISCOVERY_TASK_TAG_RE.search(response_text))
+        recovery_report = _build_no_patch_retry_report(
+            tab_mode=effective_tab_mode,
+            has_pending_patch=False if is_first_stage_discovery else bool(pending_patch),
+            has_code_blocks=has_code_blocks,
+            config_infer_target=config_infer_target,
+            queue=active_queue_for_hint,
+            has_apply_command_mention=has_apply_command_mention,
+            is_first_stage_discovery=is_first_stage_discovery,
+            has_task_tags=has_task_tags,
+            analysis=analysis,
+        )
         if retry_count <= max_retries:
-            error_report = _build_no_patch_retry_report(
-                tab_mode=effective_tab_mode,
-                has_pending_patch=False if is_first_stage_discovery else bool(pending_patch),
-                has_code_blocks=has_code_blocks,
-                config_infer_target=config_infer_target,
-                queue=active_queue_for_hint,
-                has_apply_command_mention=has_apply_command_mention,
-                is_first_stage_discovery=is_first_stage_discovery,
-                has_task_tags=has_task_tags,
-            )
             if dedup_key:
                 bridge._recent_keys.append(dedup_key)
             timestamp = datetime.now().strftime("%H:%M:%S")
-            detect_label = "1度目探索タスク(<task>/<dirs>)未出力" if is_first_stage_discovery else "コードブロック・パッチ未出力"
+            if is_first_stage_discovery:
+                detect_label = "1度目探索タスク(<task>/<dirs>)未出力"
+            elif analysis.is_truncated:
+                detect_label = "出力途中停止"
+            elif has_code_blocks or analysis.has_incomplete_patch:
+                detect_label = "コードブロック・パッチ形式不備"
+            else:
+                detect_label = "コードブロック・パッチ未出力"
             print(
                 f"\n[{timestamp}] ⚠ {detect_label}を検知 ({retry_count}/{max_retries}) -> 再送指示を返却します",
                 flush=True,
@@ -417,12 +423,16 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 "retry_count": retry_count,
                 "max_retries": max_retries,
                 "discovery_mode": is_first_stage_discovery,
+                "has_code_blocks": has_code_blocks,
+                "is_truncated": analysis.is_truncated,
+                "has_incomplete_patch": analysis.has_incomplete_patch,
+                "stop_reason": analysis.suggested_reason,
                 "has_queue": has_queue,
                 "has_next_task": has_next_task,
                 "has_pending_patch": False if is_first_stage_discovery else bool(pending_patch),
                 "tab_mode": effective_tab_mode or "",
-                "apply_error_report": error_report,
-                "retry_prompt": error_report,
+                "apply_error_report": recovery_report,
+                "retry_prompt": recovery_report,
                 "message": f"{detect_label}のため再出力を要求します ({retry_count}/{max_retries})",
             }
 
@@ -438,10 +448,27 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             has_error = bool(next_info.get("error"))
             if not has_error:
                 _clear_tab_task_state(bridge, req_tab_id)
+                _clear_recovery_stop_safe(bridge, req_tab_id)
                 if pending_patch:
                     bridge._handoff_manager.consume_detected_patch(req_tab_id, pending_patch)
                 if dedup_key:
                     bridge._recent_keys.append(dedup_key)
+            else:
+                _record_recovery_stop_safe(
+                    bridge,
+                    tab_id=req_tab_id,
+                    reason=BridgeStopReason.HANDOFF_ERROR.value,
+                    message=f"次タスク引き継ぎに失敗しました: {next_info.get('error', '')}",
+                    detail=str(next_info.get("error") or ""),
+                    response_text=response_text,
+                    retry_prompt=recovery_report,
+                    tab_mode=effective_tab_mode or "",
+                    turn_id=turn_id,
+                    retry_count=retry_count,
+                    max_retries=max_retries,
+                    can_skip_task=True,
+                    has_pending_patch=bool(pending_patch),
+                )
             action = (
                 "error"
                 if has_error
@@ -470,7 +497,35 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         if dedup_key:
             bridge._recent_keys.append(dedup_key)
         timestamp = datetime.now().strftime("%H:%M:%S")
-        stop_label = "1度目探索タスク(<task>/<dirs>)未出力" if is_first_stage_discovery else "コードブロック・パッチ未出力"
+        if is_first_stage_discovery:
+            stop_label = "1度目探索タスク(<task>/<dirs>)未出力"
+            stop_reason = BridgeStopReason.NO_PATCH_EXHAUSTED.value
+        elif analysis.is_truncated:
+            stop_label = "出力途中停止"
+            stop_reason = BridgeStopReason.RESPONSE_TRUNCATED.value
+        elif has_code_blocks or analysis.has_incomplete_patch:
+            stop_label = "コードブロック・パッチ形式不備"
+            stop_reason = BridgeStopReason.CODE_BLOCK_INCOMPLETE.value
+        else:
+            stop_label = "コードブロック・パッチ未出力"
+            stop_reason = BridgeStopReason.NO_PATCH_EXHAUSTED.value
+        stop_message = f"{stop_label}が連続したため自動進行を停止しました（再試行上限 {max_retries} 回到達）"
+        can_skip = has_queue and is_discovery_tab_eligible
+        recovery_state = _record_recovery_stop_safe(
+            bridge,
+            tab_id=req_tab_id,
+            reason=stop_reason,
+            message=stop_message,
+            detail=f"retry_count={retry_count}/{max_retries}",
+            response_text=response_text,
+            retry_prompt=recovery_report,
+            tab_mode=effective_tab_mode or "",
+            turn_id=turn_id,
+            retry_count=retry_count,
+            max_retries=max_retries,
+            can_skip_task=can_skip,
+            has_pending_patch=False if is_first_stage_discovery else bool(pending_patch),
+        )
         print(
             f"\n[{timestamp}] ✖ {stop_label}が再試行上限 ({max_retries} 回) に達したため自動進行を停止しました",
             flush=True,
@@ -483,13 +538,19 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             "retry_count": retry_count,
             "max_retries": max_retries,
             "discovery_mode": is_first_stage_discovery,
+            "has_code_blocks": has_code_blocks,
+            "is_truncated": analysis.is_truncated,
+            "has_incomplete_patch": analysis.has_incomplete_patch,
+            "stop_reason": stop_reason,
             "has_queue": has_queue,
             "has_next_task": has_next_task,
-            "can_skip_task": has_queue and is_discovery_tab_eligible,
+            "can_skip_task": can_skip,
             "has_pending_patch": False if is_first_stage_discovery else bool(pending_patch),
             "tab_mode": effective_tab_mode or "",
             "task_index": (queue.current_index + 1) if (queue is not None and is_discovery_tab_eligible) else None,
             "total_tasks": queue.total_tasks if (queue is not None and is_discovery_tab_eligible) else None,
             "apply_error_report": "",
-            "message": f"{stop_label}が連続したため自動進行を停止しました（再試行上限 {max_retries} 回到達）",
+            "retry_prompt": recovery_report,
+            "recovery": recovery_state,
+            "message": stop_message,
         }

@@ -36,6 +36,9 @@ _JSON_POST_ROUTES: Dict[str, Tuple[bool, bool, str, str]] = {
     "/api/tasks/consume_open": (True, False, "_dispatch_tasks_consume_open_payload", "保留タスク引き継ぎ取得中にエラーが発生しました"),
     "/api/tasks/clear": (True, False, "_dispatch_tasks_clear_payload", "タスクキュー破棄中にエラーが発生しました"),
     "/api/tasks/no_patch": (True, True, "_dispatch_tasks_no_patch_payload", "パッチ未出力完了処理中にエラーが発生しました"),
+    "/api/recovery/report": (True, True, "_dispatch_recovery_report_payload", "停止状態の記録中にエラーが発生しました"),
+    "/api/recovery/action": (False, True, "_dispatch_recovery_action_payload", "復旧アクション実行中にエラーが発生しました"),
+    "/api/recovery/clear": (True, False, "_dispatch_recovery_clear_payload", "停止状態の解除中にエラーが発生しました"),
     "/api/run_command": (False, False, "handle_run_command_payload", "コマンド実行中にエラーが発生しました"),
 }
 
@@ -238,6 +241,10 @@ def build_bridge_request_handler_class(
                                 "tasks_consume_open": "/api/tasks/consume_open",
                                 "tasks_clear": "/api/tasks/clear",
                                 "tasks_no_patch": "/api/tasks/no_patch",
+                                "recovery": "/api/recovery",
+                                "recovery_report": "/api/recovery/report",
+                                "recovery_action": "/api/recovery/action",
+                                "recovery_clear": "/api/recovery/clear",
                                 "execute": "/api/execute",
                                 "run_command": "/api/run_command",
                             },
@@ -260,6 +267,8 @@ def build_bridge_request_handler_class(
                 if not self._verify_access():
                     return
                 exec_status = self._get_execution_status()
+                rec_getter = getattr(bridge, "get_recovery_status", None)
+                recovery_status = rec_getter() if callable(rec_getter) else {"stopped": False}
                 self._send_json(
                     int(HTTPStatus.OK),
                     {
@@ -267,8 +276,23 @@ def build_bridge_request_handler_class(
                         "ok": True,
                         "command_running": bool(exec_status.get("running")),
                         "running_command": exec_status,
+                        "recovery_stopped": bool(recovery_status.get("stopped")),
+                        "recovery": recovery_status,
                     },
                 )
+                return
+            if req_path == "/api/recovery":
+                if not self._verify_access():
+                    return
+                query = parse_qs(urlsplit(self.path).query)
+                query_fn = getattr(bridge, "handle_recovery_status_query", None)
+                if callable(query_fn):
+                    status_code, body = query_fn(query)
+                    self._send_json(status_code, body)
+                else:
+                    rec_getter = getattr(bridge, "get_recovery_status", None)
+                    recovery_status = rec_getter() if callable(rec_getter) else {"stopped": False}
+                    self._send_json(int(HTTPStatus.OK), {"ok": True, **recovery_status})
                 return
             if req_path == "/api/reorganize":
                 if not self._verify_access():
@@ -309,6 +333,12 @@ def build_bridge_request_handler_class(
             binding_info = bridge.get_binding_info()
             embedded_status = binding_info.get("running_command") if isinstance(binding_info, dict) else None
             exec_status = embedded_status if isinstance(embedded_status, dict) else self._get_execution_status()
+            embedded_recovery = binding_info.get("recovery") if isinstance(binding_info, dict) else None
+            if isinstance(embedded_recovery, dict):
+                recovery_status = embedded_recovery
+            else:
+                rec_getter = getattr(bridge, "get_recovery_status", None)
+                recovery_status = rec_getter() if callable(rec_getter) else {"stopped": False}
             self._send_json(
                 int(HTTPStatus.OK),
                 {
@@ -318,6 +348,8 @@ def build_bridge_request_handler_class(
                     "project_name": bridge.project_root.name,
                     "command_running": bool(exec_status.get("running")),
                     "running_command": exec_status,
+                    "recovery_stopped": bool(recovery_status.get("stopped")),
+                    "recovery": recovery_status,
                     "binding": binding_info,
                 },
             )

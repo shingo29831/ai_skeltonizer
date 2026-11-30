@@ -59,6 +59,12 @@ def execute_bridge_action(bridge: Any, action: str, payload: Dict[str, object]) 
         return bridge.handle_tasks_clear_payload(payload)
     if action == "tasks_no_patch":
         return bridge.handle_tasks_no_patch_payload(payload)
+    if action == "recovery_report":
+        return bridge.handle_recovery_report_payload(payload)
+    if action == "recovery_action":
+        return bridge.handle_recovery_action_payload(payload)
+    if action == "recovery_clear":
+        return bridge.handle_recovery_clear_payload(payload)
     if action == "run_command":
         return bridge.handle_run_command_payload(payload)
     return bridge.handle_execute_payload(payload)

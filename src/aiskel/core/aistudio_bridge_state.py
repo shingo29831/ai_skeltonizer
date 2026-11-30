@@ -11,8 +11,13 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 from .aistudio_bridge_types import (
     DEFAULT_ALLOW_REORGANIZE,
     MAX_COMMAND_KIND_CHARS,
+    MAX_RECOVERY_COMMAND_CHARS,
+    MAX_RECOVERY_SNIPPET_CHARS,
     MAX_RUNNING_COMMAND_CHARS,
     BridgeCommandKind,
+    BridgeRecoveryAction,
+    BridgeStopReason,
+    RecoveryStateInfo,
     RunningCommandInfo,
 )
 
@@ -120,6 +125,154 @@ class CommandExecutionTracker:
             "commands": serialized,
         }
 
+def _infer_stop_category(reason: str) -> str:
+    if reason in (
+        BridgeStopReason.EXECUTE_FAILED.value,
+        BridgeStopReason.EXECUTE_VALIDATION_ERROR.value,
+        BridgeStopReason.EXECUTE_PASTE_FAILED.value,
+    ):
+        return "aiskel_c"
+    if reason in (
+        BridgeStopReason.CODE_BLOCK_INCOMPLETE.value,
+        BridgeStopReason.RESPONSE_TRUNCATED.value,
+        BridgeStopReason.NO_PATCH_EXHAUSTED.value,
+    ):
+        return "code_block"
+    if reason == BridgeStopReason.HANDOFF_ERROR.value:
+        return "handoff"
+    return "other"
+
+def _default_suggested_actions(
+    reason: str,
+    *,
+    has_command: bool,
+    has_response: bool,
+    can_skip_task: bool,
+) -> Tuple[str, ...]:
+    actions: List[str] = []
+    category = _infer_stop_category(reason)
+    if reason == BridgeStopReason.RESPONSE_TRUNCATED.value:
+        actions.append(BridgeRecoveryAction.CONTINUE_PROMPT.value)
+        actions.append(BridgeRecoveryAction.RETRY_PROMPT.value)
+    elif category in ("code_block", "aiskel_c", "handoff"):
+        actions.append(BridgeRecoveryAction.RETRY_PROMPT.value)
+    if category == "aiskel_c" and (has_command or has_response):
+        actions.append(BridgeRecoveryAction.FORCE_EXECUTE.value)
+    if category in ("code_block", "handoff") and has_response:
+        actions.append(BridgeRecoveryAction.FORCE_HANDOFF.value)
+    actions.append(BridgeRecoveryAction.RESUME_TASK.value)
+    if can_skip_task:
+        actions.append(BridgeRecoveryAction.SKIP_TASK.value)
+    actions.append(BridgeRecoveryAction.DISMISS.value)
+    return tuple(dict.fromkeys(actions))
+
+class RecoveryStateTracker:
+    """タブごとの停止状態・停止理由およびブラウザ向け復旧候補をスレッドセーフに追跡する。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._stops: Dict[str, RecoveryStateInfo] = {}
+
+    def record_stop(
+        self,
+        *,
+        tab_id: str = "",
+        reason: str = BridgeStopReason.MANUAL_STOP.value,
+        message: str = "",
+        detail: str = "",
+        command: str = "",
+        response_text: str = "",
+        retry_prompt: str = "",
+        suggested_actions: Optional[Sequence[str]] = None,
+        tab_mode: str = "",
+        turn_id: str = "",
+        retry_count: int = 0,
+        max_retries: int = 0,
+        can_skip_task: bool = False,
+        has_pending_patch: bool = False,
+    ) -> Dict[str, object]:
+        """停止状態をタブ単位で記録し、最新のシリアライズ済み状態辞書を返す。"""
+        clean_tid = sanitize_console_text(tab_id, MAX_TAB_ID_CHARS)
+        clean_reason = sanitize_console_text(reason, MAX_COMMAND_KIND_CHARS) or BridgeStopReason.MANUAL_STOP.value
+        clean_cmd = sanitize_console_text(command, MAX_RECOVERY_COMMAND_CHARS)
+        clean_mode = sanitize_console_text(tab_mode, MAX_COMMAND_KIND_CHARS)
+        clean_turn = sanitize_console_text(turn_id, MAX_TAB_ID_CHARS)
+        clipped_resp = (response_text or "")[:MAX_RECOVERY_SNIPPET_CHARS]
+        clipped_prompt = (retry_prompt or "")[:MAX_RECOVERY_SNIPPET_CHARS]
+        resolved_actions = (
+            tuple(str(a) for a in suggested_actions if str(a).strip())
+            if suggested_actions is not None
+            else _default_suggested_actions(
+                clean_reason,
+                has_command=bool(clean_cmd),
+                has_response=bool(clipped_resp.strip()),
+                can_skip_task=bool(can_skip_task),
+            )
+        )
+        info = RecoveryStateInfo(
+            stopped=True,
+            tab_id=clean_tid,
+            reason=clean_reason,
+            category=_infer_stop_category(clean_reason),
+            message=(message or "").strip(),
+            detail=(detail or "").strip(),
+            command=clean_cmd,
+            response_text=clipped_resp,
+            retry_prompt=clipped_prompt,
+            suggested_actions=resolved_actions,
+            tab_mode=clean_mode,
+            turn_id=clean_turn,
+            retry_count=max(0, int(retry_count)),
+            max_retries=max(0, int(max_retries)),
+            can_skip_task=bool(can_skip_task),
+            has_pending_patch=bool(has_pending_patch),
+            updated_at=datetime.now().isoformat(timespec="seconds"),
+            updated_at_ms=int(time.time() * 1000),
+        )
+        with self._lock:
+            self._stops[clean_tid] = info
+        return info.to_dict()
+
+    def clear_stop(self, tab_id: Optional[str] = None) -> bool:
+        """指定タブ（未指定時は全タブ）の停止状態を解除し、解除されたか返す。"""
+        with self._lock:
+            if tab_id is None:
+                had = bool(self._stops)
+                self._stops.clear()
+                return had
+            clean_tid = sanitize_console_text(tab_id, MAX_TAB_ID_CHARS)
+            removed = self._stops.pop(clean_tid, None) is not None
+            if clean_tid and "" in self._stops:
+                self._stops.pop("", None)
+                removed = True
+            return removed
+
+    def get_status(self, tab_id: Optional[str] = None) -> Dict[str, object]:
+        """指定タブ（または最新停止タブ）の復旧状態サマリーを返す。"""
+        with self._lock:
+            stops_copy = dict(self._stops)
+
+        selected: Optional[RecoveryStateInfo] = None
+        if tab_id is not None:
+            clean_tid = sanitize_console_text(tab_id, MAX_TAB_ID_CHARS)
+            selected = stops_copy.get(clean_tid) or stops_copy.get("")
+        elif stops_copy:
+            selected = max(stops_copy.values(), key=lambda item: item.updated_at_ms)
+
+        base = selected.to_dict() if selected is not None else RecoveryStateInfo().to_dict()
+        base["active_stops"] = [
+            {
+                "tab_id": item.tab_id,
+                "reason": item.reason,
+                "category": item.category,
+                "message": item.message,
+                "updated_at": item.updated_at,
+                "updated_at_ms": item.updated_at_ms,
+            }
+            for item in sorted(stops_copy.values(), key=lambda x: x.updated_at_ms, reverse=True)
+        ]
+        return base
+
 class TabBindingManager:
     """ブラウザタブの紐づけ・解除およびコマンド実行時のタブ一致検証をスレッドセーフに管理する。"""
 
@@ -136,6 +289,7 @@ class TabBindingManager:
         self._lock = threading.Lock()
         self._binding: Optional[TabBindingInfo] = None
         self._execution_tracker = CommandExecutionTracker()
+        self._recovery_tracker = RecoveryStateTracker()
         self._target_selections: Dict[str, TargetSelectionState] = {}
         self._allow_reorganize: bool = allow_reorganize
 
@@ -186,6 +340,55 @@ class TabBindingManager:
     def get_execution_status(self) -> Dict[str, object]:
         """現在のコマンド実行中状態を返す。"""
         return self._execution_tracker.get_status()
+
+    def record_recovery_stop(
+        self,
+        *,
+        tab_id: str = "",
+        reason: str = BridgeStopReason.MANUAL_STOP.value,
+        message: str = "",
+        detail: str = "",
+        command: str = "",
+        response_text: str = "",
+        retry_prompt: str = "",
+        suggested_actions: Optional[Sequence[str]] = None,
+        tab_mode: str = "",
+        turn_id: str = "",
+        retry_count: int = 0,
+        max_retries: int = 0,
+        can_skip_task: bool = False,
+        has_pending_patch: bool = False,
+    ) -> Dict[str, object]:
+        """指定タブの停止状態・停止理由および復旧候補を記録する。"""
+        return self._recovery_tracker.record_stop(
+            tab_id=tab_id,
+            reason=reason,
+            message=message,
+            detail=detail,
+            command=command,
+            response_text=response_text,
+            retry_prompt=retry_prompt,
+            suggested_actions=suggested_actions,
+            tab_mode=tab_mode,
+            turn_id=turn_id,
+            retry_count=retry_count,
+            max_retries=max_retries,
+            can_skip_task=can_skip_task,
+            has_pending_patch=has_pending_patch,
+        )
+
+    def clear_recovery_stop(self, tab_id: Optional[str] = None) -> bool:
+        """指定タブ（未指定時は全タブ）の停止状態を解除する。"""
+        return self._recovery_tracker.clear_stop(tab_id=tab_id)
+
+    def get_recovery_status(self, tab_id: Optional[str] = None) -> Dict[str, object]:
+        """指定タブまたは現在の紐づけタブの復旧状態サマリーを返す。"""
+        resolved_tab_id = tab_id
+        if resolved_tab_id is None:
+            with self._lock:
+                if self._binding is not None:
+                    resolved_tab_id = self._binding.tab_id
+        return self._recovery_tracker.get_status(tab_id=resolved_tab_id)
 
     def get_allow_reorganize(self) -> bool:
         """現在の階層構造・ファイル名変更許可フラグを返す。"""

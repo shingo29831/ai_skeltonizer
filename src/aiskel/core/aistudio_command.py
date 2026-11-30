@@ -8,6 +8,11 @@ from .code_extractor import parse_target_spec
 _PROMPT_PREFIX_RE = re.compile(r"^\s*(?:[$>]\s+)?")
 _COMMAND_PREFIX_RE = re.compile(r"^(?:aiskel|skelify)\s+(?:c|copy|cp|-c|--copy)(?:\s+|$)", re.IGNORECASE)
 _FORBIDDEN_SHELL_META_RE = re.compile(r"[;&|`$<>\r\n]")
+_UNWRAP_INLINE_BACKTICK_RE = re.compile(r"^`([^`\r\n]+)`$")
+_PROSE_PUNCT_RE = re.compile(r"[。、！？「」『』（）]")
+_HIRAGANA_RE = re.compile(r"[\u3040-\u309f]")
+_PATH_HINT_RE = re.compile(r"[/\\:.]")
+_FENCE_BOUNDARY_RE = re.compile(r"^\s*(?:`{3,}|~{3,})")
 _PATCH_START_RE = re.compile(r"^\s*<{4,}(?:\s.*)?$")
 _PATCH_MID_RE = re.compile(r"^\s*={4,}(?:\s.*)?$")
 _PATCH_END_RE = re.compile(r"^\s*>{4,}(?:\s.*)?$")
@@ -107,7 +112,17 @@ def find_task_handoff_line_indices(
         i += 1
     return excluded
 
-def _scan_command_tokens(command_line: str, strict: bool) -> List[str]:
+def _unwrap_single_outer_backtick(token: str) -> str:
+    if len(token) >= 2 and token.startswith("`") and token.endswith("`") and "`" not in token[1:-1]:
+        return token[1:-1]
+    return token
+
+def _scan_command_tokens(
+    command_line: str,
+    strict: bool,
+    *,
+    allow_outer_backtick: bool = False,
+) -> List[str]:
     """Windowsバックスラッシュを保持しつつ部分クォートと行末コメントを処理してトークン化する。"""
     if "\r" in command_line or "\n" in command_line:
         if strict:
@@ -154,15 +169,54 @@ def _scan_command_tokens(command_line: str, strict: bool) -> List[str]:
 
     if strict:
         for tok in tokens:
-            if _FORBIDDEN_SHELL_META_RE.search(tok):
+            check_tok = _unwrap_single_outer_backtick(tok) if allow_outer_backtick else tok
+            if _FORBIDDEN_SHELL_META_RE.search(check_tok):
                 raise CommandValidationError(f"危険なシェル記号を含むコマンドは実行できません: {command_line}")
 
     return tokens
 
+def _tokenize_command_line(command_line: str, *, allow_outer_backtick: bool = False) -> List[str]:
+    return _scan_command_tokens(command_line, strict=True, allow_outer_backtick=allow_outer_backtick)
 
-def _tokenize_command_line(command_line: str) -> List[str]:
-    return _scan_command_tokens(command_line, strict=True)
+def _unwrap_inline_backtick_line(line: str) -> str:
+    match = _UNWRAP_INLINE_BACKTICK_RE.match(line)
+    if match:
+        return match.group(1).strip()
+    return line
 
+def _is_prose_token(tok: str) -> bool:
+    """パス記号・拡張子を持たない日本語自然文トークン（DOM連結による誤抽出）か判定する。"""
+    if not tok or tok.startswith("-") or _PATH_HINT_RE.search(tok) or tok.isascii():
+        return False
+    return bool(_PROSE_PUNCT_RE.search(tok) or _HIRAGANA_RE.search(tok))
+
+def _trim_trailing_prose_from_command(command_line: str) -> str:
+    """インラインコード直後に連結された説明文を切り離し、自然文のみの言及行を除外する。"""
+    if _FORBIDDEN_SHELL_META_RE.search(command_line):
+        return command_line
+    tokens = _scan_command_tokens(command_line, strict=False)
+    if len(tokens) < 3:
+        return command_line
+    if tokens[0].lower() not in ("aiskel", "skelify"):
+        return command_line
+    if tokens[1].lower() not in ("c", "copy", "cp", "-c", "--copy"):
+        return command_line
+
+    # クォートされていない末尾の自然文トークンのみ安全に除去する
+    end_idx = len(tokens)
+    while end_idx > 2:
+        cand = tokens[end_idx - 1]
+        if end_idx - 2 >= 2 and tokens[end_idx - 2] == "--max-chars":
+            break
+        if _is_prose_token(cand) and f'"{cand}"' not in command_line and f"'{cand}'" not in command_line:
+            end_idx -= 1
+            continue
+        break
+    if end_idx == len(tokens):
+        return command_line
+    if end_idx <= 2:
+        return ""
+    return " ".join(_format_display_token(tok) for tok in tokens[:end_idx])
 
 def _has_copy_target_argument(command_line: str) -> bool:
     """行末コメントやオプションを除いた上でコピー対象引数が1つ以上含まれるか判定する。"""
@@ -179,7 +233,7 @@ def _has_copy_target_argument(command_line: str) -> bool:
 
     i = 2
     while i < len(tokens):
-        tok = tokens[i]
+        tok = _unwrap_single_outer_backtick(tokens[i])
         if not tok:
             i += 1
             continue
@@ -192,13 +246,12 @@ def _has_copy_target_argument(command_line: str) -> bool:
         if tok.startswith("-"):
             i += 1
             continue
-        # プロンプト説明文中の省略記号・プレースホルダー引用(<path>:<func>等)による誤抽出を除外
-        if tok in ("...", "…") or (tok.startswith("<") and ">" in tok):
+        # プロンプト説明文中の省略記号・プレースホルダー・自然文トークンによる誤抽出を除外
+        if tok in ("...", "…") or (tok.startswith("<") and ">" in tok) or _is_prose_token(tok):
             i += 1
             continue
         return True
     return False
-
 
 def extract_aiskel_copy_commands(text: str) -> List[str]:
     """応答テキストまたはコードブロック文字列からパッチ本体とダミー行を除いたaiskel cコマンド行を抽出する。"""
@@ -212,17 +265,39 @@ def extract_aiskel_copy_commands(text: str) -> List[str]:
 
     commands: List[str] = []
     seen: Set[str] = set()
-    for idx, raw_line in enumerate(lines):
+    total = len(lines)
+    idx = 0
+    while idx < total:
         if idx in patch_indices or idx in handoff_indices:
+            idx += 1
             continue
+        raw_line = lines[idx]
         line_without_inline_xml = _TASK_HANDOFF_INLINE_RE.sub("", raw_line)
-        cleaned = _PROMPT_PREFIX_RE.sub("", line_without_inline_xml).strip()
+        cleaned = _unwrap_inline_backtick_line(_PROMPT_PREFIX_RE.sub("", line_without_inline_xml).strip())
         if not cleaned or cleaned.startswith("#"):
+            idx += 1
             continue
-        # オプション直後に#コメントのみ続くダミー行が他コマンドを巻き添え失敗させないよう除外
-        if _has_copy_target_argument(cleaned) and cleaned not in seen:
+        # 末尾バックスラッシュ継続行を安全に1行へ結合して途中途切れを防止
+        if _COMMAND_PREFIX_RE.match(cleaned):
+            while cleaned.endswith(" \\") and (idx + 1) < total:
+                next_idx = idx + 1
+                if next_idx in patch_indices or next_idx in handoff_indices:
+                    break
+                next_raw = _TASK_HANDOFF_INLINE_RE.sub("", lines[next_idx]).strip()
+                if (
+                    not next_raw
+                    or next_raw.startswith("#")
+                    or _FENCE_BOUNDARY_RE.match(next_raw)
+                    or _COMMAND_PREFIX_RE.match(next_raw)
+                ):
+                    break
+                cleaned = cleaned[:-1].rstrip() + " " + next_raw
+                idx = next_idx
+            cleaned = _trim_trailing_prose_from_command(cleaned)
+        if cleaned and _has_copy_target_argument(cleaned) and cleaned not in seen:
             seen.add(cleaned)
             commands.append(cleaned)
+        idx += 1
     return commands
 
 
@@ -260,7 +335,7 @@ def _parse_copy_command(
     project_root: Path,
 ) -> Tuple[List[str], bool, Optional[int], bool, bool, bool]:
     cleaned = _PROMPT_PREFIX_RE.sub("", command_line).strip()
-    tokens = _tokenize_command_line(cleaned)
+    tokens = _tokenize_command_line(cleaned, allow_outer_backtick=True)
     if len(tokens) < 3:
         raise CommandValidationError(f"対象指定が不足しています: {command_line}")
 
@@ -278,7 +353,8 @@ def _parse_copy_command(
 
     i = 2
     while i < len(tokens):
-        tok = tokens[i]
+        # Markdownインライン装飾の外周バッククォートのみ許容し、内部の危険記号は厳密拒否を維持
+        tok = _unwrap_single_outer_backtick(tokens[i])
         if not tok:
             raise CommandValidationError(f"空の対象指定は許可されていません: {command_line}")
         if tok in _ALLOWED_BOOL_FLAGS:

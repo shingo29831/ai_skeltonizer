@@ -1,0 +1,370 @@
+"""Module: @role: AiskelBridgeServerのAPIハンドラ委譲・ジョブディスパッチおよび紐づけ操作メソッド群を提供する。"""
+from typing import Any, Dict, List, Optional, Tuple
+
+from .aistudio_bridge_execution import (
+    handle_execute_command,
+    handle_run_shell_command,
+    handle_trigger_run,
+    normalize_incoming_commands,
+)
+from .aistudio_bridge_handoff import (
+    get_patch_handoff_max_tabs as _get_patch_handoff_max_tabs,
+    handle_handoff_ack as _handle_handoff_ack,
+    handle_handoff_claim as _handle_handoff_claim,
+    handle_handoff_create as _handle_handoff_create,
+    handle_handoff_max_tabs as _handle_handoff_max_tabs,
+    handle_reorganize_option as _handle_reorganize_option,
+    set_patch_handoff_max_tabs as _set_patch_handoff_max_tabs,
+)
+from .aistudio_bridge_prompts import (
+    get_prompt_response,
+    handle_bloat_targets,
+    handle_config_handoff,
+    handle_config_prompt,
+    handle_organize_handoff,
+    handle_organize_prompt,
+    handle_organize_targets,
+    handle_split_handoff,
+    handle_split_prompt,
+    handle_summary_prompt,
+)
+from .aistudio_bridge_recovery import (
+    handle_recovery_action as _handle_recovery_action,
+    handle_recovery_clear as _handle_recovery_clear,
+    handle_recovery_report as _handle_recovery_report,
+    handle_recovery_status as _handle_recovery_status,
+)
+from .aistudio_bridge_runtime import (
+    dispatch_bridge_job,
+    execute_bridge_action,
+)
+from .aistudio_bridge_types import (
+    BridgeExecutionResult,
+    BridgeStopReason,
+    resolve_target_title_keywords,
+)
+from .aistudio_discovery_handoff import (
+    handle_tasks_advance as _handle_tasks_advance,
+    handle_tasks_clear as _handle_tasks_clear,
+    handle_tasks_consume_open as _handle_tasks_consume_open,
+)
+from .aistudio_no_patch_handoff import handle_tasks_no_patch as _handle_tasks_no_patch
+from .aistudio_prompts import PromptPattern
+
+class BridgeServerDispatchMixin:
+    """AiskelBridgeServerからHTTP/メインスレッドAPIハンドラへの委譲メソッド群を提供する。"""
+
+    def get_patch_handoff_max_tabs(self) -> int:
+        """非自動生成タブにおけるパッチ検知時の新規タブ自動作成上限回数を返す。"""
+        return _get_patch_handoff_max_tabs(self)
+
+    def set_patch_handoff_max_tabs(self, max_tabs: int) -> Dict[str, object]:
+        """パッチ検知時の新規タブ自動作成上限回数を動的に更新し、最新の紐づけ情報を返す。"""
+        return _set_patch_handoff_max_tabs(self, max_tabs)
+
+    def handle_handoff_max_tabs_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """ブラウザUI等からの新規タブ自動作成上限回数の変更リクエストを検証・反映する。"""
+        return _handle_handoff_max_tabs(self, payload)
+
+    def get_allow_reorganize(self) -> bool:
+        """現在の階層構造・ファイル名変更許可フラグを返す。"""
+        return self._binding_manager.get_allow_reorganize()
+
+    def set_allow_reorganize(self, allow_reorganize: bool) -> Dict[str, object]:
+        """階層構造・ファイル名変更許可フラグを更新し、最新の紐づけ情報を返す。"""
+        return self._enrich_binding_info(self._binding_manager.set_allow_reorganize(allow_reorganize))
+
+    def handle_reorganize_option_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """ブラウザUI等からの階層構造・ファイル名変更許可設定の変更リクエストを検証・反映する。"""
+        return _handle_reorganize_option(self, payload)
+
+    def get_prompt_payload(
+        self,
+        pattern: str = PromptPattern.DEFAULT.value,
+        *,
+        allow_reorganize: Optional[bool] = None,
+    ) -> Tuple[int, Dict[str, object]]:
+        """指定パターンに対応する自動貼り付け用プロンプト文字列を返す。"""
+        if allow_reorganize is None:
+            resolved_allow = self.get_allow_reorganize()
+        elif isinstance(allow_reorganize, bool):
+            resolved_allow = allow_reorganize
+        else:
+            raise ValueError("allow_reorganize を真偽値で指定してください")
+        return get_prompt_response(
+            self.project_root,
+            pattern,
+            output_dir=self.output_dir,
+            allow_reorganize=resolved_allow,
+        )
+
+    def handle_summary_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """最新のプロジェクト要約バンドルと指定パターンのプロンプトを取得し統合テキストを返す。"""
+        return handle_summary_prompt(self, payload)
+
+    def handle_bloat_targets_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """aiskel b 基準でプロジェクト内の肥大化ファイルを検出し、ファイルサイズ降順の一覧を返す。"""
+        return handle_bloat_targets(self, payload)
+
+    def handle_split_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """現在の空タブで自動分割を開始するための対象1ファイル分割指示+最新要約テキストを返す。"""
+        return handle_split_prompt(self, payload)
+
+    def handle_split_handoff_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """次の分割対象ファイルを新しいチャットタブへ最新要約とともに引き継ぐレコードを作成する。"""
+        return handle_split_handoff(self, payload)
+
+    def handle_organize_targets_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """同一階層のファイル数が多い整理対象ディレクトリ一覧をファイル数降順で返す。"""
+        return handle_organize_targets(self, payload)
+
+    def handle_organize_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """現在の空タブで階層整理を開始するための対象ディレクトリ整理指示+最新要約テキストを返す。"""
+        return handle_organize_prompt(self, payload)
+
+    def handle_organize_handoff_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """次の階層整理対象ディレクトリを新しいチャットタブへ最新要約とともに引き継ぐレコードを作成する。"""
+        return handle_organize_handoff(self, payload)
+
+    def handle_config_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """aiskel同期を実行し、現在の空タブへ設定ファイル推論プロンプト・要約・config.jsonを統合して返す。"""
+        return handle_config_prompt(self, payload)
+
+    def handle_config_handoff_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """aiskel同期を実行し、設定ファイル推論タスクを新しいチャットタブへ引き継ぐレコードを作成する。"""
+        return handle_config_handoff(self, payload)
+
+    def begin_command(self, kind: str, command: str, tab_id: str = "") -> str:
+        """実行中コマンドの開始を登録し、実行IDを返す。"""
+        return self._binding_manager.begin_command(kind=kind, command=command, tab_id=tab_id)
+
+    def end_command(self, execution_id: str) -> bool:
+        """指定された実行IDのコマンド実行中状態を解除する。"""
+        return self._binding_manager.end_command(execution_id)
+
+    def get_execution_status(self) -> Dict[str, object]:
+        """現在のコマンド実行中状態を返す。"""
+        return self._binding_manager.get_execution_status()
+
+    def record_recovery_stop(
+        self,
+        *,
+        tab_id: str = "",
+        reason: str = BridgeStopReason.MANUAL_STOP.value,
+        message: str = "",
+        detail: str = "",
+        command: str = "",
+        response_text: str = "",
+        retry_prompt: str = "",
+        suggested_actions: Optional[Tuple[str, ...]] = None,
+        tab_mode: str = "",
+        turn_id: str = "",
+        retry_count: int = 0,
+        max_retries: int = 0,
+        can_skip_task: bool = False,
+        has_pending_patch: bool = False,
+    ) -> Dict[str, object]:
+        """指定タブの停止状態・停止理由および復旧候補を記録する。"""
+        return self._binding_manager.record_recovery_stop(
+            tab_id=tab_id,
+            reason=reason,
+            message=message,
+            detail=detail,
+            command=command,
+            response_text=response_text,
+            retry_prompt=retry_prompt,
+            suggested_actions=suggested_actions,
+            tab_mode=tab_mode,
+            turn_id=turn_id,
+            retry_count=retry_count,
+            max_retries=max_retries,
+            can_skip_task=can_skip_task,
+            has_pending_patch=has_pending_patch,
+        )
+
+    def clear_recovery_stop(self, tab_id: Optional[str] = None) -> bool:
+        """指定タブ（未指定時は全タブ）の停止状態を解除する。"""
+        return self._binding_manager.clear_recovery_stop(tab_id=tab_id)
+
+    def get_recovery_status(self, tab_id: Optional[str] = None) -> Dict[str, object]:
+        """現在の停止・復旧状態サマリーを返す。"""
+        return self._binding_manager.get_recovery_status(tab_id=tab_id)
+
+    def get_binding_info(self) -> Dict[str, object]:
+        """現在のブラウザタブ紐づけ状態を返す。"""
+        return self._enrich_binding_info(self._binding_manager.get_info())
+
+    def bind_tab(
+        self,
+        tab_id: str,
+        tab_title: str = "",
+        tab_url: str = "",
+        handoff_id: Optional[str] = None,
+        *,
+        allow_reorganize: Optional[bool] = None,
+    ) -> Dict[str, object]:
+        """指定されたブラウザタブをこのブリッジへ紐づける。"""
+        raw_info = self._binding_manager.bind(
+            tab_id=tab_id,
+            tab_title=tab_title,
+            tab_url=tab_url,
+            allow_reorganize=allow_reorganize,
+        )
+        # assign_tabで自動生成タブの残り回数を確定させてからbinding情報を拡張する
+        if handoff_id:
+            self._handoff_manager.assign_tab(handoff_id, str(raw_info.get("tab_id") or tab_id))
+        return self._enrich_binding_info(raw_info)
+
+    def bind_tab_if_unbound(
+        self,
+        tab_id: str,
+        tab_title: str = "",
+        tab_url: str = "",
+        handoff_id: Optional[str] = None,
+        *,
+        allow_reorganize: Optional[bool] = None,
+    ) -> Tuple[bool, Dict[str, object]]:
+        """未紐づけの場合のみブラウザタブを紐づけ、(今回新規紐づけしたか, 紐づけ情報) を返す。"""
+        newly_bound, raw_info = self._binding_manager.bind_if_unbound(
+            tab_id=tab_id,
+            tab_title=tab_title,
+            tab_url=tab_url,
+            allow_reorganize=allow_reorganize,
+        )
+        if newly_bound and handoff_id:
+            self._handoff_manager.assign_tab(handoff_id, str(raw_info.get("tab_id") or tab_id))
+        return newly_bound, self._enrich_binding_info(raw_info)
+
+    def unbind_tab(self, tab_id: Optional[str] = None) -> Tuple[bool, Dict[str, object]]:
+        """現在のブラウザタブ紐づけを解除する。"""
+        changed, info = self._binding_manager.unbind(tab_id=tab_id)
+        return changed, self._enrich_binding_info(info)
+
+    def _resolve_target_title_keywords(self, payload: Dict[str, object]) -> Tuple[str, ...]:
+        return resolve_target_title_keywords(self._binding_manager, payload)
+
+    def _normalize_incoming_commands(self, payload: Dict[str, object]) -> List[str]:
+        return normalize_incoming_commands(payload)
+
+    def handle_execute_payload(self, payload: Dict[str, object]) -> Tuple[int, BridgeExecutionResult]:
+        """受信JSONペイロードを検証し、安全なaiskel cコマンドを排他実行する。"""
+        return handle_execute_command(self, payload)
+
+    def handle_trigger_run_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """JS側のクリック送信が反応しない場合のOSネイティブCtrl+Enter送信フォールバックを実行する。"""
+        return handle_trigger_run(self, payload)
+
+    def handle_run_command_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """拡張機能等からの任意コマンドをaiskel起動パス上で排他実行する。"""
+        return handle_run_shell_command(self, payload)
+
+    def handle_handoff_create(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """<<<< ==== >>>> 出力応答を受領し、応答コピー・要約読込・引き継ぎレコード登録またはaiskel a自動適用を実行する。"""
+        return _handle_handoff_create(self, payload)
+
+    def handle_handoff_claim(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """新規タブからの引き継ぎ取得要求を処理し、必要時は新規タブ紐づけも同時に確定する。"""
+        return _handle_handoff_claim(self, payload)
+
+    def handle_handoff_ack(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """新規タブへの貼り付け完了通知を受理し、引き継ぎレコードを解放する。"""
+        return _handle_handoff_ack(self, payload)
+
+    def handle_tasks_advance_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """外部CLIからのaiskel a成功通知を受理し、次タスクの新タブ引き継ぎを生成する。"""
+        return _handle_tasks_advance(self, payload)
+
+    def handle_tasks_consume_open_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """保留中の外部次タスク起動通知を1度だけ原子的に取得して返す。"""
+        return _handle_tasks_consume_open(self, payload)
+
+    def handle_tasks_clear_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """保持中の分割タスクキューを破棄する。"""
+        return _handle_tasks_clear(self, payload)
+
+    def handle_tasks_no_patch_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """コードブロックやコマンド未出力で推論が完了した際の再試行・完了制御を実行する。"""
+        return _handle_tasks_no_patch(self, payload)
+
+    def handle_recovery_status_query(self, query_params: Dict[str, List[str]]) -> Tuple[int, Dict[str, object]]:
+        """停止状態・停止理由および復旧候補を返す。"""
+        return _handle_recovery_status(self, query_params)
+
+    def handle_recovery_report_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """ブラウザから報告された停止状態を記録する。"""
+        return _handle_recovery_report(self, payload)
+
+    def handle_recovery_action_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """停止状態からの復旧アクションを実行する。"""
+        return _handle_recovery_action(self, payload)
+
+    def handle_recovery_clear_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """停止状態をクリアする。"""
+        return _handle_recovery_clear(self, payload)
+
+    def _execute_action(self, action: str, payload: Dict[str, object]) -> Tuple[int, Any]:
+        return execute_bridge_action(self, action, payload)
+
+    def _dispatch_job(self, payload: Dict[str, object], action: str) -> Tuple[int, Any]:
+        return dispatch_bridge_job(self, payload, action)
+
+    def _dispatch_execute_payload(self, payload: Dict[str, object]) -> Tuple[int, BridgeExecutionResult]:
+        return self._dispatch_job(payload, action="execute")
+
+    def _dispatch_handoff_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="handoff")
+
+    def _dispatch_trigger_run_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="trigger_run")
+
+    def _dispatch_summary_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="summary_prompt")
+
+    def _dispatch_bloat_targets_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="bloat_targets")
+
+    def _dispatch_split_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="split_prompt")
+
+    def _dispatch_split_handoff_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="split_handoff")
+
+    def _dispatch_organize_targets_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="organize_targets")
+
+    def _dispatch_organize_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="organize_prompt")
+
+    def _dispatch_organize_handoff_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="organize_handoff")
+
+    def _dispatch_config_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="config_prompt")
+
+    def _dispatch_config_handoff_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="config_handoff")
+
+    def _dispatch_tasks_advance_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        # 終端自動適用中のサブプロセス呼び出しによるメインスレッドデッドロックを防止するため直接処理する
+        return self.handle_tasks_advance_payload(payload)
+
+    def _dispatch_tasks_consume_open_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self.handle_tasks_consume_open_payload(payload)
+
+    def _dispatch_tasks_clear_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self.handle_tasks_clear_payload(payload)
+
+    def _dispatch_tasks_no_patch_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="tasks_no_patch")
+
+    def _dispatch_recovery_report_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="recovery_report")
+
+    def _dispatch_recovery_action_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="recovery_action")
+
+    def _dispatch_recovery_clear_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="recovery_clear")
+
+    def _dispatch_run_command_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="run_command")

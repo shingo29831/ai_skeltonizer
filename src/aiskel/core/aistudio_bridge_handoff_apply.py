@@ -250,6 +250,9 @@ def run_terminal_auto_apply(
         bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, None)
         if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
             bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
+        clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
+        if callable(clear_stop_fn):
+            clear_stop_fn(req_tab_id)
 
     resp_body: Dict[str, object] = {
         "ok": True,

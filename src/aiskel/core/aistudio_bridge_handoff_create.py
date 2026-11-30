@@ -132,6 +132,9 @@ def _handle_stop_without_patch(
                 bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
             if hasattr(bridge._handoff_manager, "clear_task_handoff_xml"):
                 bridge._handoff_manager.clear_task_handoff_xml(req_tab_id)
+        clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
+        if callable(clear_stop_fn):
+            clear_stop_fn(req_tab_id)
         if dedup_key:
             bridge._recent_keys.append(dedup_key)
     timestamp = datetime.now().strftime("%H:%M:%S")
@@ -272,6 +275,9 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
     if payload.get("discovery_mode") is True and stop_requested and not has_patch:
         if req_tab_id and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
             bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
+        clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
+        if callable(clear_stop_fn):
+            clear_stop_fn(req_tab_id)
         timestamp = datetime.now().strftime("%H:%M:%S")
         print(
             f"\n[{timestamp}] ✅ 1度目探索の終了合図を検知 -> タスク分割を行わず正常終了しました",
@@ -303,9 +309,10 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         ignored_self_stop = True
 
     dedup_key = f"HANDOFF::{req_tab_id}::{turn_id}" if turn_id else ""
+    force_handoff = payload.get("force") is True
 
     with bridge._exec_lock:
-        if dedup_key and dedup_key in bridge._recent_keys:
+        if (not force_handoff) and dedup_key and dedup_key in bridge._recent_keys:
             return int(HTTPStatus.OK), {
                 "ok": True,
                 "skipped": True,
@@ -440,6 +447,9 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             config_infer_target=config_infer_target,
         )
         bridge._handoff_manager.consume_auto_tab_if_tracked(req_tab_id, next_remaining)
+        clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
+        if callable(clear_stop_fn):
+            clear_stop_fn(req_tab_id)
         if dedup_key:
             bridge._recent_keys.append(dedup_key)
 

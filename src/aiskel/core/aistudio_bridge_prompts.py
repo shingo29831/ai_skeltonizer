@@ -34,11 +34,23 @@ from .aistudio_prompts import (
     list_prompt_patterns,
     load_prompt_for_pattern,
 )
+from .aistudio_recovery_prompts import (
+    CodeBlockStopAnalysis,
+    analyze_code_block_stop_response,
+    build_continuation_prompt,
+    build_execute_recovery_prompt,
+    build_no_patch_recovery_prompt,
+)
 from .scope_builder import build_directory_index_text
 from .token_counter import estimate_tokens
 
 __all__ = [
+    "CodeBlockStopAnalysis",
     "DEFAULT_NEW_CHAT_URL",
+    "analyze_code_block_stop_response",
+    "build_continuation_prompt",
+    "build_execute_recovery_prompt",
+    "build_no_patch_recovery_prompt",
     "get_prompt_response",
     "handle_bloat_targets",
     "handle_config_handoff",
@@ -50,6 +62,17 @@ __all__ = [
     "handle_split_prompt",
     "handle_summary_prompt",
 ]
+
+def _reset_tab_recovery_for_new_prompt(bridge: Any, payload: Dict[str, object]) -> None:
+    raw_tab_id = payload.get("tab_id")
+    if isinstance(raw_tab_id, str) and raw_tab_id.strip():
+        clean_tid = raw_tab_id.strip()
+        if hasattr(bridge, "clear_recovery_stop"):
+            bridge.clear_recovery_stop(clean_tid)
+        elif hasattr(bridge, "_binding_manager") and hasattr(bridge._binding_manager, "clear_recovery_stop"):
+            bridge._binding_manager.clear_recovery_stop(clean_tid)
+        if hasattr(bridge, "_handoff_manager") and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
+            bridge._handoff_manager.reset_no_patch_retries(clean_tid)
 
 def get_prompt_response(
     project_root: Path,
@@ -183,6 +206,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 }
             index_tokens = estimate_tokens(index_text)
             combined_text = format_summary_prompt_text(prompt_text, index_text)
+            _reset_tab_recovery_for_new_prompt(bridge, payload)
             return int(HTTPStatus.OK), {
                 "ok": True,
                 "pattern": PromptPattern.DISCOVERY.value,
@@ -196,6 +220,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 "available_patterns": list(list_prompt_patterns()),
             }
 
+    _reset_tab_recovery_for_new_prompt(bridge, payload)
     combined_text = format_summary_prompt_text(requested_prompt_text, full_summary_text)
     return int(HTTPStatus.OK), {
         "ok": True,
