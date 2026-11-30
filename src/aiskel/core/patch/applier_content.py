@@ -6,6 +6,12 @@ from typing import Callable, List, Optional, Tuple
 from ..block_patcher import replace_blocks_in_lines
 from .applier_types import PatchApplyState
 from .matcher import find_and_replace
+from .rebase import (
+    FileEditHistory,
+    apply_rebased_search_replace,
+    record_edit_transition,
+    touches_prior_edits,
+)
 from ..syntax_block_editor import (
     BLOCK_PATTERN,
     delete_block_from_lines,
@@ -17,6 +23,17 @@ from ..syntax_block_editor import (
     insert_block_into_lines,
     merge_import_lines,
 )
+
+_ORIGINAL_FIND_AND_REPLACE = find_and_replace
+
+def _record_content_change(
+    state: PatchApplyState,
+    current_file: Path,
+    prev_content: str,
+    new_content: str,
+) -> None:
+    history = state.edit_histories.setdefault(current_file, FileEditHistory())
+    record_edit_transition(history, prev_content, new_content)
 
 def apply_block_deletion_chunk(
     state: PatchApplyState,
@@ -33,6 +50,7 @@ def apply_block_deletion_chunk(
         if new_content and not new_content.endswith("\n"):
             new_content += "\n"
         state.file_contents[current_file] = new_content
+        _record_content_change(state, current_file, content, new_content)
         print(f"🗑 関数/クラス削除成功: {del_node_name} ({disp_path})")
         state.success_count += 1
         state.modified_files.add(current_file)
@@ -103,6 +121,7 @@ def apply_empty_search_chunk(
         if not new_content.endswith("\n"):
             new_content += "\n"
         state.file_contents[current_file] = new_content
+        _record_content_change(state, current_file, content, new_content)
         print(f"✔ ファイル全体置換成功: {disp_path}")
         state.success_count += 1
         state.modified_files.add(current_file)
@@ -136,6 +155,7 @@ def apply_empty_search_chunk(
                 if not new_content.endswith("\n"):
                     new_content += "\n"
                 state.file_contents[current_file] = new_content
+                _record_content_change(state, current_file, content, new_content)
                 print(f"✔ {type_label}部分置換成功: {b_name} ({disp_path})")
                 state.success_count += 1
                 state.modified_files.add(current_file)
@@ -153,6 +173,7 @@ def apply_empty_search_chunk(
             if not new_content.endswith("\n"):
                 new_content += "\n"
             state.file_contents[current_file] = new_content
+            _record_content_change(state, current_file, content, new_content)
             print(f"✨ {type_label}新規作成成功: {b_name} ({disp_path})")
             state.success_count += 1
             state.modified_files.add(current_file)
@@ -167,6 +188,7 @@ def apply_empty_search_chunk(
         if not new_content.endswith("\n"):
             new_content += "\n"
         state.file_contents[current_file] = new_content
+        _record_content_change(state, current_file, content, new_content)
         state.success_count += s
         state.fail_count += f
         state.skipped_count += sk
@@ -205,18 +227,57 @@ def apply_search_replace_chunk(
                     if new_content and not new_content.endswith("\n"):
                         new_content += "\n"
                     state.file_contents[current_file] = new_content
+                    _record_content_change(state, current_file, content, new_content)
                     print(f"🗑 関数/クラス削除成功: {b_name} ({disp_path})")
                     state.success_count += 1
                     state.modified_files.add(current_file)
                     return
 
-    new_content, error_msg, is_skipped = find_and_replace_fn(content, search_lines, replace_lines, force_replace)
+    history = state.edit_histories.get(current_file)
+    has_history = history is not None and bool(history.steps)
+    if find_and_replace_fn is not _ORIGINAL_FIND_AND_REPLACE or not has_history:
+        new_content, error_msg, is_skipped = find_and_replace_fn(
+            content, search_lines, replace_lines, force_replace
+        )
+    else:
+        assert history is not None
+        new_content, error_msg, is_skipped = find_and_replace(
+            content, search_lines, replace_lines, force_replace, allow_fuzzy=False
+        )
+        if new_content is None and not is_skipped:
+            rebased_content, rebase_err, rebased_skipped, rebase_conflict = apply_rebased_search_replace(
+                history, content, search_lines, replace_lines, force_replace=force_replace
+            )
+            if rebase_conflict:
+                new_content = None
+                error_msg = rebase_err
+                is_skipped = False
+            elif rebased_skipped or rebased_content is not None:
+                new_content = rebased_content
+                error_msg = rebase_err
+                is_skipped = rebased_skipped
+            else:
+                fuzzy_content, fuzzy_err, fuzzy_skipped = find_and_replace(
+                    content, search_lines, replace_lines, force_replace, allow_fuzzy=True
+                )
+                if fuzzy_content is not None and not fuzzy_skipped and touches_prior_edits(
+                    history, content, fuzzy_content
+                ):
+                    new_content = None
+                    error_msg = "先行する置換ブロックの変更箇所と競合するためファジー一致の適用を拒否しました。"
+                    is_skipped = False
+                else:
+                    new_content = fuzzy_content
+                    error_msg = fuzzy_err
+                    is_skipped = fuzzy_skipped
+
     action_label = "リバート" if revert else ("削除" if is_empty_replace else "適用")
     if is_skipped:
         print(f"⏭ {action_label}スキップ (適用済み): {disp_path}")
         state.skipped_count += 1
     elif new_content is not None:
         state.file_contents[current_file] = new_content
+        _record_content_change(state, current_file, content, new_content)
         print(f"✔ {action_label}成功: {disp_path}")
         state.success_count += 1
         state.modified_files.add(current_file)
@@ -244,6 +305,7 @@ def apply_new_file_chunk(
     if new_content and not new_content.endswith("\n"):
         new_content += "\n"
     state.file_contents[current_file] = new_content
+    _record_content_change(state, current_file, "", new_content)
     print(f"✨ 新規作成成功: {disp_path}")
     state.success_count += 1
     state.modified_files.add(current_file)

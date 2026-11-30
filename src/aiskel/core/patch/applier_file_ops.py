@@ -227,6 +227,9 @@ def apply_file_move_chunk(
     root_src = state.move_sources.pop(src_path, src_path)
     state.modified_files.discard(src_path)
     state.case_rename_targets.discard(src_path)
+    if not is_case_only_rename:
+        state.edit_histories.pop(src_path, None)
+        state.edit_histories.pop(dst_path, None)
 
     if is_case_only_rename:
         state.case_rename_targets.add(dst_path)
@@ -266,6 +269,7 @@ def _delete_file_in_buffer(
     state.binary_contents.pop(current_file, None)
     state.case_rename_targets.discard(current_file)
     state.move_sources.pop(current_file, None)
+    state.edit_histories.pop(current_file, None)
     if on_disk:
         state.files_to_delete.add(current_file)
         state.modified_files.add(current_file)

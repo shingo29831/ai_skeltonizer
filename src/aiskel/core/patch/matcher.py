@@ -5,11 +5,57 @@ from typing import List, Tuple, Optional
 
 from ..syntax_block_editor import clean_excessive_blank_lines
 
+def normalize_search_bounds(search_lines: List[str]) -> Tuple[int, int, List[str]]:
+    """検索行リストの前後の空行を除去した有効範囲とコア行リストを返す。"""
+    s_start = 0
+    while s_start < len(search_lines) and not search_lines[s_start].strip():
+        s_start += 1
+    s_end = len(search_lines)
+    while s_end > s_start and not search_lines[s_end - 1].strip():
+        s_end -= 1
+    return s_start, s_end, search_lines[s_start:s_end]
+
+def find_strict_matches(
+    content_lines: List[str],
+    core_search: List[str],
+) -> List[Tuple[int, int, str, Optional[List[int]]]]:
+    """完全一致・インデント無視・空行無視の順で厳密系照合候補をすべて返す。"""
+    search_len = len(core_search)
+    if search_len == 0:
+        return []
+
+    exact_matches: List[Tuple[int, int, str, Optional[List[int]]]] = []
+    for i in range(len(content_lines) - search_len + 1):
+        if content_lines[i : i + search_len] == core_search:
+            exact_matches.append((i, i + search_len, "exact", None))
+    if exact_matches:
+        return exact_matches
+
+    stripped_search = [s.strip() for s in core_search]
+    indent_matches: List[Tuple[int, int, str, Optional[List[int]]]] = []
+    for i in range(len(content_lines) - search_len + 1):
+        if all(content_lines[i + j].strip() == stripped_search[j] for j in range(search_len)):
+            indent_matches.append((i, i + search_len, "indent", None))
+    if indent_matches:
+        return indent_matches
+
+    non_empty_content = [(idx, line.strip()) for idx, line in enumerate(content_lines) if line.strip()]
+    non_empty_search = [s.strip() for s in core_search if s.strip()]
+    ne_search_len = len(non_empty_search)
+    ne_matches: List[Tuple[int, int, str, Optional[List[int]]]] = []
+    if ne_search_len > 0 and len(non_empty_content) >= ne_search_len:
+        for i in range(len(non_empty_content) - ne_search_len + 1):
+            if all(non_empty_content[i + j][1] == non_empty_search[j] for j in range(ne_search_len)):
+                indices = [non_empty_content[i + j][0] for j in range(ne_search_len)]
+                ne_matches.append((indices[0], indices[-1] + 1, "non_empty", indices))
+    return ne_matches
+
 def find_and_replace(
     content: str,
     search_lines: List[str],
     replace_lines: List[str],
-    force_replace: bool = False
+    force_replace: bool = False,
+    allow_fuzzy: bool = True,
 ) -> Tuple[Optional[str], str, bool]:
     """
     完全一致、または柔軟なマッチングで置換・削除を行う
@@ -18,23 +64,16 @@ def find_and_replace(
     if not search_lines:
         return None, "検索ブロックが空です。", False
 
-    s_start = 0
-    while s_start < len(search_lines) and not search_lines[s_start].strip():
-        s_start += 1
-    s_end = len(search_lines)
-    while s_end > s_start and not search_lines[s_end-1].strip():
-        s_end -= 1
-        
+    s_start, s_end, core_search = normalize_search_bounds(search_lines)
     if s_start >= s_end:
         return None, "検索ブロックに有効なテキストが含まれていません。", False
-        
-    core_search = search_lines[s_start:s_end]
+
     is_delete = not any(line.strip() for line in replace_lines)
-    
+
     content_normalized = content.replace("\r\n", "\n")
     search_text = "\n".join(core_search)
     replace_text = "\n".join(replace_lines)
-    
+
     if not force_replace and not is_delete and replace_text.strip() and replace_text in content_normalized:
         return content_normalized, "", True
 
@@ -65,48 +104,24 @@ def find_and_replace(
             result += "\n"
         return result, "", False
 
-    # 3. 行単位の柔軟なマッチング (インデント無視)
-    stripped_search = [s.strip() for s in core_search]
-    for i in range(len(content_lines) - search_len + 1):
-        match = True
-        for j in range(search_len):
-            if content_lines[i+j].strip() != stripped_search[j]:
-                match = False
-                break
-        if match:
-            new_lines = content_lines[:i] + (replace_lines if not is_delete else []) + content_lines[i+search_len:]
-            if is_delete:
-                new_lines = clean_excessive_blank_lines(new_lines, i)
-            result = "\n".join(new_lines)
-            if content.endswith("\n") and not result.endswith("\n"):
-                result += "\n"
-            return result, "", False
+    # 3. 行単位の柔軟なマッチング (インデント無視) / 4. 途中の空行も完全に無視したマッチング
+    strict_matches = find_strict_matches(content_lines, core_search)
+    if strict_matches:
+        start_idx, end_idx, _, _ = strict_matches[0]
+        new_lines = content_lines[:start_idx] + (replace_lines if not is_delete else []) + content_lines[end_idx:]
+        if is_delete:
+            new_lines = clean_excessive_blank_lines(new_lines, start_idx)
+        result = "\n".join(new_lines)
+        if content.endswith("\n") and not result.endswith("\n"):
+            result += "\n"
+        return result, "", False
 
-    # 4. 途中の空行も完全に無視したマッチング
     non_empty_content = [(idx, line.strip()) for idx, line in enumerate(content_lines) if line.strip()]
     non_empty_search = [s.strip() for s in core_search if s.strip()]
     ne_search_len = len(non_empty_search)
-    
-    if ne_search_len > 0 and len(non_empty_content) >= ne_search_len:
-        for i in range(len(non_empty_content) - ne_search_len + 1):
-            match = True
-            for j in range(ne_search_len):
-                if non_empty_content[i+j][1] != non_empty_search[j]:
-                    match = False
-                    break
-            if match:
-                start_idx = non_empty_content[i][0]
-                end_idx = non_empty_content[i + ne_search_len - 1][0]
-                new_lines = content_lines[:start_idx] + (replace_lines if not is_delete else []) + content_lines[end_idx+1:]
-                if is_delete:
-                    new_lines = clean_excessive_blank_lines(new_lines, start_idx)
-                result = "\n".join(new_lines)
-                if content.endswith("\n") and not result.endswith("\n"):
-                    result += "\n"
-                return result, "", False
 
     # 5. 最初と最後の行によるブロックマッチング
-    if ne_search_len >= 2:
+    if allow_fuzzy and ne_search_len >= 2:
         first_line = non_empty_search[0]
         last_line = non_empty_search[-1]
         
@@ -126,7 +141,7 @@ def find_and_replace(
                 return result, "", False
 
     # 6. 行類似度マッチング (Fuzzy Matching): AIの微小なコメント差異や末尾カンマ表記揺れによる置換失敗を防止
-    if ne_search_len >= 2 and len(non_empty_content) >= ne_search_len:
+    if allow_fuzzy and ne_search_len >= 2 and len(non_empty_content) >= ne_search_len:
         search_block_text = "\n".join(non_empty_search)
         best_ratio = 0.0
         best_start_idx = -1
