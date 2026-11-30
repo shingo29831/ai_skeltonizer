@@ -86,7 +86,7 @@ def build_manifest_json(
         "name": f"aiskel AI Studio Auto-Runner{name_suffix}",
         "version": EXTENSION_VERSION,
         "description": "Google AI Studioの対象タブをVSCodeと紐づけ、応答内の aiskel c コマンドをローカルのaiskelブリッジへ送信して自動実行します。",
-        "permissions": ["tabs"],
+        "permissions": ["tabs", "storage"],
         "host_permissions": [
             f"http://{url_host}:{port}/*",
         ],
@@ -97,7 +97,7 @@ def build_manifest_json(
     }
     if target_browser == "firefox":
         # Firefoxでtabs.create({ cookieStoreId })を維持するためcookies権限を付与
-        manifest["permissions"] = ["tabs", "cookies"]
+        manifest["permissions"] = ["tabs", "cookies", "storage"]
         addon_id = (
             f"{FIREFOX_GECKO_ID_PREFIX}@aiskel.local"
             if port == DEFAULT_BRIDGE_PORT
