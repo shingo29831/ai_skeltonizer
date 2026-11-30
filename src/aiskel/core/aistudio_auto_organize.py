@@ -403,10 +403,27 @@ def build_organize_combined_text(
     target_info: Dict[str, Any],
     summary_text: str,
     output_dir: Optional[Path] = None,
+    *,
+    allow_reorganize: Optional[bool] = None,
 ) -> str:
     """対象ディレクトリ1件の階層整理指示プロンプト・最新要約バンドル・直下ファイル一覧を統合する。"""
+    if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
+        raise ValueError("allow_reorganize を真偽値で指定してください")
+    resolved_allow_reorganize = (
+        allow_reorganize
+        if allow_reorganize is not None
+        else (
+            target_info["allow_reorganize"]
+            if isinstance(target_info.get("allow_reorganize"), bool)
+            else DEFAULT_ALLOW_REORGANIZE
+        )
+    )
     rel_dir = str(target_info["rel_dir"])
-    allow_rename = bool(target_info.get("allow_rename"))
+    allow_rename = (
+        target_info["allow_rename"]
+        if isinstance(target_info.get("allow_rename"), bool)
+        else resolved_allow_reorganize
+    )
     default_prompt = load_default_prompt(
         project_root,
         output_dir=output_dir,
@@ -418,6 +435,7 @@ def build_organize_combined_text(
         file_count=int(target_info["file_count"]),
         max_files=int(target_info["max_files"]),
         allow_rename=allow_rename,
+        allow_reorganize=resolved_allow_reorganize,
         dir_index=int(target_info["dir_index"]),
         total_dirs=int(target_info["total_dirs"]),
         total_target_files=int(target_info["total_target_files"]),

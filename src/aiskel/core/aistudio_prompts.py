@@ -2,7 +2,11 @@
 from pathlib import Path
 from typing import Optional, Tuple, Union
 
-from ..prompt_constraints import format_split_targets_prompt, load_split_target_info_from_meta
+from ..prompt_constraints import (
+    format_reorganize_policy_prompt,
+    format_split_targets_prompt,
+    load_split_target_info_from_meta,
+)
 from ..write_path_policy import format_write_path_policy_prompt
 from ..write_path_policy_loader import load_write_path_policy_from_meta
 from .aistudio_prompt_loader import (
@@ -31,6 +35,7 @@ from .aistudio_prompt_rules import (
     NO_OUTPUT_STOP_SIGNAL,
     PATCH_HANDOFF_STOP_SIGNAL,
     PromptPattern,
+    REORGANIZE_POLICY_CONSTRAINTS_HEADER,
     STOP_SIGNALS,
     _BUILTIN_REVIEW_BASE_RULES,
     _COMMIT_CLOSE,
@@ -49,46 +54,14 @@ from .aistudio_prompt_rules import (
     _replace_output_flow_section_for_review,
     _replace_sections_for_review,
 )
+from .aistudio_task_prompts import (
+    _resolve_prompt_constraints_texts,
+    build_config_infer_prompt,
+    build_dir_organize_prompt,
+    build_file_split_prompt,
+)
 
 BUILTIN_DEFAULT_PROMPT: str = _load_builtin_sections()["default"]
-
-def _resolve_prompt_constraints_texts(
-    project_root: Optional[Path],
-    *,
-    output_dir: Optional[Path] = None,
-    include_constraints: bool = True,
-    include_write_policy: bool = True,
-    include_split_targets: bool = True,
-    write_policy_text: Optional[str] = None,
-    split_targets_text: Optional[str] = None,
-) -> Tuple[str, str]:
-    if not include_constraints:
-        return "", ""
-    resolved_wp = write_policy_text
-    resolved_sp = split_targets_text
-    if project_root is not None and (
-        (include_write_policy and resolved_wp is None)
-        or (include_split_targets and resolved_sp is None)
-    ):
-        resolved_root = project_root.resolve()
-        policy = load_write_path_policy_from_meta(resolved_root, output_dir)
-        if include_write_policy and resolved_wp is None:
-            resolved_wp = format_write_path_policy_prompt(policy)
-        if include_split_targets and resolved_sp is None:
-            split_info = load_split_target_info_from_meta(
-                project_root=resolved_root,
-                output_dir=output_dir,
-                write_policy=policy,
-                respect_write_policy=True,
-            )
-            resolved_sp = format_split_targets_prompt(
-                split_info,
-                include_rules_when_empty=True,
-            )
-    return (
-        (resolved_wp or "") if include_write_policy else "",
-        (resolved_sp or "") if include_split_targets else "",
-    )
 
 def load_default_prompt(
     project_root: Path,
@@ -97,6 +70,8 @@ def load_default_prompt(
     include_constraints: bool = True,
     write_policy_text: Optional[str] = None,
     split_targets_text: Optional[str] = None,
+    reorganize_policy_text: Optional[str] = None,
+    allow_reorganize: Optional[bool] = None,
 ) -> str:
     """対象プロジェクトの設定ファイルまたは外部プロンプト定義ファイルからデフォルトプロンプトを読み込む。"""
     resolved = project_root.resolve()
@@ -106,19 +81,23 @@ def load_default_prompt(
         PromptPattern.DEFAULT.value,
     )
     prompt_text = custom if custom is not None else _load_builtin_sections()["default"]
-    wp_text, sp_text = _resolve_prompt_constraints_texts(
+    wp_text, sp_text, rp_text = _resolve_prompt_constraints_texts(
         resolved,
         output_dir=output_dir,
         include_constraints=include_constraints,
         include_write_policy=True,
         include_split_targets=True,
+        include_reorganize_policy=True,
         write_policy_text=write_policy_text,
         split_targets_text=split_targets_text,
+        reorganize_policy_text=reorganize_policy_text,
+        allow_reorganize=allow_reorganize,
     )
     return apply_prompt_constraints(
         prompt_text,
         write_policy_text=wp_text,
         split_targets_text=sp_text,
+        reorganize_policy_text=rp_text,
     )
 
 def build_patch_review_prompt(
@@ -130,6 +109,8 @@ def build_patch_review_prompt(
     include_constraints: bool = True,
     write_policy_text: Optional[str] = None,
     split_targets_text: Optional[str] = None,
+    reorganize_policy_text: Optional[str] = None,
+    allow_reorganize: Optional[bool] = None,
 ) -> str:
     """デフォルトプロンプトの規約をベースに新規実装内容の欠陥指摘を依頼するレビュー専用プロンプトを組み立てる。"""
     builtin_sections = _load_builtin_sections()
@@ -188,19 +169,23 @@ def build_patch_review_prompt(
             "{{BASE_RULES}}": base_rules,
         },
     )
-    wp_text, sp_text = _resolve_prompt_constraints_texts(
+    wp_text, sp_text, rp_text = _resolve_prompt_constraints_texts(
         project_root,
         output_dir=output_dir,
         include_constraints=include_constraints,
         include_write_policy=True,
         include_split_targets=True,
+        include_reorganize_policy=True,
         write_policy_text=write_policy_text,
         split_targets_text=split_targets_text,
+        reorganize_policy_text=reorganize_policy_text,
+        allow_reorganize=allow_reorganize,
     )
     return apply_prompt_constraints(
         rendered,
         write_policy_text=wp_text,
         split_targets_text=sp_text,
+        reorganize_policy_text=rp_text,
     )
 
 def list_prompt_patterns() -> Tuple[str, ...]:
@@ -213,14 +198,18 @@ def load_prompt_for_pattern(
     *,
     output_dir: Optional[Path] = None,
     include_constraints: bool = True,
+    allow_reorganize: Optional[bool] = None,
 ) -> str:
     """指定されたパターンに対応する専用プロンプト文字列を返す。"""
+    if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
+        raise ValueError("allow_reorganize を真偽値で指定してください")
     raw_value = pattern.value if isinstance(pattern, PromptPattern) else str(pattern or "").strip().lower()
     if not raw_value or raw_value == PromptPattern.DEFAULT.value:
         return load_default_prompt(
             project_root,
             output_dir=output_dir,
             include_constraints=include_constraints,
+            allow_reorganize=allow_reorganize,
         )
 
     resolved = project_root.resolve()
@@ -243,22 +232,26 @@ def load_prompt_for_pattern(
                     review_template_override=custom_review,
                     output_dir=output_dir,
                     include_constraints=include_constraints,
+                    allow_reorganize=allow_reorganize,
                 )
             rendered_custom = _render_template(
                 custom_review,
                 {"{{STOP_SIGNAL}}": PATCH_HANDOFF_STOP_SIGNAL},
             )
-            wp_text, sp_text = _resolve_prompt_constraints_texts(
+            wp_text, sp_text, rp_text = _resolve_prompt_constraints_texts(
                 resolved,
                 output_dir=output_dir,
                 include_constraints=include_constraints,
                 include_write_policy=True,
                 include_split_targets=True,
+                include_reorganize_policy=True,
+                allow_reorganize=allow_reorganize,
             )
             return apply_prompt_constraints(
                 rendered_custom,
                 write_policy_text=wp_text,
                 split_targets_text=sp_text,
+                reorganize_policy_text=rp_text,
             )
         project_sections = _load_project_sections(resolved)
         unified_review = project_sections.get(PromptPattern.PATCH_REVIEW.value)
@@ -270,28 +263,33 @@ def load_prompt_for_pattern(
                     review_template_override=unified_review,
                     output_dir=output_dir,
                     include_constraints=include_constraints,
+                    allow_reorganize=allow_reorganize,
                 )
             rendered_unified = _render_template(
                 unified_review,
                 {"{{STOP_SIGNAL}}": PATCH_HANDOFF_STOP_SIGNAL},
             )
-            wp_text, sp_text = _resolve_prompt_constraints_texts(
+            wp_text, sp_text, rp_text = _resolve_prompt_constraints_texts(
                 resolved,
                 output_dir=output_dir,
                 include_constraints=include_constraints,
                 include_write_policy=True,
                 include_split_targets=True,
+                include_reorganize_policy=True,
+                allow_reorganize=allow_reorganize,
             )
             return apply_prompt_constraints(
                 rendered_unified,
                 write_policy_text=wp_text,
                 split_targets_text=sp_text,
+                reorganize_policy_text=rp_text,
             )
         return build_patch_review_prompt(
             base_default,
             project_root=resolved,
             output_dir=output_dir,
             include_constraints=include_constraints,
+            allow_reorganize=allow_reorganize,
         )
 
     if raw_value == PromptPattern.DISCOVERY.value:
@@ -317,69 +315,23 @@ def load_prompt_for_pattern(
         else:
             discovery_text = _load_builtin_sections()["discovery"]
 
-        wp_text, sp_text = _resolve_prompt_constraints_texts(
+        wp_text, sp_text, rp_text = _resolve_prompt_constraints_texts(
             resolved,
             output_dir=output_dir,
             include_constraints=include_constraints,
             include_write_policy=True,
             include_split_targets=True,
+            include_reorganize_policy=True,
+            allow_reorganize=allow_reorganize,
         )
         return apply_prompt_constraints(
             discovery_text,
             write_policy_text=wp_text,
             split_targets_text=sp_text,
+            reorganize_policy_text=rp_text,
         )
 
     raise ValueError(f"未対応のプロンプトパターンです: {pattern}")
-
-def build_file_split_prompt(
-    default_prompt: str,
-    target_rel_path: str,
-    lines: int,
-    chars: int,
-    max_lines: int,
-    max_chars: int,
-    file_index: int = 1,
-    total_files: int = 1,
-    project_root: Optional[Path] = None,
-    *,
-    output_dir: Optional[Path] = None,
-    include_constraints: bool = True,
-    write_policy_text: Optional[str] = None,
-) -> str:
-    """肥大化した単一ファイルを責務ごとに分割するための専用プロンプトを組み立てる。"""
-    builtin_sections = _load_builtin_sections()
-    project_sections = _load_project_sections(project_root)
-    split_template = project_sections.get("file_split") or builtin_sections["file_split"]
-
-    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
-    base_rules = stripped if stripped else builtin_sections["default"]
-    rendered = _render_template(
-        split_template,
-        {
-            "{{TARGET_REL_PATH}}": target_rel_path,
-            "{{LINES}}": str(lines),
-            "{{CHARS}}": f"{chars:,}",
-            "{{MAX_LINES}}": str(max_lines),
-            "{{MAX_CHARS}}": f"{max_chars:,}",
-            "{{FILE_INDEX}}": str(file_index),
-            "{{TOTAL_FILES}}": str(total_files),
-            "{{BASE_RULES}}": base_rules,
-        },
-    )
-    wp_text, _ = _resolve_prompt_constraints_texts(
-        project_root,
-        output_dir=output_dir,
-        include_constraints=include_constraints,
-        include_write_policy=True,
-        include_split_targets=False,
-        write_policy_text=write_policy_text,
-    )
-    return apply_prompt_constraints(
-        rendered,
-        write_policy_text=wp_text,
-        split_targets_text="",
-    )
 
 def build_dir_organize_prompt(
     default_prompt: str,

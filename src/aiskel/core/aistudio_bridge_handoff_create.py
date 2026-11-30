@@ -12,6 +12,7 @@ from .aistudio_bridge_handoff_apply import (
     resolve_organize_allow_rename,
     validate_handoff_patch_policy,
 )
+from .aistudio_bridge_types import resolve_bridge_allow_reorganize
 from .aistudio_discovery_handoff import (
     advance_next_discovery_task_handoff,
     capture_task_handoff_xml_from_response,
@@ -47,14 +48,17 @@ def build_handoff_review_prompt(
     is_organize_mode: bool = False,
     allow_rename: Optional[bool] = None,
     config_infer_target: Optional[str] = None,
+    allow_reorganize: Optional[bool] = None,
 ) -> str:
     """パッチレビュー用プロンプトを読み込み、設定推論や階層整理モードの補足指示を付与する。"""
-    # なぜ必要か: 設定推論時はallowed_write_paths外のconfig.json更新自体をレビューAIが拒否しないようにするため
+    # なぜ必要か: 階層整理や設定推論時は一般パッチ用の移動禁止制約を重複・矛盾注入させないため
+    effective_reorg = None if (is_organize_mode or config_infer_target) else allow_reorganize
     review_prompt = load_prompt_for_pattern(
         project_root,
         PromptPattern.PATCH_REVIEW,
         output_dir=output_dir,
         include_constraints=not bool(config_infer_target),
+        allow_reorganize=effective_reorg,
     )
     if config_infer_target:
         config_note = (
@@ -420,6 +424,7 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             is_organize_mode=is_organize_mode,
             allow_rename=allow_rename,
             config_infer_target=config_infer_target,
+            allow_reorganize=resolve_bridge_allow_reorganize(bridge),
         )
         handoff = bridge._handoff_manager.create(
             source_tab_id=req_tab_id,

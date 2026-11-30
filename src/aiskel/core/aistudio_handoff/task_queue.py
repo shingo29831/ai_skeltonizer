@@ -1,7 +1,6 @@
 """Module: @role: 分割された複数Discoveryタスクのキュー状態管理・永続化・次タスク引き継ぎ準備を担当する。"""
 import contextlib
 import contextvars
-import hashlib
 import json
 import re
 import time
@@ -15,6 +14,13 @@ from ...cli_sync import ensure_gitignore_updated
 from ...config import load_two_stage_config_from_meta
 from ..aistudio_prompts import PromptPattern, load_prompt_for_pattern
 from ..scope_builder import build_directory_index_text, build_scoped_bundle_text
+from .bridge_session import (
+    BRIDGE_SESSION_DIRNAME,
+    _get_bridge_session_file,
+    load_bridge_session,
+    register_bridge_session,
+    unregister_bridge_session,
+)
 from .text import (
     expand_task_handoff_placeholders,
     extract_task_handoff_xml,
@@ -23,7 +29,6 @@ from .text import (
 from .types import DiscoveryTask
 
 PENDING_TASKS_FILENAME = "pending_tasks.json"
-BRIDGE_SESSION_DIRNAME = "bridge_sessions"
 TASK_QUEUE_TTL_SEC = 12 * 60 * 60
 
 _IN_BRIDGE_TERMINAL_APPLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -85,6 +90,7 @@ class DiscoveryTaskQueue:
     updated_at: float = 0.0
     task_outcomes: Dict[int, str] = field(default_factory=dict)
     handoff_contexts: Dict[int, str] = field(default_factory=dict)
+    allow_reorganize: Optional[bool] = None
 
     @property
     def total_tasks(self) -> int:
@@ -140,6 +146,8 @@ class DiscoveryTaskQueue:
             data["task_outcomes"] = {str(k): v for k, v in sorted(self.task_outcomes.items())}
         if self.handoff_contexts:
             data["handoff_contexts"] = {str(k): v for k, v in sorted(self.handoff_contexts.items())}
+        if isinstance(self.allow_reorganize, bool):
+            data["allow_reorganize"] = self.allow_reorganize
         return data
 
     @classmethod
@@ -195,6 +203,8 @@ class DiscoveryTaskQueue:
                     continue
                 if 0 <= idx_key < len(parsed_tasks) and isinstance(v, str) and v.strip():
                     parsed_contexts[idx_key] = v
+        raw_allow_reorg = data.get("allow_reorganize")
+        parsed_allow_reorg = raw_allow_reorg if isinstance(raw_allow_reorg, bool) else None
         return cls(
             queue_id=str(data.get("queue_id") or ""),
             project_root=str(data.get("project_root") or ""),
@@ -206,6 +216,7 @@ class DiscoveryTaskQueue:
             updated_at=updated_at,
             task_outcomes=parsed_outcomes,
             handoff_contexts=parsed_contexts,
+            allow_reorganize=parsed_allow_reorg,
         )
 
 def _get_pending_tasks_candidates(project_root: Path, output_dir: Optional[Path] = None) -> List[Path]:
@@ -273,82 +284,6 @@ def clear_pending_task_queue(project_root: Path, output_dir: Optional[Path] = No
             except OSError:
                 pass
 
-def _get_bridge_session_file(project_root: Path, session_dir: Optional[Path] = None) -> Path:
-    base = session_dir.resolve() if session_dir is not None else (Path.home() / ".aiskel" / BRIDGE_SESSION_DIRNAME)
-    key = hashlib.sha256(str(project_root.resolve()).encode("utf-8")).hexdigest()[:16]
-    return base / f"{key}.json"
-
-def register_bridge_session(
-    project_root: Path,
-    url: str,
-    token: Optional[str],
-    *,
-    output_dir: Optional[Path] = None,
-    session_dir: Optional[Path] = None,
-) -> Optional[Path]:
-    """稼働中ローカルブリッジの接続先情報をユーザー領域へ記録する。"""
-    target = _get_bridge_session_file(project_root, session_dir=session_dir)
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "project_root": str(project_root.resolve()),
-            "url": url.rstrip("/"),
-            "token": token or "",
-            "output_dir": str(output_dir.resolve()) if output_dir is not None else "",
-        }
-        target.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
-        try:
-            target.chmod(0o600)
-        except OSError:
-            pass
-        return target
-    except OSError:
-        return None
-
-def unregister_bridge_session(
-    project_root: Path,
-    *,
-    expected_url: Optional[str] = None,
-    session_dir: Optional[Path] = None,
-) -> None:
-    """終了時にローカルブリッジ接続先情報を削除する。"""
-    target = _get_bridge_session_file(project_root, session_dir=session_dir)
-    if not target.is_file():
-        return
-    if expected_url is not None:
-        try:
-            data = json.loads(target.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and str(data.get("url") or "").rstrip("/") != expected_url.rstrip("/"):
-                return
-        except Exception:
-            pass
-    try:
-        target.unlink()
-    except OSError:
-        pass
-
-def load_bridge_session(project_root: Path, *, session_dir: Optional[Path] = None) -> Optional[Dict[str, str]]:
-    """対象プロジェクトに対応する稼働中ブリッジ接続先情報を読み込む。"""
-    target = _get_bridge_session_file(project_root, session_dir=session_dir)
-    if not target.is_file():
-        return None
-    try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return None
-        raw_root = str(data.get("project_root") or "")
-        url = str(data.get("url") or "").strip()
-        if not url or not raw_root or Path(raw_root).resolve() != project_root.resolve():
-            return None
-        return {
-            "project_root": raw_root,
-            "url": url,
-            "token": str(data.get("token") or ""),
-            "output_dir": str(data.get("output_dir") or ""),
-        }
-    except Exception:
-        return None
-
 def notify_bridge_advance_task(
     project_root: Path,
     *,
@@ -386,8 +321,12 @@ def prepare_task_combined_text(
     output_dir: Optional[Path],
     queue: DiscoveryTaskQueue,
     task_index_0: int,
+    *,
+    allow_reorganize: Optional[bool] = None,
 ) -> Tuple[str, str, int, int]:
     """指定タスク番号の最新スコープ限定バンドルとプロンプトを統合して返す。"""
+    if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
+        raise ValueError("allow_reorganize を真偽値で指定してください")
     task = queue.tasks[task_index_0]
     two_stage_cfg = load_two_stage_config_from_meta(project_root, output_dir)
     scoped_bundle_text, resolution = build_scoped_bundle_text(
@@ -408,10 +347,16 @@ def prepare_task_combined_text(
         if raw_prev_handoff.strip()
         else ""
     )
+    resolved_allow_reorganize = (
+        allow_reorganize
+        if isinstance(allow_reorganize, bool)
+        else queue.allow_reorganize
+    )
     second_stage_prompt = load_prompt_for_pattern(
         project_root,
         PromptPattern.DEFAULT,
         output_dir=output_dir,
+        allow_reorganize=resolved_allow_reorganize,
     )
     combined_text = format_discovery_handoff_text(
         second_stage_prompt,

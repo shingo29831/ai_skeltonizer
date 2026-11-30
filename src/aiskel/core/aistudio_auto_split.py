@@ -223,8 +223,21 @@ def build_split_combined_text(
     target_info: Dict[str, Any],
     summary_text: str,
     output_dir: Optional[Path] = None,
+    *,
+    allow_reorganize: Optional[bool] = None,
 ) -> str:
     """対象ファイル1件の分割指示プロンプト・最新プロジェクト要約バンドル・対象ファイル本文を統合する。"""
+    if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
+        raise ValueError("allow_reorganize を真偽値で指定してください")
+    resolved_allow_reorganize = (
+        allow_reorganize
+        if allow_reorganize is not None
+        else (
+            target_info["allow_reorganize"]
+            if isinstance(target_info.get("allow_reorganize"), bool)
+            else DEFAULT_ALLOW_REORGANIZE
+        )
+    )
     rel_path = str(target_info["rel_path"])
     default_prompt = load_default_prompt(
         project_root,
@@ -242,6 +255,7 @@ def build_split_combined_text(
         total_files=int(target_info["total_files"]),
         project_root=project_root,
         output_dir=output_dir,
+        allow_reorganize=resolved_allow_reorganize,
     )
     prompt_and_summary = format_summary_prompt_text(split_prompt, summary_text)
     target_code_section = _format_split_target_code_section(project_root, rel_path)

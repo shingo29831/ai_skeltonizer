@@ -127,7 +127,42 @@ def format_split_targets_prompt(
     else:
         lines.append("- Current bloated files: none (avoid exceeding the thresholds above when editing)")
 
+    lines.append(
+        "- Split & facade rule: Split bloated or mixed-responsibility edited files into cohesive modules "
+        "while preserving public interfaces/facades via re-exports or import updates (never modify write-denied paths)."
+    )
     return "\n".join(lines)
+
+def format_reorganize_policy_prompt(allow_reorganize: bool = False) -> str:
+    """階層構造・ファイル名変更許可オプションに応じた制約プロンプト文字列を生成する。"""
+    if not isinstance(allow_reorganize, bool):
+        raise ValueError("allow_reorganize を真偽値で指定してください")
+
+    # なぜ必要か: prompt_constraintsとcore間の循環インポートを避けつつ見出し定数を共有するため
+    from .core.aistudio_prompt_rules import REORGANIZE_POLICY_CONSTRAINTS_HEADER
+
+    if allow_reorganize:
+        return "\n".join(
+            [
+                REORGANIZE_POLICY_CONSTRAINTS_HEADER,
+                "- Reorganize mode: ALLOWED (階層移動・ファイル名変更・サブパッケージ化を許可)",
+                "- 修正中・新規作成ファイルの責務やレイヤーに応じたサブディレクトリ／サブパッケージ化、"
+                "既存ファイルの移動（`移動: old -> new`）、および責務に沿ったファイル名変更（`名前変更: old -> new`）を許可する。",
+                "- サブパッケージ作成時は直下に `__init__.py`（公開ファサード・`@role`）を配置し、"
+                "移動・リネームに伴う全ての `import`・再エクスポート・テスト参照を同一パッチ内で整合更新すること（書き込み禁止対象は変更不可）。",
+            ]
+        )
+
+    return "\n".join(
+        [
+            REORGANIZE_POLICY_CONSTRAINTS_HEADER,
+            "- Reorganize mode: RESTRICTED (既存ファイルの階層移動・ファイル名変更を禁止)",
+            "- 【厳守】既存ファイルのファイル名変更（リネーム）および既存ディレクトリ階層からの移動"
+            "（`移動:` / `名前変更:` や削除＋新規作成による実質的な移動・リネーム）は禁止する。",
+            "- 既存のファイル名・ディレクトリ構造・公開ファサードを維持したまま、"
+            "既存構造内での最小限の新規ファイル作成・肥大化分割（元ファイルでの再エクスポートによる互換維持）のみを許可する。",
+        ]
+    )
 
 def load_prompt_constraints_from_meta(
     project_root: Path,
@@ -136,8 +171,9 @@ def load_prompt_constraints_from_meta(
     include_write_policy: bool = True,
     include_split_targets: bool = True,
     include_split_rules_when_empty: bool = True,
+    allow_reorganize: Optional[bool] = None,
 ) -> str:
-    """設定ファイル・ポリシーからホワイトリスト／ブラックリストおよび分割対象ファイル制約テキストを生成する。"""
+    """設定ファイル・ポリシーからホワイトリスト／ブラックリスト・分割対象・階層変更制約テキストを生成する。"""
     sections: List[str] = []
     policy: Optional[WritePathPolicy] = None
 
@@ -163,5 +199,8 @@ def load_prompt_constraints_from_meta(
         )
         if split_text:
             sections.append(split_text)
+
+    if allow_reorganize is not None:
+        sections.append(format_reorganize_policy_prompt(allow_reorganize))
 
     return "\n\n".join(sections)

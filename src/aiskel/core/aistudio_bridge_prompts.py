@@ -65,7 +65,12 @@ def get_prompt_response(
             "message": "allow_reorganize を真偽値で指定してください",
         }
     try:
-        prompt_text = load_prompt_for_pattern(project_root, pattern, output_dir=output_dir)
+        prompt_text = load_prompt_for_pattern(
+            project_root,
+            pattern,
+            output_dir=output_dir,
+            allow_reorganize=allow_reorganize,
+        )
     except ValueError as e:
         return int(HTTPStatus.BAD_REQUEST), {
             "ok": False,
@@ -117,6 +122,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             bridge.project_root,
             pattern,
             output_dir=bridge_output_dir,
+            allow_reorganize=allow_reorganize,
         )
     except ValueError as e:
         return int(HTTPStatus.BAD_REQUEST), {
@@ -163,6 +169,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                         bridge.project_root,
                         PromptPattern.DISCOVERY,
                         output_dir=bridge_output_dir,
+                        allow_reorganize=allow_reorganize,
                     )
                 )
                 index_text = build_directory_index_text(

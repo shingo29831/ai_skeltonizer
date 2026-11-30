@@ -121,6 +121,7 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
             body["skipped"] = True
         return int(HTTPStatus.BAD_REQUEST), body
 
+    allow_reorganize = bool(target_info.get("allow_reorganize", resolve_bridge_allow_reorganize(bridge)))
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
@@ -130,6 +131,7 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
                 target_info,
                 summary_text,
                 output_dir=bridge_output_dir,
+                allow_reorganize=allow_reorganize,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
@@ -186,6 +188,7 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
         return int(HTTPStatus.BAD_REQUEST), body
 
     new_chat_url = _normalize_new_chat_url(payload.get("new_chat_url"))
+    allow_reorganize = bool(target_info.get("allow_reorganize", resolve_bridge_allow_reorganize(bridge)))
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
@@ -195,6 +198,7 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
                 target_info,
                 summary_text,
                 output_dir=bridge_output_dir,
+                allow_reorganize=allow_reorganize,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
@@ -341,6 +345,7 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         }
 
     allow_rename = bool(target_info["allow_rename"])
+    allow_reorganize = bool(target_info.get("allow_reorganize", resolve_bridge_allow_reorganize(bridge)))
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
@@ -350,6 +355,7 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 target_info,
                 summary_text,
                 output_dir=bridge_output_dir,
+                allow_reorganize=allow_reorganize,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
@@ -421,6 +427,7 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
 
     new_chat_url = _normalize_new_chat_url(payload.get("new_chat_url"))
     allow_rename = bool(target_info["allow_rename"])
+    allow_reorganize = bool(target_info.get("allow_reorganize", resolve_bridge_allow_reorganize(bridge)))
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
@@ -430,6 +437,7 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
                 target_info,
                 summary_text,
                 output_dir=bridge_output_dir,
+                allow_reorganize=allow_reorganize,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
