@@ -1,5 +1,8 @@
 """Module: @role: AI Studioタブ紐づけUIの状態描画およびイベントハンドラ統合のクライアントJavaScriptを生成する。"""
 
+from .aistudio_tab_binding_candidates_script import (
+    build_tab_binding_candidates_render_js,
+)
 from .aistudio_tab_binding_handlers_script import (
     build_tab_binding_ui_handlers_js,
 )
@@ -49,7 +52,8 @@ def build_tab_binding_ui_state_render_js() -> str:
         "    function render(state) {\n"
         "      ensureMounted();\n"
         "      currentState = state;\n"
-        "      let dotVariant = '';\n"
+        + build_tab_binding_candidates_render_js()
+        + "      let dotVariant = '';\n"
         "      let showSub = false;\n"
         "      let showSplitBox = false;\n"
         "      const isOrganizeMode = state.autoOrganizeMode === 'organize';\n"
@@ -246,9 +250,9 @@ def build_tab_binding_ui_state_render_js() -> str:
         "      if (showSplitBtn && organizeMenuOpen && !state.autoSplitActive && !isConfigInferActive && state.autoRunAllowed) {\n"
         "        organizeMenuBox.className = 'org-menu';\n"
         "        const menuDisabled = actionPending || splitPending || insertPending || configInferPending || reverifyPending;\n"
-        "        organizeCodeSplitBtn.disabled = menuDisabled;\n"
-        "        organizeHierarchyBtn.disabled = menuDisabled;\n"
-        "        organizeRenameCheck.disabled = menuDisabled;\n"
+        "        organizeRenameCheck.disabled = menuDisabled || organizeCandidates.loading;\n"
+        "        syncCandidateSectionControls('split', menuDisabled);\n"
+        "        syncCandidateSectionControls('organize', menuDisabled);\n"
         "      } else {\n"
         "        organizeMenuBox.className = 'org-menu btn-hidden';\n"
         "      }\n"
