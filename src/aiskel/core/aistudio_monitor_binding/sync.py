@@ -146,7 +146,7 @@ def build_monitor_binding_sync_js() -> str:
         "      !isCurrentTabBoundToApp() ||\n"
         "      !monitoringBound ||\n"
         "      (connected && bindingState.projectRoot !== cachedSummaryPromptProjectRoot) ||\n"
-        "      (connected && typeof data.allow_reorganize === 'boolean' && cachedSummaryPromptAllowReorganize !== null && cachedSummaryPromptAllowReorganize !== data.allow_reorganize)\n"
+        "      (connected && typeof bindingState.allowReorganize === 'boolean' && cachedSummaryPromptAllowReorganize !== null && cachedSummaryPromptAllowReorganize !== bindingState.allowReorganize)\n"
         "    ) {\n"
         "      cachedSummaryPromptText = '';\n"
         "      cachedSummaryPromptBaseText = '';\n"
