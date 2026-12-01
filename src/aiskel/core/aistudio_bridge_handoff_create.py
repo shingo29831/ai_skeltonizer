@@ -7,12 +7,15 @@ from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
 from .aistudio_bridge_handoff_apply import (
+    clear_recovery_stop_safe,
     execute_handoff_precheck,
+    record_recovery_stop_safe,
     resolve_config_infer_target,
     resolve_organize_allow_rename,
     validate_handoff_patch_policy,
 )
-from .aistudio_bridge_types import resolve_bridge_allow_reorganize
+from .aistudio_bridge_types import BridgeStopReason, resolve_bridge_allow_reorganize
+from .aistudio_handoff.task_queue import load_pending_task_queue
 from .aistudio_discovery_handoff import (
     advance_next_discovery_task_handoff,
     capture_task_handoff_xml_from_response,
@@ -94,6 +97,30 @@ def build_handoff_review_prompt(
         return f"{review_prompt}\n\n{policy_note}"
     return review_prompt
 
+def _can_skip_discovery_task(
+    bridge: Any,
+    *,
+    tab_mode: Optional[str],
+    is_organize_mode: bool,
+    allow_rename: Optional[bool],
+    config_infer_target: Optional[str],
+) -> bool:
+    if config_infer_target or is_organize_mode or allow_rename is not None:
+        return False
+    if tab_mode in (
+        HandoffKind.FILE_SPLIT.value,
+        HandoffKind.DIR_ORGANIZE.value,
+        HandoffKind.CONFIG_INFER.value,
+    ):
+        return False
+    queue = bridge._handoff_manager.get_discovery_queue()
+    if queue is None:
+        try:
+            queue = load_pending_task_queue(bridge.project_root, getattr(bridge, "output_dir", None))
+        except Exception:
+            queue = None
+    return queue is not None
+
 def _handle_stop_without_patch(
     bridge: Any,
     *,
@@ -102,6 +129,9 @@ def _handle_stop_without_patch(
     allow_rename: Optional[bool],
     config_infer_target: Optional[str],
     dedup_key: str,
+    is_organize_mode: bool = False,
+    response_text: str = "",
+    turn_id: str = "",
 ) -> Tuple[int, Dict[str, object]]:
     tab_mode = (
         bridge._handoff_manager.get_tab_mode(req_tab_id)
@@ -111,17 +141,27 @@ def _handle_stop_without_patch(
     next_task_info: Dict[str, object] = {}
     if (
         not config_infer_target
+        and not is_organize_mode
         and allow_rename is None
         and tab_mode == HandoffKind.DISCOVERY.value
     ):
-        next_task_info = advance_next_discovery_task_handoff(
-            bridge,
-            source_tab_id=req_tab_id,
-            prev_apply_message="変更なし完了（完了合図検知）",
-            prev_test_failed=False,
-            store_pending_external=False,
-            prev_task_outcome="no_change",
-        )
+        try:
+            next_task_info = advance_next_discovery_task_handoff(
+                bridge,
+                source_tab_id=req_tab_id,
+                prev_apply_message="変更なし完了（完了合図検知）",
+                prev_test_failed=False,
+                store_pending_external=False,
+                prev_task_outcome="no_change",
+            )
+        except Exception as e:
+            next_task_info = {
+                "has_queue": True,
+                "advanced": False,
+                "all_tasks_completed": False,
+                "error": str(e).strip() or type(e).__name__,
+            }
+    recovery_state: Optional[Dict[str, object]] = None
     if not next_task_info.get("error"):
         if req_tab_id:
             if hasattr(bridge._handoff_manager, "set_tab_mode"):
@@ -132,11 +172,23 @@ def _handle_stop_without_patch(
                 bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
             if hasattr(bridge._handoff_manager, "clear_task_handoff_xml"):
                 bridge._handoff_manager.clear_task_handoff_xml(req_tab_id)
-        clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
-        if callable(clear_stop_fn):
-            clear_stop_fn(req_tab_id)
+        clear_recovery_stop_safe(bridge, req_tab_id)
         if dedup_key:
             bridge._recent_keys.append(dedup_key)
+    else:
+        err_text = str(next_task_info["error"])
+        recovery_state = record_recovery_stop_safe(
+            bridge,
+            tab_id=req_tab_id,
+            reason=BridgeStopReason.HANDOFF_ERROR.value,
+            message=f"次タスク引き継ぎに失敗しました: {err_text}",
+            detail=err_text,
+            response_text=response_text,
+            tab_mode=tab_mode or "",
+            turn_id=turn_id,
+            can_skip_task=True,
+            has_pending_patch=False,
+        )
     timestamp = datetime.now().strftime("%H:%M:%S")
     if next_task_info.get("error"):
         print(
@@ -183,7 +235,10 @@ def _handle_stop_without_patch(
     elif next_task_info.get("error"):
         err_text = str(next_task_info["error"])
         resp_body["next_task_error"] = err_text
+        resp_body["can_skip_task"] = True
         resp_body["message"] = f"完了合図を検知しましたが、次タスクの引き継ぎ生成に失敗しました: {err_text}"
+        if recovery_state is not None:
+            resp_body["recovery"] = recovery_state
     return int(HTTPStatus.OK), resp_body
 
 def _handle_auto_tab_limit_reached(
@@ -216,7 +271,7 @@ def _handle_auto_tab_limit_reached(
         config_infer_target=config_infer_target,
     )
     body["self_stop_ignored"] = ignored_self_stop
-    if dedup_key:
+    if dedup_key and not body.get("next_task_error"):
         bridge._recent_keys.append(dedup_key)
     return status_code, body
 
@@ -325,17 +380,24 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         is_organize_mode, allow_rename = resolve_organize_allow_rename(bridge, payload, req_tab_id)
         if is_organize_mode and allow_rename is not None and req_tab_id:
             bridge._handoff_manager.set_tab_organize_policy(req_tab_id, allow_rename)
+        # _run_terminal_auto_apply互換維持のため整理モード時はtab_modeをDIR_ORGANIZEへ正規化
+        if is_organize_mode and req_tab_id and current_tab_mode != HandoffKind.DIR_ORGANIZE.value:
+            if hasattr(bridge._handoff_manager, "set_tab_mode"):
+                bridge._handoff_manager.set_tab_mode(req_tab_id, HandoffKind.DIR_ORGANIZE.value)
         config_infer_target = resolve_config_infer_target(bridge, payload, req_tab_id)
         if config_infer_target and req_tab_id:
             bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, config_infer_target)
 
         if response_text.strip() and not config_infer_target and not is_organize_mode and allow_rename is None:
             if current_tab_mode in (None, HandoffKind.DISCOVERY.value):
-                capture_task_handoff_xml_from_response(
-                    bridge,
-                    tab_id=req_tab_id,
-                    response_text=response_text,
-                )
+                try:
+                    capture_task_handoff_xml_from_response(
+                        bridge,
+                        tab_id=req_tab_id,
+                        response_text=response_text,
+                    )
+                except Exception as e:
+                    print(f"⚠ task_handoff XMLの保存に失敗しました: {e}", file=sys.stderr, flush=True)
 
         max_tabs = bridge.get_patch_handoff_max_tabs()
         remaining_before = bridge._handoff_manager.get_remaining_auto_tabs(req_tab_id, default_limit=max_tabs)
@@ -351,6 +413,9 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                     allow_rename=allow_rename,
                     config_infer_target=config_infer_target,
                     dedup_key=dedup_key,
+                    is_organize_mode=is_organize_mode,
+                    response_text=response_text,
+                    turn_id=turn_id,
                 )
             # 最終適用フェーズ到達後は適用失敗リトライ時に再度レビュー新タブを開かないよう残数を確定消費
             bridge._handoff_manager.consume_auto_tab_if_tracked(req_tab_id, 0)
@@ -366,7 +431,7 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 allow_rename=allow_rename,
                 config_infer_target=config_infer_target,
             )
-            if dedup_key:
+            if dedup_key and not body.get("next_task_error"):
                 bridge._recent_keys.append(dedup_key)
             return status_code, body
 
@@ -395,12 +460,16 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         if check_outcome is not None and check_outcome.exit_code != 0:
             check_error_report = check_outcome.error_report or check_outcome.message
 
-        policy_violation = validate_handoff_patch_policy(
-            response_text,
-            bridge.project_root,
-            allow_rename=allow_rename,
-            config_infer_target=config_infer_target,
-        )
+        try:
+            policy_violation = validate_handoff_patch_policy(
+                response_text,
+                bridge.project_root,
+                allow_rename=allow_rename,
+                config_infer_target=config_infer_target,
+            )
+        except Exception as e:
+            err_msg = str(e).strip() or type(e).__name__
+            policy_violation = (err_msg, err_msg)
         if policy_violation is not None:
             policy_short, policy_report = policy_violation
             check_passed = False
@@ -408,13 +477,33 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             check_message = f"{check_message} / {policy_short}" if check_message else policy_short
             check_error_report = f"{check_error_report}\n\n{policy_report}".strip()
 
+        can_skip_task = _can_skip_discovery_task(
+            bridge,
+            tab_mode=current_tab_mode,
+            is_organize_mode=is_organize_mode,
+            allow_rename=allow_rename,
+            config_infer_target=config_infer_target,
+        )
         try:
             summary_text = load_project_summary_text(bridge.project_root)
         except (OSError, ValueError, RuntimeError) as e:
-            return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
-                "ok": False,
-                "message": f"要約バンドルの取得に失敗しました: {e}",
-            }
+            err_msg = f"要約バンドルの取得に失敗しました: {e}"
+            recovery_state = record_recovery_stop_safe(
+                bridge,
+                tab_id=req_tab_id,
+                reason=BridgeStopReason.HANDOFF_ERROR.value,
+                message=err_msg,
+                detail=str(e),
+                response_text=response_text,
+                tab_mode=current_tab_mode or "",
+                turn_id=turn_id,
+                can_skip_task=can_skip_task,
+                has_pending_patch=True,
+            )
+            resp: Dict[str, object] = {"ok": False, "message": err_msg}
+            if recovery_state is not None:
+                resp["recovery"] = recovery_state
+            return int(HTTPStatus.INTERNAL_SERVER_ERROR), resp
 
         copied_to_clipboard = False
         try:
@@ -425,27 +514,47 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
 
         bridge._handoff_manager.record_detected_patch(response_text, tab_id=req_tab_id)
         next_remaining = remaining_before - 1
-        review_prompt = build_handoff_review_prompt(
-            bridge.project_root,
-            output_dir=getattr(bridge, "output_dir", None),
-            is_organize_mode=is_organize_mode,
-            allow_rename=allow_rename,
-            config_infer_target=config_infer_target,
-            allow_reorganize=resolve_bridge_allow_reorganize(bridge),
-        )
-        handoff = bridge._handoff_manager.create(
-            source_tab_id=req_tab_id,
-            new_chat_url=new_chat_url,
-            response_text=response_text,
-            summary_text=summary_text,
-            review_prompt=review_prompt,
-            remaining_auto_tabs=next_remaining,
-            check_error=check_error_report or None,
-            source_command_notice=check_message if (check_attempted or policy_violation is not None) else "",
-            source_command_is_error=(check_attempted or policy_violation is not None) and (not check_passed),
-            allow_rename=allow_rename,
-            config_infer_target=config_infer_target,
-        )
+        try:
+            review_prompt = build_handoff_review_prompt(
+                bridge.project_root,
+                output_dir=getattr(bridge, "output_dir", None),
+                is_organize_mode=is_organize_mode,
+                allow_rename=allow_rename,
+                config_infer_target=config_infer_target,
+                allow_reorganize=resolve_bridge_allow_reorganize(bridge),
+            )
+            handoff = bridge._handoff_manager.create(
+                source_tab_id=req_tab_id,
+                new_chat_url=new_chat_url,
+                response_text=response_text,
+                summary_text=summary_text,
+                review_prompt=review_prompt,
+                remaining_auto_tabs=next_remaining,
+                check_error=check_error_report or None,
+                source_command_notice=check_message if (check_attempted or policy_violation is not None) else "",
+                source_command_is_error=(check_attempted or policy_violation is not None) and (not check_passed),
+                allow_rename=allow_rename,
+                config_infer_target=config_infer_target,
+            )
+        except (OSError, ValueError, RuntimeError) as e:
+            err_msg = f"新規タブ引き継ぎの生成に失敗しました: {e}"
+            recovery_state = record_recovery_stop_safe(
+                bridge,
+                tab_id=req_tab_id,
+                reason=BridgeStopReason.HANDOFF_ERROR.value,
+                message=err_msg,
+                detail=str(e),
+                response_text=response_text,
+                tab_mode=current_tab_mode or "",
+                turn_id=turn_id,
+                can_skip_task=can_skip_task,
+                has_pending_patch=True,
+            )
+            status = int(HTTPStatus.BAD_REQUEST) if isinstance(e, ValueError) else int(HTTPStatus.INTERNAL_SERVER_ERROR)
+            resp = {"ok": False, "message": err_msg}
+            if recovery_state is not None:
+                resp["recovery"] = recovery_state
+            return status, resp
         bridge._handoff_manager.consume_auto_tab_if_tracked(req_tab_id, next_remaining)
         clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
         if callable(clear_stop_fn):

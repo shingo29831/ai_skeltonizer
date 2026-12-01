@@ -8,7 +8,13 @@ from typing import Any, Dict, Optional, Tuple
 from .aistudio_auto_apply import AutoApplyOutcome, execute_auto_check_patch_detailed
 from .aistudio_auto_organize import validate_patch_against_rename_policy
 from .aistudio_bridge_state import bridge_command_scope
-from .aistudio_bridge_types import MAX_ERROR_DETAIL_CHARS, BridgeCommandKind
+from .aistudio_bridge_types import (
+    MAX_ERROR_DETAIL_CHARS,
+    BridgeCommandKind,
+    BridgeRecoveryAction,
+    BridgeStopReason,
+    normalize_system_exit_code,
+)
 from .aistudio_config_infer import resolve_target_config_file, validate_config_infer_patch
 from .aistudio_discovery_handoff import advance_next_discovery_task_handoff
 from .aistudio_handoff import HandoffKind
@@ -57,6 +63,30 @@ def resolve_config_infer_target(
         return default_rel
     return None
 
+def record_recovery_stop_safe(bridge: Any, **kwargs: object) -> Optional[Dict[str, object]]:
+    """bridgeまたはbinding_manager経由で停止・復旧状態を安全に記録する。"""
+    rec_fn = getattr(bridge, "record_recovery_stop", None)
+    if callable(rec_fn):
+        res = rec_fn(**kwargs)
+        return res if isinstance(res, dict) else None
+    bm = getattr(bridge, "_binding_manager", None)
+    bm_rec = getattr(bm, "record_recovery_stop", None)
+    if callable(bm_rec):
+        res = bm_rec(**kwargs)
+        return res if isinstance(res, dict) else None
+    return None
+
+def clear_recovery_stop_safe(bridge: Any, req_tab_id: str) -> None:
+    """bridgeまたはbinding_manager経由で停止・復旧状態を安全に解除する。"""
+    clear_fn = getattr(bridge, "clear_recovery_stop", None)
+    if callable(clear_fn):
+        clear_fn(req_tab_id)
+        return
+    bm = getattr(bridge, "_binding_manager", None)
+    bm_clear = getattr(bm, "clear_recovery_stop", None)
+    if callable(bm_clear):
+        bm_clear(req_tab_id)
+
 def validate_handoff_patch_policy(
     patch_text: str,
     project_root: Path,
@@ -79,33 +109,28 @@ def execute_handoff_precheck(
     config_infer_target: Optional[str] = None,
 ) -> Optional[AutoApplyOutcome]:
     """利用可能な自動検証手段でパッチの事前 aiskel a --check を実行する。"""
-    if hasattr(bridge, "_execute_auto_check"):
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        print(f"\n[{timestamp}] 🔍 パッチ出力(<<<< ==== >>>>)を検知 -> aiskel a --check を実行します", flush=True)
-        with bridge_command_scope(
-            bridge,
-            kind=BridgeCommandKind.AUTO_CHECK.value,
-            command="aiskel a --check",
-            tab_id=req_tab_id,
-        ):
-            return (
-                bridge._execute_auto_check(
-                    response_text,
-                    allow_config_write=True,
-                    config_target=config_infer_target,
+    has_auto_check = hasattr(bridge, "_execute_auto_check")
+    if not has_auto_check and getattr(bridge, "command_runner", None) is None:
+        return None
+    timestamp = datetime.now().strftime("%H:%M:%S")
+    print(f"\n[{timestamp}] 🔍 パッチ出力(<<<< ==== >>>>)を検知 -> aiskel a --check を実行します", flush=True)
+    with bridge_command_scope(
+        bridge,
+        kind=BridgeCommandKind.AUTO_CHECK.value,
+        command="aiskel a --check",
+        tab_id=req_tab_id,
+    ):
+        try:
+            if has_auto_check:
+                return (
+                    bridge._execute_auto_check(
+                        response_text,
+                        allow_config_write=True,
+                        config_target=config_infer_target,
+                    )
+                    if config_infer_target
+                    else bridge._execute_auto_check(response_text)
                 )
-                if config_infer_target
-                else bridge._execute_auto_check(response_text)
-            )
-    if getattr(bridge, "command_runner", None) is not None:
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        print(f"\n[{timestamp}] 🔍 パッチ出力(<<<< ==== >>>>)を検知 -> aiskel a --check を実行します", flush=True)
-        with bridge_command_scope(
-            bridge,
-            kind=BridgeCommandKind.AUTO_CHECK.value,
-            command="aiskel a --check",
-            tab_id=req_tab_id,
-        ):
             return execute_auto_check_patch_detailed(
                 project_root=bridge.project_root,
                 patch_text=response_text,
@@ -114,7 +139,13 @@ def execute_handoff_precheck(
                 allow_config_write=bool(config_infer_target),
                 config_target=config_infer_target,
             )
-    return None
+        except SystemExit as e:
+            code = normalize_system_exit_code(e)
+            msg = e.code.strip() if isinstance(e.code, str) and e.code.strip() else "aiskel a --check の実行に失敗しました"
+            return AutoApplyOutcome(exit_code=code if code != 0 else 1, message=msg, phase="check", error_report=msg, test_failed=False)
+        except Exception as e:
+            msg = str(e).strip() or type(e).__name__
+            return AutoApplyOutcome(exit_code=1, message=msg, phase="check", error_report=msg, test_failed=False)
 
 def _invoke_terminal_apply(
     bridge: Any,
@@ -135,32 +166,40 @@ def _invoke_terminal_apply(
             tab_id=req_tab_id,
         ):
             with bridge_terminal_apply_scope():
-                if hasattr(bridge, "_execute_auto_apply_detailed"):
-                    if config_infer_target:
-                        outcome = bridge._execute_auto_apply_detailed(
-                            target_patch,
-                            no_test=True,
-                            no_static_analysis=True,
-                            allow_config_write=True,
-                            config_target=config_infer_target,
+                try:
+                    if hasattr(bridge, "_execute_auto_apply_detailed"):
+                        if config_infer_target:
+                            outcome = bridge._execute_auto_apply_detailed(
+                                target_patch,
+                                no_test=True,
+                                no_static_analysis=True,
+                                allow_config_write=True,
+                                config_target=config_infer_target,
+                            )
+                        else:
+                            outcome = bridge._execute_auto_apply_detailed(target_patch)
+                        return (
+                            outcome.exit_code,
+                            outcome.message,
+                            outcome.phase,
+                            outcome.error_report,
+                            bool(getattr(outcome, "test_failed", False)),
                         )
-                    else:
-                        outcome = bridge._execute_auto_apply_detailed(target_patch)
+                    apply_exit_code, apply_message = bridge._execute_auto_apply(target_patch)
                     return (
-                        outcome.exit_code,
-                        outcome.message,
-                        outcome.phase,
-                        outcome.error_report,
-                        bool(getattr(outcome, "test_failed", False)),
+                        apply_exit_code,
+                        apply_message,
+                        "apply",
+                        "" if apply_exit_code == 0 else apply_message,
+                        False,
                     )
-                apply_exit_code, apply_message = bridge._execute_auto_apply(target_patch)
-                return (
-                    apply_exit_code,
-                    apply_message,
-                    "apply",
-                    "" if apply_exit_code == 0 else apply_message,
-                    False,
-                )
+                except SystemExit as e:
+                    code = normalize_system_exit_code(e)
+                    msg = e.code.strip() if isinstance(e.code, str) and e.code.strip() else "aiskel a の自動適用に失敗しました"
+                    return (code if code != 0 else 1, msg, "apply", msg, False)
+                except Exception as e:
+                    msg = str(e).strip() or type(e).__name__
+                    return (1, msg, "apply", msg, False)
     finally:
         if callable(end_fn):
             end_fn()
@@ -189,12 +228,17 @@ def run_terminal_auto_apply(
 
     timestamp = datetime.now().strftime("%H:%M:%S")
     print(f"\n[{timestamp}] {log_banner}", flush=True)
-    policy_violation = validate_handoff_patch_policy(
-        target_patch,
-        bridge.project_root,
-        allow_rename=allow_rename,
-        config_infer_target=config_infer_target,
-    )
+    try:
+        policy_violation = validate_handoff_patch_policy(
+            target_patch,
+            bridge.project_root,
+            allow_rename=allow_rename,
+            config_infer_target=config_infer_target,
+        )
+    except Exception as e:
+        err_msg = str(e).strip() or type(e).__name__
+        policy_violation = (err_msg, err_msg)
+
     if policy_violation is not None:
         apply_exit_code = 1
         apply_message, apply_error_report = policy_violation
@@ -216,6 +260,7 @@ def run_terminal_auto_apply(
 
     applied = apply_exit_code == 0
     next_task_info: Dict[str, object] = {}
+    recovery_state: Optional[Dict[str, object]] = None
     if applied:
         tab_mode = (
             bridge._handoff_manager.get_tab_mode(req_tab_id)
@@ -228,31 +273,73 @@ def run_terminal_auto_apply(
             and tab_mode == HandoffKind.DISCOVERY.value
         ):
             # consume_detected_patch が _tab_lineage を消す前に系譜上の引き継ぎXMLを参照・解放する
-            next_task_info = advance_next_discovery_task_handoff(
-                bridge,
-                source_tab_id=req_tab_id,
-                prev_apply_message=apply_message,
-                prev_test_failed=apply_test_failed,
-                store_pending_external=False,
-            )
+            try:
+                next_task_info = advance_next_discovery_task_handoff(
+                    bridge,
+                    source_tab_id=req_tab_id,
+                    prev_apply_message=apply_message,
+                    prev_test_failed=apply_test_failed,
+                    store_pending_external=False,
+                )
+            except Exception as e:
+                next_task_info = {
+                    "has_queue": True,
+                    "advanced": False,
+                    "all_tasks_completed": False,
+                    "error": str(e).strip() or type(e).__name__,
+                }
             if next_task_info.get("error"):
                 print(
                     f"⚠ 次タスクの引き継ぎ生成に失敗しました: {next_task_info['error']}",
                     file=sys.stderr,
                     flush=True,
                 )
-        if not next_task_info.get("error") and hasattr(bridge._handoff_manager, "clear_task_handoff_xml"):
-            bridge._handoff_manager.clear_task_handoff_xml(req_tab_id)
-        if hasattr(bridge._handoff_manager, "set_tab_mode"):
-            bridge._handoff_manager.set_tab_mode(req_tab_id, None)
-        bridge._handoff_manager.consume_detected_patch(req_tab_id, target_patch)
-        bridge._handoff_manager.set_tab_organize_policy(req_tab_id, None)
-        bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, None)
-        if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
-            bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
-        clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
-        if callable(clear_stop_fn):
-            clear_stop_fn(req_tab_id)
+
+        has_handoff_error = bool(next_task_info.get("error"))
+        if has_handoff_error:
+            if (
+                hasattr(bridge._handoff_manager, "get_task_handoff_xml")
+                and hasattr(bridge._handoff_manager, "record_task_handoff_xml")
+            ):
+                preserved_xml = bridge._handoff_manager.get_task_handoff_xml(req_tab_id)
+                if isinstance(preserved_xml, str) and preserved_xml.strip():
+                    bridge._handoff_manager.record_task_handoff_xml(req_tab_id, preserved_xml.strip())
+            # consume_detected_patchが_tab_lineageを削除して継承tab_modeが失われるのを防止
+            if req_tab_id and tab_mode and hasattr(bridge._handoff_manager, "set_tab_mode"):
+                bridge._handoff_manager.set_tab_mode(req_tab_id, tab_mode)
+            bridge._handoff_manager.consume_detected_patch(req_tab_id, target_patch)
+            bridge._handoff_manager.set_tab_organize_policy(req_tab_id, None)
+            bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, None)
+            err_text = str(next_task_info["error"])
+            # 既に適用済みのパッチをforce_handoffで二重適用しないようresponse_textは渡さない
+            recovery_state = record_recovery_stop_safe(
+                bridge,
+                tab_id=req_tab_id,
+                reason=BridgeStopReason.HANDOFF_ERROR.value,
+                message=f"次タスク引き継ぎに失敗しました: {err_text}",
+                detail=err_text,
+                command="aiskel a",
+                response_text="",
+                suggested_actions=(
+                    BridgeRecoveryAction.SKIP_TASK.value,
+                    BridgeRecoveryAction.RESUME_TASK.value,
+                    BridgeRecoveryAction.DISMISS.value,
+                ),
+                tab_mode=tab_mode or "",
+                can_skip_task=True,
+                has_pending_patch=False,
+            )
+        else:
+            if hasattr(bridge._handoff_manager, "clear_task_handoff_xml"):
+                bridge._handoff_manager.clear_task_handoff_xml(req_tab_id)
+            if hasattr(bridge._handoff_manager, "set_tab_mode"):
+                bridge._handoff_manager.set_tab_mode(req_tab_id, None)
+            bridge._handoff_manager.consume_detected_patch(req_tab_id, target_patch)
+            bridge._handoff_manager.set_tab_organize_policy(req_tab_id, None)
+            bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, None)
+            if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
+                bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
+            clear_recovery_stop_safe(bridge, req_tab_id)
 
     resp_body: Dict[str, object] = {
         "ok": True,
@@ -283,5 +370,10 @@ def run_terminal_auto_apply(
         resp_body["all_tasks_completed"] = True
         resp_body["total_tasks"] = next_task_info.get("total_tasks")
     elif next_task_info.get("error"):
-        resp_body["next_task_error"] = str(next_task_info["error"])
+        err_text = str(next_task_info["error"])
+        resp_body["next_task_error"] = err_text
+        resp_body["can_skip_task"] = True
+        resp_body["message"] = f"パッチ適用後に次タスクの引き継ぎ生成に失敗しました: {err_text}"
+        if recovery_state is not None:
+            resp_body["recovery"] = recovery_state
     return int(HTTPStatus.OK), resp_body

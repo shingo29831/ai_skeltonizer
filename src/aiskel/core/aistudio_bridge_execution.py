@@ -265,6 +265,9 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                     exit_code = normalize_system_exit_code(e)
                     if isinstance(e.code, str) and e.code.strip():
                         system_exit_note = e.code.strip()
+                except Exception as e:
+                    exit_code = 1
+                    exec_error_message = str(e).strip() or type(e).__name__
 
         if exit_code == 0:
             if dedup_key:
@@ -276,11 +279,14 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 raw_handoff_source = payload.get("response_text")
             if isinstance(raw_handoff_source, str) and raw_handoff_source.strip():
                 if tab_mode in ("", HandoffKind.DISCOVERY.value):
-                    capture_task_handoff_xml_from_response(
-                        bridge,
-                        tab_id=req_tab_id,
-                        response_text=raw_handoff_source,
-                    )
+                    try:
+                        capture_task_handoff_xml_from_response(
+                            bridge,
+                            tab_id=req_tab_id,
+                            response_text=raw_handoff_source,
+                        )
+                    except Exception as e:
+                        print(f"⚠ task_handoff XMLの保存に失敗しました: {e}", file=sys.stderr, flush=True)
 
         # なぜ必要か: aiskel c失敗時に自動コピーされたエラー内容も成功時同様に貼り付け・自動送信可能にするため
         paste_suppressed = effective_no_focus or effective_no_paste
