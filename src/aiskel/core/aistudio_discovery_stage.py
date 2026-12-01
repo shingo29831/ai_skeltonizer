@@ -7,6 +7,7 @@ from typing import Any, Dict, Tuple
 
 from ..config import load_two_stage_config_from_meta
 from .aistudio_bridge_types import resolve_bridge_allow_reorganize
+from .aistudio_handoff.bridge_session import update_bridge_session_task_state
 from .aistudio_handoff.task_queue import (
     DiscoveryTaskQueue,
     clear_pending_task_queue,
@@ -133,10 +134,23 @@ def handle_discovery_handoff(
             if req_tab_id and hasattr(bridge._handoff_manager, "clear_task_handoff_xml"):
                 bridge._handoff_manager.clear_task_handoff_xml(req_tab_id)
             save_pending_task_queue(bridge.project_root, queue, bridge.output_dir)
+            update_bridge_session_task_state(
+                bridge.project_root,
+                queue_id=queue.queue_id,
+                current_index=queue.current_index,
+                total_tasks=queue.total_tasks,
+                split_count=queue.split_count,
+                session_dir=getattr(bridge, "session_dir", None),
+            )
             plan_lines = queue.build_plan_lines(0)
         else:
             bridge._handoff_manager.clear_discovery_queue()
             clear_pending_task_queue(bridge.project_root, bridge.output_dir)
+            update_bridge_session_task_state(
+                bridge.project_root,
+                clear_task_state=True,
+                session_dir=getattr(bridge, "session_dir", None),
+            )
 
         combined_text = format_discovery_handoff_text(
             second_stage_prompt,

@@ -7,6 +7,9 @@ MAX_HANDOFF_PAYLOAD_BYTES = 4 * 1024 * 1024
 HANDOFF_TTL_SEC = 120.0
 MAX_PENDING_HANDOFFS = 20
 MAX_TRACKED_AUTO_TABS = 512
+DEFAULT_MAX_SPLIT_DEPTH = 3
+DEFAULT_MAX_DYNAMIC_SPLITS = 16
+DEFAULT_MAX_QUEUE_TASKS = 64
 
 class HandoffKind(str, Enum):
     """新規タブ引き継ぎの用途種別を定義する。"""
@@ -25,6 +28,20 @@ class DiscoveryTask:
 
     task_text: str
     dirs: Tuple[str, ...]
+    split_depth: int = 0
+
+@dataclass(frozen=True)
+class DynamicSplitResult:
+    """動的タスク挿入の結果と整合更新後のキュー状態を保持する。"""
+
+    accepted: bool
+    inserted_count: int = 0
+    insert_index: int = -1
+    total_tasks: int = 0
+    current_index: int = 0
+    split_depth: int = 0
+    split_count: int = 0
+    reason: str = ""
 
 @dataclass(frozen=True)
 class TabHandoffPayload:

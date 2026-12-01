@@ -16,17 +16,25 @@ from .text import (
     strip_task_handoff_xml,
 )
 from .types import (
+    DEFAULT_MAX_DYNAMIC_SPLITS,
+    DEFAULT_MAX_QUEUE_TASKS,
+    DEFAULT_MAX_SPLIT_DEPTH,
     HANDOFF_TTL_SEC,
     MAX_HANDOFF_PAYLOAD_BYTES,
     MAX_PENDING_HANDOFFS,
     MAX_TRACKED_AUTO_TABS,
     DiscoveryTask,
+    DynamicSplitResult,
     HandoffKind,
     TabHandoffPayload,
 )
 
 __all__ = [
+    "DEFAULT_MAX_DYNAMIC_SPLITS",
+    "DEFAULT_MAX_QUEUE_TASKS",
+    "DEFAULT_MAX_SPLIT_DEPTH",
     "DiscoveryTask",
+    "DynamicSplitResult",
     "HANDOFF_TTL_SEC",
     "HandoffKind",
     "MAX_HANDOFF_PAYLOAD_BYTES",

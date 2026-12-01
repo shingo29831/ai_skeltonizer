@@ -2,11 +2,9 @@
 import contextlib
 import contextvars
 import json
-import re
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -18,18 +16,29 @@ from .bridge_session import (
     BRIDGE_SESSION_DIRNAME,
     _get_bridge_session_file,
     load_bridge_session,
+    load_bridge_session_task_state,
     register_bridge_session,
     unregister_bridge_session,
+    update_bridge_session_task_state,
+)
+from .task_queue_model import (
+    PENDING_TASKS_FILENAME,
+    TASK_QUEUE_TTL_SEC,
+    DiscoveryTaskQueue,
+    summarize_task_title,
 )
 from .text import (
     expand_task_handoff_placeholders,
     extract_task_handoff_xml,
     format_discovery_handoff_text,
 )
-from .types import DiscoveryTask
-
-PENDING_TASKS_FILENAME = "pending_tasks.json"
-TASK_QUEUE_TTL_SEC = 12 * 60 * 60
+from .types import (
+    DEFAULT_MAX_DYNAMIC_SPLITS,
+    DEFAULT_MAX_QUEUE_TASKS,
+    DEFAULT_MAX_SPLIT_DEPTH,
+    DiscoveryTask,
+    DynamicSplitResult,
+)
 
 _IN_BRIDGE_TERMINAL_APPLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "aiskel_in_bridge_terminal_apply",
@@ -48,176 +57,6 @@ def bridge_terminal_apply_scope() -> Iterator[None]:
 def is_in_bridge_terminal_apply() -> bool:
     """現在ブリッジ内部の終端自動適用コンテキスト内で実行中か返す。"""
     return bool(_IN_BRIDGE_TERMINAL_APPLY.get())
-
-def summarize_task_title(task_text: str, index: int) -> str:
-    """タスク本文から表示・計画用の1行サマリーを抽出する。"""
-    lines = [ln.strip() for ln in (task_text or "").splitlines() if ln.strip()]
-    for prefix in ("- タスク概要:", "タスク概要:", "- 目的:", "目的:"):
-        for ln in lines:
-            if ln.startswith(prefix):
-                val = ln[len(prefix) :].strip()
-                if val:
-                    return val[:97] + "..." if len(val) > 100 else val
-    if lines:
-        cleaned = re.sub(r"^[-*•\d.)\s]+", "", lines[0]).strip()
-        if cleaned:
-            return cleaned[:97] + "..." if len(cleaned) > 100 else cleaned
-    return f"タスク {index}"
-
-def _safe_float(raw: object, default: float = 0.0) -> float:
-    if raw is None or isinstance(raw, bool):
-        return default
-    if isinstance(raw, (int, float)):
-        return float(raw)
-    if isinstance(raw, str):
-        try:
-            return float(raw.strip())
-        except ValueError:
-            return default
-    return default
-
-@dataclass
-class DiscoveryTaskQueue:
-    """1度目探索で分割された順次実行タスク群の進行状態を保持する。"""
-
-    queue_id: str
-    project_root: str
-    original_request: str
-    new_chat_url: str
-    tasks: List[DiscoveryTask]
-    current_index: int = 0
-    created_at: float = 0.0
-    updated_at: float = 0.0
-    task_outcomes: Dict[int, str] = field(default_factory=dict)
-    handoff_contexts: Dict[int, str] = field(default_factory=dict)
-    allow_reorganize: Optional[bool] = None
-
-    @property
-    def total_tasks(self) -> int:
-        return len(self.tasks)
-
-    def has_next(self) -> bool:
-        return 0 <= self.current_index < (len(self.tasks) - 1)
-
-    def current_task(self) -> Optional[DiscoveryTask]:
-        if 0 <= self.current_index < len(self.tasks):
-            return self.tasks[self.current_index]
-        return None
-
-    def build_plan_lines(self, active_index: int) -> List[str]:
-        lines: List[str] = []
-        total = len(self.tasks)
-        for idx, task in enumerate(self.tasks):
-            if idx < active_index:
-                outcome = self.task_outcomes.get(idx, "completed")
-                if outcome == "no_change":
-                    status = "変更なし完了"
-                elif outcome == "skipped":
-                    status = "スキップ"
-                else:
-                    status = "完了"
-            elif idx == active_index:
-                status = "今回担当"
-            else:
-                status = "待機"
-            title = summarize_task_title(task.task_text, idx + 1)
-            dirs_preview = ", ".join(task.dirs[:3])
-            if len(task.dirs) > 3:
-                dirs_preview += f" (+{len(task.dirs) - 3})"
-            lines.append(f"- [{status}] {idx + 1}/{total}: {title} (対象: {dirs_preview})")
-        return lines
-
-    def to_dict(self) -> Dict[str, object]:
-        data: Dict[str, object] = {
-            "version": 1,
-            "queue_id": self.queue_id,
-            "project_root": self.project_root,
-            "original_request": self.original_request,
-            "new_chat_url": self.new_chat_url,
-            "current_index": self.current_index,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "tasks": [
-                {"task_text": t.task_text, "dirs": list(t.dirs)}
-                for t in self.tasks
-            ],
-        }
-        if self.task_outcomes:
-            data["task_outcomes"] = {str(k): v for k, v in sorted(self.task_outcomes.items())}
-        if self.handoff_contexts:
-            data["handoff_contexts"] = {str(k): v for k, v in sorted(self.handoff_contexts.items())}
-        if isinstance(self.allow_reorganize, bool):
-            data["allow_reorganize"] = self.allow_reorganize
-        return data
-
-    @classmethod
-    def from_dict(cls, data: Dict[str, object]) -> Optional["DiscoveryTaskQueue"]:
-        if not isinstance(data, dict) or data.get("version") != 1:
-            return None
-        raw_tasks = data.get("tasks")
-        if not isinstance(raw_tasks, list) or not raw_tasks:
-            return None
-        parsed_tasks: List[DiscoveryTask] = []
-        for item in raw_tasks:
-            if not isinstance(item, dict):
-                return None
-            t_text = str(item.get("task_text") or "")
-            raw_dirs = item.get("dirs")
-            if not isinstance(raw_dirs, list):
-                return None
-            dirs = tuple(str(d).strip() for d in raw_dirs if isinstance(d, str) and d.strip())
-            if not dirs:
-                return None
-            parsed_tasks.append(DiscoveryTask(task_text=t_text, dirs=dirs))
-        raw_idx = data.get("current_index", 0)
-        idx = int(raw_idx) if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else 0
-        if idx < 0 or idx >= len(parsed_tasks):
-            return None
-        updated_at = _safe_float(data.get("updated_at"), -1.0)
-        if updated_at < 0:
-            return None
-        if updated_at > 0 and (time.time() - updated_at) > TASK_QUEUE_TTL_SEC:
-            return None
-        created_at = _safe_float(data.get("created_at"), 0.0)
-        parsed_outcomes: Dict[int, str] = {}
-        raw_outcomes = data.get("task_outcomes")
-        if isinstance(raw_outcomes, dict):
-            for k, v in raw_outcomes.items():
-                if isinstance(k, (bool, float)):
-                    continue
-                try:
-                    idx_key = int(k)
-                except (TypeError, ValueError):
-                    continue
-                if 0 <= idx_key < len(parsed_tasks) and isinstance(v, str) and v in ("completed", "no_change", "skipped"):
-                    parsed_outcomes[idx_key] = v
-        parsed_contexts: Dict[int, str] = {}
-        raw_contexts = data.get("handoff_contexts")
-        if isinstance(raw_contexts, dict):
-            for k, v in raw_contexts.items():
-                if isinstance(k, (bool, float)):
-                    continue
-                try:
-                    idx_key = int(k)
-                except (TypeError, ValueError):
-                    continue
-                if 0 <= idx_key < len(parsed_tasks) and isinstance(v, str) and v.strip():
-                    parsed_contexts[idx_key] = v
-        raw_allow_reorg = data.get("allow_reorganize")
-        parsed_allow_reorg = raw_allow_reorg if isinstance(raw_allow_reorg, bool) else None
-        return cls(
-            queue_id=str(data.get("queue_id") or ""),
-            project_root=str(data.get("project_root") or ""),
-            original_request=str(data.get("original_request") or ""),
-            new_chat_url=str(data.get("new_chat_url") or ""),
-            tasks=parsed_tasks,
-            current_index=idx,
-            created_at=created_at,
-            updated_at=updated_at,
-            task_outcomes=parsed_outcomes,
-            handoff_contexts=parsed_contexts,
-            allow_reorganize=parsed_allow_reorg,
-        )
 
 def _get_pending_tasks_candidates(project_root: Path, output_dir: Optional[Path] = None) -> List[Path]:
     resolved = project_root.resolve()
@@ -421,6 +260,11 @@ def advance_task_queue_after_cli_apply(
     if not queue.has_next():
         total = queue.total_tasks
         clear_pending_task_queue(project_root, output_dir=session_output_dir)
+        update_bridge_session_task_state(
+            project_root,
+            clear_task_state=True,
+            session_dir=session_dir,
+        )
         print(f"\n🎉 分割タスク全 {total} 件が完了しました！", flush=True)
         return True
 
@@ -449,6 +293,14 @@ def advance_task_queue_after_cli_apply(
     queue.current_index = next_index_0
     queue.updated_at = time.time()
     save_pending_task_queue(project_root, queue, output_dir=session_output_dir)
+    update_bridge_session_task_state(
+        project_root,
+        queue_id=queue.queue_id,
+        current_index=queue.current_index,
+        total_tasks=queue.total_tasks,
+        split_count=queue.split_count,
+        session_dir=session_dir,
+    )
 
     if clipboard_writer is not None:
         task_num = next_index_0 + 1
@@ -458,3 +310,68 @@ def advance_task_queue_after_cli_apply(
             flush=True,
         )
     return True
+
+def insert_discovery_subtasks(
+    queue: DiscoveryTaskQueue,
+    subtasks: Sequence[DiscoveryTask],
+    *,
+    project_root: Optional[Path] = None,
+    output_dir: Optional[Path] = None,
+    session_dir: Optional[Path] = None,
+    max_split_depth: int = DEFAULT_MAX_SPLIT_DEPTH,
+    max_dynamic_splits: int = DEFAULT_MAX_DYNAMIC_SPLITS,
+    max_total_tasks: int = DEFAULT_MAX_QUEUE_TASKS,
+    persist: Optional[bool] = None,
+) -> DynamicSplitResult:
+    """キュー現在位置直後へ動的サブタスク群を挿入し、必要に応じ永続化とセッション状態を整合更新する。"""
+    should_persist = persist if persist is not None else (project_root is not None)
+    resolved_root = project_root if project_root is not None else (
+        Path(queue.project_root) if queue.project_root.strip() else None
+    )
+    if should_persist and resolved_root is None:
+        return DynamicSplitResult(
+            accepted=False,
+            total_tasks=queue.total_tasks,
+            current_index=queue.current_index,
+            split_count=queue.split_count,
+            reason="missing_project_root",
+        )
+    prev_tasks = list(queue.tasks)
+    prev_outcomes = dict(queue.task_outcomes)
+    prev_contexts = dict(queue.handoff_contexts)
+    prev_split_count = queue.split_count
+    prev_updated_at = queue.updated_at
+
+    result = queue.insert_subtasks_after_current(
+        subtasks,
+        max_split_depth=max_split_depth,
+        max_dynamic_splits=max_dynamic_splits,
+        max_total_tasks=max_total_tasks,
+    )
+    if not result.accepted:
+        return result
+    if should_persist and resolved_root is not None:
+        saved_path = save_pending_task_queue(resolved_root, queue, output_dir=output_dir)
+        if saved_path is None:
+            queue.tasks = prev_tasks
+            queue.task_outcomes = prev_outcomes
+            queue.handoff_contexts = prev_contexts
+            queue.split_count = prev_split_count
+            queue.updated_at = prev_updated_at
+            return DynamicSplitResult(
+                accepted=False,
+                total_tasks=queue.total_tasks,
+                current_index=queue.current_index,
+                split_depth=result.split_depth,
+                split_count=queue.split_count,
+                reason="persist_failed",
+            )
+        update_bridge_session_task_state(
+            resolved_root,
+            queue_id=queue.queue_id,
+            current_index=queue.current_index,
+            total_tasks=queue.total_tasks,
+            split_count=queue.split_count,
+            session_dir=session_dir,
+        )
+    return result

@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 from .aistudio_bridge_state import sanitize_console_text
 from .aistudio_bridge_types import resolve_bridge_allow_reorganize
 from .aistudio_discovery_stage import handle_discovery_handoff
+from .aistudio_handoff.bridge_session import update_bridge_session_task_state
 from .aistudio_handoff.task_queue import (
     DiscoveryTaskQueue,
     clear_pending_task_queue,
@@ -117,6 +118,11 @@ def advance_next_discovery_task_handoff(
         total = queue.total_tasks
         bridge._handoff_manager.clear_discovery_queue()
         clear_pending_task_queue(bridge.project_root, bridge.output_dir)
+        update_bridge_session_task_state(
+            bridge.project_root,
+            clear_task_state=True,
+            session_dir=getattr(bridge, "session_dir", None),
+        )
         timestamp = datetime.now().strftime("%H:%M:%S")
         done_verb = "の適用が完了しました" if normalized_outcome == "completed" else "の進行が完了しました"
         print(f"\n[{timestamp}] 🎉 分割タスク全 {total} 件{done_verb}！", flush=True)
@@ -166,6 +172,14 @@ def advance_next_discovery_task_handoff(
     queue.current_index = next_index_0
     queue.updated_at = time.time()
     save_pending_task_queue(bridge.project_root, queue, bridge.output_dir)
+    update_bridge_session_task_state(
+        bridge.project_root,
+        queue_id=queue.queue_id,
+        current_index=queue.current_index,
+        total_tasks=queue.total_tasks,
+        split_count=queue.split_count,
+        session_dir=getattr(bridge, "session_dir", None),
+    )
     if hasattr(bridge._handoff_manager, "clear_task_handoff_xml"):
         bridge._handoff_manager.clear_task_handoff_xml(source_tab_id)
 
@@ -360,4 +374,9 @@ def handle_tasks_clear(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Di
     with bridge._exec_lock:
         bridge._handoff_manager.clear_discovery_queue()
         clear_pending_task_queue(bridge.project_root, bridge.output_dir)
+        update_bridge_session_task_state(
+            bridge.project_root,
+            clear_task_state=True,
+            session_dir=getattr(bridge, "session_dir", None),
+        )
     return int(HTTPStatus.OK), {"ok": True, "cleared": True}
