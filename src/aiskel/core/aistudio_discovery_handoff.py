@@ -11,7 +11,6 @@ from .aistudio_discovery_stage import handle_discovery_handoff
 from .aistudio_handoff.bridge_session import update_bridge_session_task_state
 from .aistudio_handoff.task_queue import (
     DiscoveryTaskQueue,
-    clear_pending_task_queue,
     load_pending_task_queue,
     prepare_task_combined_text,
     save_pending_task_queue,
@@ -116,11 +115,9 @@ def advance_next_discovery_task_handoff(
     normalized_outcome = prev_task_outcome if prev_task_outcome in ("completed", "no_change", "skipped") else "completed"
     if not queue.has_next():
         total = queue.total_tasks
-        bridge._handoff_manager.clear_discovery_queue()
-        clear_pending_task_queue(bridge.project_root, bridge.output_dir)
-        update_bridge_session_task_state(
-            bridge.project_root,
-            clear_task_state=True,
+        bridge._handoff_manager.clear_discovery_queue(
+            project_root=bridge.project_root,
+            output_dir=bridge.output_dir,
             session_dir=getattr(bridge, "session_dir", None),
         )
         timestamp = datetime.now().strftime("%H:%M:%S")
@@ -372,11 +369,9 @@ def handle_tasks_clear(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Di
     if tab_err is not None:
         return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": tab_err}
     with bridge._exec_lock:
-        bridge._handoff_manager.clear_discovery_queue()
-        clear_pending_task_queue(bridge.project_root, bridge.output_dir)
-        update_bridge_session_task_state(
-            bridge.project_root,
-            clear_task_state=True,
+        bridge._handoff_manager.clear_discovery_queue(
+            project_root=bridge.project_root,
+            output_dir=bridge.output_dir,
             session_dir=getattr(bridge, "session_dir", None),
         )
     return int(HTTPStatus.OK), {"ok": True, "cleared": True}

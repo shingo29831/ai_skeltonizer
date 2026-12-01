@@ -10,7 +10,6 @@ from .aistudio_bridge_types import resolve_bridge_allow_reorganize
 from .aistudio_handoff.bridge_session import update_bridge_session_task_state
 from .aistudio_handoff.task_queue import (
     DiscoveryTaskQueue,
-    clear_pending_task_queue,
     save_pending_task_queue,
 )
 from .aistudio_handoff.text import (
@@ -144,11 +143,9 @@ def handle_discovery_handoff(
             )
             plan_lines = queue.build_plan_lines(0)
         else:
-            bridge._handoff_manager.clear_discovery_queue()
-            clear_pending_task_queue(bridge.project_root, bridge.output_dir)
-            update_bridge_session_task_state(
-                bridge.project_root,
-                clear_task_state=True,
+            bridge._handoff_manager.clear_discovery_queue(
+                project_root=bridge.project_root,
+                output_dir=bridge.output_dir,
                 session_dir=getattr(bridge, "session_dir", None),
             )
 

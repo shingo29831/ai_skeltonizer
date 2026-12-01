@@ -71,41 +71,43 @@ def unregister_bridge_session(
 ) -> None:
     """終了時にローカルブリッジ接続先情報を削除する。"""
     target = _get_bridge_session_file(project_root, session_dir=session_dir)
-    if not target.is_file():
-        return
-    if expected_url is not None:
+    with _SESSION_FILE_LOCK:
+        if not target.is_file():
+            return
+        if expected_url is not None:
+            try:
+                data = json.loads(target.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and str(data.get("url") or "").rstrip("/") != expected_url.rstrip("/"):
+                    return
+            except Exception:
+                pass
         try:
-            data = json.loads(target.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and str(data.get("url") or "").rstrip("/") != expected_url.rstrip("/"):
-                return
-        except Exception:
+            target.unlink()
+        except OSError:
             pass
-    try:
-        target.unlink()
-    except OSError:
-        pass
 
 def load_bridge_session(project_root: Path, *, session_dir: Optional[Path] = None) -> Optional[Dict[str, str]]:
     """対象プロジェクトに対応する稼働中ブリッジ接続先情報を読み込む。"""
     target = _get_bridge_session_file(project_root, session_dir=session_dir)
-    if not target.is_file():
-        return None
-    try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
+    with _SESSION_FILE_LOCK:
+        if not target.is_file():
             return None
-        raw_root = str(data.get("project_root") or "")
-        url = str(data.get("url") or "").strip()
-        if not url or not raw_root or Path(raw_root).resolve() != project_root.resolve():
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return None
+            raw_root = str(data.get("project_root") or "")
+            url = str(data.get("url") or "").strip()
+            if not url or not raw_root or Path(raw_root).resolve() != project_root.resolve():
+                return None
+            return {
+                "project_root": raw_root,
+                "url": url,
+                "token": str(data.get("token") or ""),
+                "output_dir": str(data.get("output_dir") or ""),
+            }
+        except Exception:
             return None
-        return {
-            "project_root": raw_root,
-            "url": url,
-            "token": str(data.get("token") or ""),
-            "output_dir": str(data.get("output_dir") or ""),
-        }
-    except Exception:
-        return None
 
 def update_bridge_session_task_state(
     project_root: Path,
@@ -140,7 +142,10 @@ def update_bridge_session_task_state(
                 existing_state = data.get("task_state")
                 state: Dict[str, object] = dict(existing_state) if isinstance(existing_state, dict) else {}
                 if queue_id is not None:
-                    state["queue_id"] = str(queue_id)
+                    new_qid = str(queue_id)
+                    if state.get("queue_id") != new_qid:
+                        state = {}
+                    state["queue_id"] = new_qid
                 if current_index is not None:
                     state["current_index"] = max(0, current_index)
                 if total_tasks is not None:

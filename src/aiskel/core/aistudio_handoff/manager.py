@@ -10,6 +10,7 @@ from .bridge_session import update_bridge_session_task_state
 from .tab_state import _PatchHandoffTabStateMixin
 from .task_queue import (
     DiscoveryTaskQueue,
+    clear_pending_task_queue,
     insert_discovery_subtasks,
     load_pending_task_queue,
 )
@@ -54,8 +55,9 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
 
     def set_discovery_queue(self, queue: Optional[Any]) -> None:
         """現在アクティブな分割Discoveryタスクキューを保持する。"""
-        with self._lock:
-            self._discovery_queue = queue
+        with self._queue_io_lock:
+            with self._lock:
+                self._discovery_queue = queue
 
     def get_discovery_queue(self) -> Optional[Any]:
         """保持中の分割Discoveryタスクキューを返す。"""
@@ -113,26 +115,30 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
         self,
         *,
         project_root: Optional[Path] = None,
+        output_dir: Optional[Path] = None,
         session_dir: Optional[Path] = None,
     ) -> None:
         """保持中の分割Discoveryタスクキューと保留外部引き継ぎをクリアする。"""
-        with self._lock:
-            prev_queue = self._discovery_queue
-            self._discovery_queue = None
-            self._pending_external_task_handoff = None
-            self._tab_no_patch_retries.clear()
-            self._tab_handoff_contexts.clear()
-        resolved_root = project_root
-        if resolved_root is None and prev_queue is not None:
-            raw_root = str(getattr(prev_queue, "project_root", "") or "").strip()
-            if raw_root:
-                resolved_root = Path(raw_root)
-        if resolved_root is not None:
-            update_bridge_session_task_state(
-                resolved_root,
-                clear_task_state=True,
-                session_dir=session_dir,
-            )
+        # 動的挿入I/Oとの競合で削除済みファイルの再読込やセッション状態上書きを防ぐ
+        with self._queue_io_lock:
+            with self._lock:
+                prev_queue = self._discovery_queue
+                self._discovery_queue = None
+                self._pending_external_task_handoff = None
+                self._tab_no_patch_retries.clear()
+                self._tab_handoff_contexts.clear()
+            resolved_root = project_root
+            if resolved_root is None and prev_queue is not None:
+                raw_root = str(getattr(prev_queue, "project_root", "") or "").strip()
+                if raw_root:
+                    resolved_root = Path(raw_root)
+            if resolved_root is not None:
+                clear_pending_task_queue(resolved_root, output_dir=output_dir)
+                update_bridge_session_task_state(
+                    resolved_root,
+                    clear_task_state=True,
+                    session_dir=session_dir,
+                )
 
     def set_pending_external_task_handoff(self, info: Optional[Dict[str, object]]) -> None:
         """外部CLIからの次タスク起動通知を保持する。"""

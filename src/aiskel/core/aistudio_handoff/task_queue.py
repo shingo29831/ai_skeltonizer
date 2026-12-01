@@ -2,6 +2,10 @@
 import contextlib
 import contextvars
 import json
+import os
+import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -44,6 +48,7 @@ _IN_BRIDGE_TERMINAL_APPLY: contextvars.ContextVar[bool] = contextvars.ContextVar
     "aiskel_in_bridge_terminal_apply",
     default=False,
 )
+_TASK_QUEUE_FILE_LOCK = threading.Lock()
 
 @contextlib.contextmanager
 def bridge_terminal_apply_scope() -> Iterator[None]:
@@ -69,6 +74,32 @@ def _get_pending_tasks_candidates(project_root: Path, output_dir: Optional[Path]
             candidates.append(cand)
     return candidates
 
+def _write_queue_json_atomic(target: Path, payload: Dict[str, object]) -> None:
+    content = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    tmp_path = Path(tmp_name)
+    fd_closed = False
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd_closed = True
+            fh.write(content)
+        os.replace(tmp_path, target)
+    except Exception:
+        if not fd_closed:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
 def save_pending_task_queue(
     project_root: Path,
     queue: DiscoveryTaskQueue,
@@ -78,9 +109,11 @@ def save_pending_task_queue(
     resolved = project_root.resolve()
     target = (output_dir.resolve() / PENDING_TASKS_FILENAME) if output_dir is not None else (resolved / "ai_meta" / PENDING_TASKS_FILENAME)
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        ensure_gitignore_updated(resolved, target.parent)
-        target.write_text(json.dumps(queue.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        with _TASK_QUEUE_FILE_LOCK:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            ensure_gitignore_updated(resolved, target.parent)
+            # 並行読込で不完全JSONを読んでキュー消失扱いになるのを防ぐため原子置換する
+            _write_queue_json_atomic(target, queue.to_dict())
         return target
     except OSError:
         return None
@@ -91,37 +124,39 @@ def load_pending_task_queue(
 ) -> Optional[DiscoveryTaskQueue]:
     """永続化された分割タスクキューを読み込む（期限切れ・不整合時は削除）。"""
     resolved = project_root.resolve()
-    for cand in _get_pending_tasks_candidates(resolved, output_dir=output_dir):
-        if not cand.is_file():
-            continue
-        try:
-            data = json.loads(cand.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        queue = DiscoveryTaskQueue.from_dict(data)
-        if queue is None:
-            try:
-                cand.unlink()
-            except OSError:
-                pass
-            continue
-        if queue.project_root:
-            try:
-                if Path(queue.project_root).resolve() != resolved:
-                    continue
-            except (OSError, ValueError):
+    with _TASK_QUEUE_FILE_LOCK:
+        for cand in _get_pending_tasks_candidates(resolved, output_dir=output_dir):
+            if not cand.is_file():
                 continue
-        return queue
+            try:
+                data = json.loads(cand.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            queue = DiscoveryTaskQueue.from_dict(data)
+            if queue is None:
+                try:
+                    cand.unlink()
+                except OSError:
+                    pass
+                continue
+            if queue.project_root:
+                try:
+                    if Path(queue.project_root).resolve() != resolved:
+                        continue
+                except (OSError, ValueError):
+                    continue
+            return queue
     return None
 
 def clear_pending_task_queue(project_root: Path, output_dir: Optional[Path] = None) -> None:
     """永続化された分割タスクキューを削除する。"""
-    for cand in _get_pending_tasks_candidates(project_root, output_dir=output_dir):
-        if cand.is_file():
-            try:
-                cand.unlink()
-            except OSError:
-                pass
+    with _TASK_QUEUE_FILE_LOCK:
+        for cand in _get_pending_tasks_candidates(project_root, output_dir=output_dir):
+            if cand.is_file():
+                try:
+                    cand.unlink()
+                except OSError:
+                    pass
 
 def notify_bridge_advance_task(
     project_root: Path,
@@ -281,18 +316,30 @@ def advance_task_queue_after_cli_apply(
             queue,
             next_index_0,
         )
-    except Exception:
+    except Exception as exc:
+        print(f"\n⚠️ 次タスク ({next_index_0 + 1}/{queue.total_tasks}) の準備に失敗しました: {exc}", file=sys.stderr, flush=True)
         return False
 
     if clipboard_writer is not None:
         try:
             clipboard_writer(combined_text)
-        except Exception:
+        except Exception as exc:
+            print(f"\n⚠️ 次タスク ({next_index_0 + 1}/{queue.total_tasks}) のクリップボードコピーに失敗しました: {exc}", file=sys.stderr, flush=True)
             return False
 
+    prev_index_0 = queue.current_index
+    prev_updated_at = queue.updated_at
+    prev_outcomes = dict(queue.task_outcomes)
+    queue.task_outcomes.setdefault(prev_index_0, "completed")
     queue.current_index = next_index_0
     queue.updated_at = time.time()
-    save_pending_task_queue(project_root, queue, output_dir=session_output_dir)
+    saved = save_pending_task_queue(project_root, queue, output_dir=session_output_dir)
+    if saved is None:
+        queue.current_index = prev_index_0
+        queue.updated_at = prev_updated_at
+        queue.task_outcomes = prev_outcomes
+        print(f"\n⚠️ 次タスク ({next_index_0 + 1}/{queue.total_tasks}) のキュー状態保存に失敗しました。", file=sys.stderr, flush=True)
+        return False
     update_bridge_session_task_state(
         project_root,
         queue_id=queue.queue_id,
