@@ -4,7 +4,15 @@ import re
 from pathlib import Path
 from typing import List, Tuple, Optional
 
+from ..bloat_config import load_bloat_config_from_meta
+from .bloat_detector import (
+    BLOAT_FLAG_MARK,
+    DEFAULT_BLOAT_MAX_CHARS,
+    DEFAULT_BLOAT_MAX_LINES,
+    is_file_bloated,
+)
 from .patch.applier import _find_block_range, _extract_blocks
+from .scanner import build_scanner_ignore_spec
 from .token_counter import estimate_tokens
 
 DEFAULT_MAX_CHARS = 1_000_000
@@ -44,6 +52,11 @@ LANGUAGE_EXTENSIONS = {
 def detect_language(path: Path) -> str:
     ext = path.suffix.lower()
     return LANGUAGE_EXTENSIONS.get(ext, "")
+
+def format_file_path_header(rel_display_path: str, is_bloated: bool = False) -> str:
+    """ファイルパスヘッダー文字列を生成し、肥大化ファイルには短いフラグマークを付与する。"""
+    flag_suffix = f" {BLOAT_FLAG_MARK}" if is_bloated else ""
+    return f"ファイルパス: {rel_display_path}{flag_suffix}"
 
 def parse_target_spec(spec: str) -> Tuple[str, List[str]]:
     cleaned_spec = spec.strip()
@@ -122,45 +135,70 @@ def extract_and_format_snippets(
     if not specs:
         raise ValueError("コピー対象のファイルまたは要素が指定されていません。")
 
+    resolved_root = project_root.resolve()
+    meta_max_lines, meta_max_chars, meta_excludes = load_bloat_config_from_meta(resolved_root)
+    bloat_max_lines = (
+        int(meta_max_lines)
+        if isinstance(meta_max_lines, int) and not isinstance(meta_max_lines, bool) and meta_max_lines > 0
+        else DEFAULT_BLOAT_MAX_LINES
+    )
+    bloat_max_chars = (
+        int(meta_max_chars)
+        if isinstance(meta_max_chars, int) and not isinstance(meta_max_chars, bool) and meta_max_chars > 0
+        else DEFAULT_BLOAT_MAX_CHARS
+    )
+    scanner_spec = build_scanner_ignore_spec(resolved_root)
+
     snippet_blocks: List[str] = []
     total_items = 0
 
     for spec in specs:
         path_str, nodes = parse_target_spec(spec)
         raw_path = Path(path_str)
-        target_path = raw_path if raw_path.is_absolute() else (project_root / raw_path).resolve()
+        target_path = raw_path.resolve() if raw_path.is_absolute() else (resolved_root / raw_path).resolve()
 
         if not target_path.exists() or not target_path.is_file():
             raise FileNotFoundError(f"ファイルが見つかりません: {target_path}")
 
         try:
-            rel_display_path = target_path.relative_to(project_root).as_posix()
+            rel_display_path = target_path.relative_to(resolved_root).as_posix()
         except ValueError:
             rel_display_path = target_path.as_posix()
 
         lang = detect_language(target_path)
         content = target_path.read_text(encoding="utf-8")
         lines = content.splitlines()
+        file_bloated = is_file_bloated(
+            target_path,
+            resolved_root,
+            max_lines=bloat_max_lines,
+            max_chars=bloat_max_chars,
+            exclude_paths=meta_excludes,
+            lines=len(lines),
+            chars=len(content),
+            scanner_ignore_spec=scanner_spec,
+        )
+        file_header = format_file_path_header(rel_display_path, is_bloated=file_bloated)
 
         # ワイルドカード指定 (*): 定義されている関数・クラス・定数の一覧リストを出力
         if nodes == ["*"]:
             blocks = _extract_blocks(lines)
             if not blocks:
-                snippet_blocks.append(f"ファイルパス: {rel_display_path} (定義ノード一覧: 0件)\n(定義されている関数・クラス・定数はありません)")
+                snippet_blocks.append(f"{file_header} (定義ノード一覧: 0件)\n(定義されている関数・クラス・定数はありません)")
             else:
                 items_text = []
                 for b_type, b_name, s_start, s_end in blocks:
                     type_name = "class" if b_type in ("class", "interface", "struct", "record", "enum", "protocol", "actor", "extension") else ("constant" if b_type == "constant" else "function")
                     items_text.append(f"  - [{type_name}] {b_name} (L{s_start + 1}-L{s_end})")
                 summary_list = "\n".join(items_text)
-                header = f"ファイルパス: {rel_display_path} (定義ノード一覧: {len(blocks)}件)"
+                header = f"{file_header} (定義ノード一覧: {len(blocks)}件)"
                 snippet_blocks.append(f"{header}\n```text\n{summary_list}\n```")
             total_items += len(blocks) if blocks else 1
             continue
 
         if not nodes:
             total_items += 1
-            header = f"ファイルパス: {rel_display_path}"
+            header = file_header
             code_block = f"```{lang}\n{content.strip()}\n```" if content.strip() else f"```{lang}\n```"
             snippet_blocks.append(f"{header}\n{code_block}")
         else:
@@ -186,7 +224,7 @@ def extract_and_format_snippets(
                 total_items += 1
 
             nodes_label = ", ".join(target_nodes)
-            header = f"ファイルパス: {rel_display_path} ({nodes_label})"
+            header = f"{file_header} ({nodes_label})"
             merged_code = "\n\n".join(extracted_parts)
             code_block = f"```{lang}\n{merged_code}\n```"
             snippet_blocks.append(f"{header}\n{code_block}")

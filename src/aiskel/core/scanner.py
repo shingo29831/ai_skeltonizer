@@ -51,6 +51,46 @@ def _build_pathspec(project_root: Path) -> pathspec.PathSpec:
 
     return pathspec.PathSpec.from_lines(pathspec.patterns.GitWildMatchPattern, lines)
 
+def build_scanner_ignore_spec(project_root: Path) -> pathspec.PathSpec:
+    """除外設定および.gitignoreに基づくPathSpecを安全に構築する。"""
+    try:
+        return _build_pathspec(project_root)
+    except (OSError, RuntimeError, UnicodeDecodeError, ValueError):
+        lines = [f"{d}/" for d in EXCLUDED_DIR_NAMES]
+        lines.extend([f"*{ext}" for ext in EXCLUDED_EXTENSIONS])
+        lines.extend(EXCLUDED_FILENAMES)
+        return pathspec.PathSpec.from_lines(pathspec.patterns.GitWildMatchPattern, lines)
+
+def is_file_excluded_by_scanner(
+    file_path: Path,
+    project_root: Path,
+    ignore_spec: Optional[pathspec.PathSpec] = None,
+) -> bool:
+    """対象ファイルが標準除外ルールまたは.gitignoreにより走査対象外となるか判定する。"""
+    resolved_root = project_root.resolve()
+    candidate = file_path if file_path.is_absolute() else (resolved_root / file_path)
+    resolved_file = candidate.resolve()
+
+    if resolved_file.name in EXCLUDED_FILENAMES:
+        return True
+    if resolved_file.suffix.lower() in EXCLUDED_EXTENSIONS:
+        return True
+
+    try:
+        rel_path = resolved_file.relative_to(resolved_root)
+    except ValueError:
+        return False
+
+    if any(part in EXCLUDED_DIR_NAMES for part in rel_path.parts[:-1]):
+        return True
+
+    spec = ignore_spec if ignore_spec is not None else build_scanner_ignore_spec(resolved_root)
+    # なぜ必要か: get_target_filesのos.walk枝刈りと同様に親ディレクトリの除外判定を先に評価するため
+    for idx in range(1, len(rel_path.parts)):
+        parent_rel = "/".join(rel_path.parts[:idx]) + "/"
+        if spec.match_file(parent_rel):
+            return True
+    return bool(spec.match_file(rel_path.as_posix()))
 
 def get_target_files(project_root: Path) -> List[Path]:
     """pathspecを利用し、無視リストを除外した処理対象ファイルのリストを取得する"""

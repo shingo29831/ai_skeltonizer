@@ -2,13 +2,20 @@
 import fnmatch
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, List, Optional, Set, Tuple
 
-from .scanner import get_target_files
+from .scanner import (
+    get_target_files,
+    is_file_excluded_by_scanner,
+)
+
+if TYPE_CHECKING:
+    import pathspec
 
 DEFAULT_BLOAT_MAX_LINES = 500
 DEFAULT_BLOAT_MAX_CHARS = 25000
 DEFAULT_TOP_FILES_COUNT = 5
+BLOAT_FLAG_MARK = "[BLOAT]"
 
 
 @dataclass
@@ -25,10 +32,16 @@ def is_path_excluded(file_path: Path, project_root: Path, exclude_patterns: Set[
     """指定ファイルパスが設定または引数で指定された除外パターンに合致するか判定する"""
     if not exclude_patterns:
         return False
+    resolved_root = project_root.resolve()
+    candidate = file_path if file_path.is_absolute() else (resolved_root / file_path)
     try:
-        rel = file_path.relative_to(project_root).as_posix()
+        rel = candidate.relative_to(project_root).as_posix()
     except ValueError:
-        rel = file_path.as_posix()
+        # なぜ必要か: 相対project_rootとresolve済みfile_pathの混在時も除外設定を正しく照合するため
+        try:
+            rel = candidate.resolve().relative_to(resolved_root).as_posix()
+        except ValueError:
+            rel = candidate.as_posix()
 
     rel_lower = rel.lower()
     for pat in exclude_patterns:
@@ -60,6 +73,40 @@ def count_file_metrics(file_path: Path) -> Optional[tuple[int, int]]:
     chars = len(content)
     return lines, chars
 
+def is_bloated_metrics(
+    lines: int,
+    chars: int,
+    max_lines: int = DEFAULT_BLOAT_MAX_LINES,
+    max_chars: int = DEFAULT_BLOAT_MAX_CHARS,
+) -> bool:
+    """行数・文字数が肥大化閾値以上かを判定する。"""
+    return lines >= max_lines or chars >= max_chars
+
+def is_file_bloated(
+    file_path: Path,
+    project_root: Path,
+    max_lines: int = DEFAULT_BLOAT_MAX_LINES,
+    max_chars: int = DEFAULT_BLOAT_MAX_CHARS,
+    exclude_paths: Optional[Set[str]] = None,
+    *,
+    lines: Optional[int] = None,
+    chars: Optional[int] = None,
+    respect_scanner_excludes: bool = True,
+    scanner_ignore_spec: Optional["pathspec.PathSpec"] = None,
+) -> bool:
+    """指定ファイルが除外対象でなく、かつ肥大化基準以上かを判定する。"""
+    if exclude_paths and is_path_excluded(file_path, project_root, exclude_paths):
+        return False
+    if respect_scanner_excludes and is_file_excluded_by_scanner(
+        file_path, project_root, ignore_spec=scanner_ignore_spec
+    ):
+        return False
+    if lines is None or chars is None:
+        metrics = count_file_metrics(file_path)
+        if metrics is None:
+            return False
+        lines, chars = metrics
+    return is_bloated_metrics(lines, chars, max_lines=max_lines, max_chars=max_chars)
 
 def scan_project_files(
     project_root: Path,
@@ -103,7 +150,7 @@ def scan_project_files(
         )
         all_files.append(info)
 
-        if exceeds_lines or exceeds_chars:
+        if is_bloated_metrics(lines, chars, max_lines=max_lines, max_chars=max_chars):
             bloated.append(info)
 
     # なぜ必要か: より重篤な肥大化ファイルから優先して分割対処させるため
