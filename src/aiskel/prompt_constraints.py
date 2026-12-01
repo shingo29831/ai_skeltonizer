@@ -127,8 +127,12 @@ def format_split_targets_prompt(
     else:
         lines.append("- Current bloated files: none (avoid exceeding the thresholds above when editing)")
 
+    # なぜ必要か: core層との循環依存を避けつつ肥大化フラグ定数を単一ソースで参照するため
+    from .core.bloat_detector import BLOAT_FLAG_MARK
+
     lines.append(
-        "- Split & facade rule: Split bloated or mixed-responsibility edited files into cohesive modules "
+        f"- Split & facade rule: Split bloated or mixed-responsibility edited files "
+        f"(and split files flagged `{BLOAT_FLAG_MARK}` in `aiskel c` as much as possible when modifying them) into cohesive modules "
         "while preserving public interfaces/facades via re-exports or import updates (never modify write-denied paths)."
     )
     return "\n".join(lines)

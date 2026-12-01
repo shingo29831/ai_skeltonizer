@@ -12,6 +12,7 @@ from .aistudio_prompt_rules import (
     SPLIT_TARGETS_CONSTRAINTS_HEADER,
     WRITE_POLICY_CONSTRAINTS_HEADER,
 )
+from .bloat_detector import BLOAT_FLAG_MARK
 
 _PROMPT_FILE_NAME = "prompts.txt"
 _PROJECT_CONSTRAINTS_PLACEHOLDER = "{{PROJECT_CONSTRAINTS}}"
@@ -83,6 +84,7 @@ _TOKEN_UNESCAPE_MAP: Tuple[Tuple[str, str], ...] = (
     ("{{COMMIT_CLOSE}}", "</" + "commit>"),
     ("{{STOP_SIGNAL}}", PATCH_HANDOFF_STOP_SIGNAL),
     ("{{DONE_SIGNAL}}", NO_OUTPUT_STOP_SIGNAL),
+    ("{{BLOAT_FLAG_MARK}}", BLOAT_FLAG_MARK),
 )
 
 def _decode_prompt_bytes(raw: bytes) -> str:
