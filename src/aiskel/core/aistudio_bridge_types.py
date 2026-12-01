@@ -2,13 +2,28 @@
 import io
 import threading
 import time
-import re
 from dataclasses import dataclass, field
 from enum import Enum
 from http import HTTPStatus
-from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Set, TextIO, Tuple
-from urllib.parse import urlsplit
+from typing import Any, Dict, List, Optional, TextIO, Tuple
+
+from .aistudio_bridge_payloads import (
+    ALLOWED_EXTENSION_SCHEMES,
+    ALLOW_REORGANIZE_PAYLOAD_KEYS,
+    DEFAULT_ALLOW_REORGANIZE,
+    MAX_SELECTED_TARGET_ITEMS,
+    SELECTED_FILES_PAYLOAD_KEYS,
+    ReorganizeOptionValue,
+    TargetSelectionFilter,
+    extract_allow_reorganize_option,
+    extract_target_selection_filter,
+    is_allowed_origin,
+    normalize_target_rel_path,
+    parse_optional_bool_query_param,
+    resolve_bridge_allow_reorganize,
+    resolve_target_title_keywords,
+    validate_optional_tab_id,
+)
 
 MAX_PAYLOAD_BYTES = 65536
 MAX_DEDUP_HISTORY = 100
@@ -20,16 +35,10 @@ MAX_RUNNING_COMMAND_CHARS = 240
 MAX_RECOVERY_COMMAND_CHARS = 4096
 MAX_RECOVERY_SNIPPET_CHARS = 16000
 MAX_PATCH_HANDOFF_MAX_TABS = 999
-MAX_SELECTED_TARGET_ITEMS = 5000
-DEFAULT_ALLOW_REORGANIZE = False
 DEFAULT_NEW_CHAT_URL = "https://aistudio.google.com/prompts/new_chat"
-ALLOW_REORGANIZE_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_reorganize",)
-SELECTED_FILES_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_files", "target_files")
 SELECTED_DIRS_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_dirs", "target_dirs")
 EMPTY_SPLIT_SELECTION_MESSAGE = "実行対象ファイルが1件も選択されていません"
 EMPTY_ORGANIZE_SELECTION_MESSAGE = "実行対象の整理候補が1件も選択されていません"
-ALLOWED_EXTENSION_SCHEMES = frozenset({"chrome-extension", "moz-extension", "edge-extension"})
-_TARGET_PATH_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 class BridgeCommandKind(str, Enum):
     """ブリッジ上で実行されるコマンド種別を表す列挙型。"""
@@ -213,6 +222,7 @@ class ExecutionJob:
     status_code: int = int(HTTPStatus.INTERNAL_SERVER_ERROR)
     result: Any = None
     error: Optional[BaseException] = None
+    timed_out: bool = False
 
 class TeeTextIO:
     """元のstderrへリアルタイム出力しつつ、ブラウザ通知用にエラー内容を同時捕捉するストリーム。"""

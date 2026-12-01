@@ -89,6 +89,7 @@ def dispatch_bridge_job(bridge: Any, payload: Dict[str, object], action: str) ->
         return bridge._execute_action(action, payload)
 
     if not job.done_event.wait(timeout=EXECUTION_WAIT_TIMEOUT_SEC):
+        job.timed_out = True
         return int(HTTPStatus.GATEWAY_TIMEOUT), bridge._make_job_result(
             action, False, "コマンド実行がタイムアウトしました"
         )
@@ -144,9 +145,17 @@ def serve_bridge_forever(
         bridge._startup_ready_in_progress = on_ready is not None
 
     httpd = bridge._httpd
+
+    def _run_http_server() -> None:
+        try:
+            httpd.serve_forever(poll_interval=0.2)
+        except Exception as e:
+            if not bridge._stop_event.is_set():
+                print(f"⚠ HTTP待受スレッドが異常終了しました: {e}", file=sys.stderr, flush=True)
+                bridge._stop_event.set()
+
     bridge._http_thread = threading.Thread(
-        target=httpd.serve_forever,
-        kwargs={"poll_interval": 0.2},
+        target=_run_http_server,
         daemon=True,
         name="aiskel-bridge-http",
     )
@@ -159,6 +168,9 @@ def serve_bridge_forever(
                 on_ready(bridge._stop_event)
             except Exception as e:
                 print(f"⚠ ブリッジ起動後処理でエラーが発生しました: {e}", file=sys.stderr, flush=True)
+            finally:
+                with bridge._queue_state_lock:
+                    bridge._startup_ready_in_progress = False
 
         while not bridge._stop_event.is_set():
             try:
@@ -166,9 +178,15 @@ def serve_bridge_forever(
             except queue.Empty:
                 continue
             try:
-                status_code, result = bridge._execute_action(job.action, job.payload)
-                job.status_code = status_code
-                job.result = result
+                if getattr(job, "timed_out", False):
+                    job.status_code = int(HTTPStatus.GATEWAY_TIMEOUT)
+                    job.result = bridge._make_job_result(
+                        job.action, False, "コマンド実行がタイムアウトしました"
+                    )
+                else:
+                    status_code, result = bridge._execute_action(job.action, job.payload)
+                    job.status_code = status_code
+                    job.result = result
             except KeyboardInterrupt:
                 job.status_code = int(HTTPStatus.SERVICE_UNAVAILABLE)
                 job.result = bridge._make_job_result(
@@ -191,6 +209,7 @@ def serve_bridge_forever(
     finally:
         bridge._stop_event.set()
         with bridge._queue_state_lock:
+            bridge._startup_ready_in_progress = False
             bridge._shutting_down = True
             bridge._use_main_thread_queue = False
             bridge._drain_pending_jobs_locked()
@@ -200,20 +219,32 @@ def shutdown_bridge_server(bridge: Any) -> None:
     bridge._stop_event.set()
     terminate_procs = getattr(bridge, "_terminate_active_shell_procs", None)
     if callable(terminate_procs):
-        terminate_procs()
+        try:
+            terminate_procs()
+        except Exception:
+            pass
     with bridge._queue_state_lock:
+        bridge._startup_ready_in_progress = False
         bridge._shutting_down = True
         bridge._use_main_thread_queue = False
         bridge._drain_pending_jobs_locked()
     httpd = bridge._httpd
     http_thread = bridge._http_thread
-    if httpd is not None and http_thread is not None and http_thread.is_alive():
-        # HTTP待受スレッド未起動時にshutdown()を呼ぶとBaseServer内で永久待機するため
-        httpd.shutdown()
-    if http_thread is not None and http_thread.is_alive():
-        http_thread.join(timeout=2.0)
-    if httpd is not None:
-        # 待受スレッド終了後にソケットを閉じて参照競合を防ぐため
-        httpd.server_close()
-    bridge._httpd = None
-    bridge._http_thread = None
+    try:
+        if httpd is not None and http_thread is not None and http_thread.is_alive():
+            # HTTP待受スレッド未起動時にshutdown()を呼ぶとBaseServer内で永久待機するため
+            try:
+                httpd.shutdown()
+            except Exception:
+                pass
+        if http_thread is not None and http_thread.is_alive():
+            http_thread.join(timeout=2.0)
+    finally:
+        if httpd is not None:
+            # 待受スレッド終了後にソケットを閉じて参照競合を防ぐため
+            try:
+                httpd.server_close()
+            except Exception:
+                pass
+        bridge._httpd = None
+        bridge._http_thread = None

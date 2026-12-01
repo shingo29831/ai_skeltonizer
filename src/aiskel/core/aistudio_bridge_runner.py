@@ -1,8 +1,9 @@
 """Module: @role: ローカルブリッジサーバーのソケットバインド・拡張機能出力・認証トークン準備および実行ライフサイクル管理を担当する。"""
+import inspect
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from .aistudio_extension import (
     export_browser_extension,
@@ -99,13 +100,26 @@ def run_bridge_lifecycle(
             output_dir=getattr(server, "output_dir", None),
         )
         server.serve_forever(on_ready=on_ready)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RuntimeError) as e:
         print(f"エラー: ブリッジサーバーの実行中にエラーが発生しました: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("\n⏹ ブリッジサーバーを終了しました。")
     finally:
-        if registered_session_url is not None:
-            unregister_bridge_session(server.project_root, expected_url=registered_session_url)
-        server.shutdown()
+        try:
+            if registered_session_url is not None:
+                unregister_kwargs: Dict[str, Any] = {"expected_url": registered_session_url}
+                try:
+                    sig = inspect.signature(unregister_bridge_session)
+                    if "output_dir" in sig.parameters:
+                        unregister_kwargs["output_dir"] = getattr(server, "output_dir", None)
+                    if "session_dir" in sig.parameters:
+                        unregister_kwargs["session_dir"] = getattr(server, "session_dir", None)
+                except (TypeError, ValueError):
+                    pass
+                unregister_bridge_session(server.project_root, **unregister_kwargs)
+        except Exception as e:
+            print(f"⚠ ブリッジセッション情報の解除に失敗しました: {e}", file=sys.stderr)
+        finally:
+            server.shutdown()
     return 0

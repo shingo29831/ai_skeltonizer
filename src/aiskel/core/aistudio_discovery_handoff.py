@@ -5,13 +5,12 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from .aistudio_bridge_state import sanitize_console_text
+from .aistudio_bridge_state import sanitize_console_text, sync_latest_discovery_queue
 from .aistudio_bridge_types import resolve_bridge_allow_reorganize
 from .aistudio_discovery_stage import handle_discovery_handoff
 from .aistudio_handoff.bridge_session import update_bridge_session_task_state
 from .aistudio_handoff.task_queue import (
     DiscoveryTaskQueue,
-    load_pending_task_queue,
     prepare_task_combined_text,
     save_pending_task_queue,
 )
@@ -37,11 +36,7 @@ def capture_task_handoff_xml_from_response(
         return ""
     if hasattr(bridge._handoff_manager, "record_task_handoff_xml"):
         bridge._handoff_manager.record_task_handoff_xml(tab_id, handoff_xml)
-    queue = bridge._handoff_manager.get_discovery_queue()
-    if queue is None:
-        queue = load_pending_task_queue(bridge.project_root, bridge.output_dir)
-        if queue is not None:
-            bridge._handoff_manager.set_discovery_queue(queue)
+    queue = sync_latest_discovery_queue(bridge)
     if queue is not None and 0 <= queue.current_index < queue.total_tasks:
         queue.handoff_contexts[queue.current_index] = handoff_xml
         queue.updated_at = time.time()
@@ -104,11 +99,7 @@ def advance_next_discovery_task_handoff(
     prev_task_outcome: str = "completed",
 ) -> Dict[str, object]:
     """aiskel a成功後または変更なし完了後に次タスクが存在する場合は新タブ引き継ぎを作成し、全完了時はキューを解放する。"""
-    queue = bridge._handoff_manager.get_discovery_queue()
-    if queue is None:
-        queue = load_pending_task_queue(bridge.project_root, bridge.output_dir)
-        if queue is not None:
-            bridge._handoff_manager.set_discovery_queue(queue)
+    queue = sync_latest_discovery_queue(bridge)
     if queue is None:
         return {"has_queue": False, "advanced": False, "all_tasks_completed": False}
 
@@ -166,9 +157,24 @@ def advance_next_discovery_task_handoff(
             "error": str(e),
         }
 
+    prev_updated_at = queue.updated_at
     queue.current_index = next_index_0
     queue.updated_at = time.time()
-    save_pending_task_queue(bridge.project_root, queue, bridge.output_dir)
+    try:
+        save_pending_task_queue(bridge.project_root, queue, bridge.output_dir)
+    except (OSError, ValueError, RuntimeError) as e:
+        queue.current_index = next_index_0 - 1
+        queue.updated_at = prev_updated_at
+        queue.task_outcomes = prev_outcomes
+        queue.handoff_contexts = prev_contexts
+        if hasattr(bridge._handoff_manager, "ack"):
+            bridge._handoff_manager.ack(handoff_id=handoff.handoff_id)
+        return {
+            "has_queue": True,
+            "advanced": False,
+            "all_tasks_completed": False,
+            "error": str(e),
+        }
     update_bridge_session_task_state(
         bridge.project_root,
         queue_id=queue.queue_id,
@@ -261,10 +267,7 @@ def handle_tasks_advance(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
     with bridge._exec_lock:
         binding_info = bridge._binding_manager.get_info()
         if not binding_info.get("bound"):
-            queue = bridge._handoff_manager.get_discovery_queue() or load_pending_task_queue(
-                bridge.project_root,
-                bridge.output_dir,
-            )
+            queue = sync_latest_discovery_queue(bridge)
             return int(HTTPStatus.OK), {
                 "ok": True,
                 "has_queue": queue is not None,
@@ -328,10 +331,7 @@ def handle_tasks_consume_open(bridge: Any, payload: Dict[str, object]) -> Tuple[
     if callable(has_active_fn) and not has_active_fn(hid):
         # バックグラウンド遅延でTTL失効済みの場合はキューの現在タスクから引き継ぎを再生成する
         with bridge._exec_lock:
-            queue = bridge._handoff_manager.get_discovery_queue() or load_pending_task_queue(
-                bridge.project_root,
-                bridge.output_dir,
-            )
+            queue = sync_latest_discovery_queue(bridge)
             if queue is None or not (0 <= queue.current_index < queue.total_tasks):
                 return int(HTTPStatus.OK), {"ok": True, "found": False}
             try:

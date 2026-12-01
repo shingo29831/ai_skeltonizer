@@ -3,126 +3,39 @@ from datetime import datetime
 from http import HTTPStatus
 from typing import Any, Dict, List, Optional, Tuple
 
-from .aistudio_bridge_prompts import (
-    analyze_code_block_stop_response,
-    build_continuation_prompt,
-    build_execute_recovery_prompt,
-    build_no_patch_recovery_prompt,
+from .aistudio_bridge_prompts import analyze_code_block_stop_response
+from .aistudio_bridge_recovery_helpers import (
+    _NON_DISCOVERY_TASK_MODES,
+    _VALID_RECOVERY_ACTIONS,
+    _VALID_STOP_REASONS,
+    build_prompt_for_stop_state as _build_prompt_for_stop_state,
+    clear_tab_task_context,
+    extract_queue_progress_fields,
+    resolve_target_tab_id as _resolve_target_tab_id,
 )
+from .aistudio_bridge_state import sync_latest_discovery_queue
 from .aistudio_bridge_types import (
     BridgeRecoveryAction,
     BridgeStopReason,
+    resolve_bridge_allow_reorganize,
 )
 from .aistudio_command import extract_aiskel_copy_commands
 from .aistudio_discovery_handoff import advance_next_discovery_task_handoff
-from .aistudio_handoff.task_queue import (
-    load_pending_task_queue,
-    prepare_task_combined_text,
-)
+from .aistudio_handoff.task_queue import prepare_task_combined_text
 from .aistudio_handoff.text import has_applicable_patch_in_text
 from .aistudio_handoff.types import HandoffKind
 
-_VALID_STOP_REASONS = frozenset(r.value for r in BridgeStopReason)
-_VALID_RECOVERY_ACTIONS = frozenset(a.value for a in BridgeRecoveryAction)
-_NON_DISCOVERY_TASK_MODES = frozenset(
-    {
-        HandoffKind.FILE_SPLIT.value,
-        HandoffKind.DIR_ORGANIZE.value,
-        HandoffKind.CONFIG_INFER.value,
-    }
-)
-
-def _resolve_target_tab_id(
-    bridge: Any,
-    payload: Dict[str, object],
-) -> Tuple[Optional[str], Optional[Tuple[int, Dict[str, object]]]]:
-    if "tab_id" in payload:
-        req_tab_id, tab_err = bridge._validate_optional_tab_id(payload, required=False)
-        if tab_err is not None or req_tab_id is None:
-            return None, (int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": tab_err or "tab_id が不正です"})
-        tab_error = bridge._binding_manager.validate_execute_payload(payload)
-        if tab_error is not None:
-            return None, (int(HTTPStatus.CONFLICT), {"ok": False, "skipped": True, "message": tab_error})
-        return req_tab_id, None
-
-    binding_info = bridge._binding_manager.get_info()
-    bound_id = binding_info.get("tab_id")
-    if isinstance(bound_id, str) and bound_id.strip():
-        return bound_id.strip(), None
-
-    rec_status = bridge.get_recovery_status()
-    rec_tab_id = rec_status.get("tab_id")
-    if isinstance(rec_tab_id, str) and rec_tab_id.strip():
-        return rec_tab_id.strip(), None
-    return "", None
-
-def _build_prompt_for_stop_state(
-    bridge: Any,
-    *,
-    tab_id: str,
-    stop_state: Dict[str, object],
-    response_text: str,
-    command: str,
-    reason: str,
-    has_code_blocks_hint: bool = False,
-    instruction: str = "",
-) -> str:
-    extra = f"\n\n[ユーザー追加指示]\n{instruction.strip()}" if instruction.strip() else ""
-    saved_prompt = str(stop_state.get("retry_prompt") or "").strip()
-    if saved_prompt and not response_text.strip() and not command.strip():
-        return f"{saved_prompt}{extra}" if extra else saved_prompt
-
-    tab_mode = str(
-        stop_state.get("tab_mode")
-        or (bridge._handoff_manager.get_tab_mode(tab_id) if tab_id and hasattr(bridge._handoff_manager, "get_tab_mode") else "")
-        or ""
-    )
-    if reason in (
-        BridgeStopReason.EXECUTE_FAILED.value,
-        BridgeStopReason.EXECUTE_VALIDATION_ERROR.value,
-        BridgeStopReason.EXECUTE_PASTE_FAILED.value,
-    ):
-        detail = str(stop_state.get("detail") or stop_state.get("message") or "")
-        base = build_execute_recovery_prompt(
-            command or str(stop_state.get("command") or ""),
-            detail,
-            validation_error=(reason == BridgeStopReason.EXECUTE_VALIDATION_ERROR.value),
-        )
-        return f"{base}{extra}" if extra else base
-
-    if reason == BridgeStopReason.RESPONSE_TRUNCATED.value:
-        return build_continuation_prompt(
-            response_text or str(stop_state.get("response_text") or ""),
-            tab_mode=tab_mode or None,
-            instruction=instruction,
-        )
-
-    effective_resp = response_text or str(stop_state.get("response_text") or "")
-    analysis = analyze_code_block_stop_response(
-        effective_resp,
-        has_code_blocks=(has_code_blocks_hint or reason == BridgeStopReason.CODE_BLOCK_INCOMPLETE.value),
-    )
-    queue = bridge._handoff_manager.get_discovery_queue()
-    if queue is None:
-        queue = load_pending_task_queue(bridge.project_root, bridge.output_dir)
-    is_discovery_eligible = tab_mode not in _NON_DISCOVERY_TASK_MODES
-    task_index = (queue.current_index + 1) if (queue is not None and is_discovery_eligible) else None
-    total_tasks = queue.total_tasks if (queue is not None and is_discovery_eligible) else None
-    pending_patch = bool(
-        stop_state.get("has_pending_patch")
-        or (tab_id and bridge._handoff_manager.get_last_detected_patch(tab_id))
-    )
-    config_target = bridge._handoff_manager.get_tab_config_infer_target(tab_id) if tab_id else None
-    base = build_no_patch_recovery_prompt(
-        tab_mode=tab_mode or None,
-        has_pending_patch=pending_patch,
-        has_code_blocks=analysis.has_code_blocks,
-        config_infer_target=config_target,
-        task_index=task_index,
-        total_tasks=total_tasks,
-        analysis=analysis,
-    )
-    return f"{base}{extra}" if extra else base
+__all__ = [
+    "_NON_DISCOVERY_TASK_MODES",
+    "_VALID_RECOVERY_ACTIONS",
+    "_VALID_STOP_REASONS",
+    "_build_prompt_for_stop_state",
+    "_resolve_target_tab_id",
+    "handle_recovery_action",
+    "handle_recovery_clear",
+    "handle_recovery_report",
+    "handle_recovery_status",
+]
 
 def handle_recovery_status(bridge: Any, query_params: Dict[str, List[str]]) -> Tuple[int, Dict[str, object]]:
     """現在の停止状態・停止理由および利用可能な復旧候補を返す。"""
@@ -136,13 +49,12 @@ def handle_recovery_status(bridge: Any, query_params: Dict[str, List[str]]) -> T
         clean_tid = None
 
     status = bridge.get_recovery_status(tab_id=clean_tid)
-    queue = bridge._handoff_manager.get_discovery_queue()
-    if queue is None:
-        queue = load_pending_task_queue(bridge.project_root, bridge.output_dir)
+    queue = sync_latest_discovery_queue(bridge)
+    progress = extract_queue_progress_fields(queue)
     return int(HTTPStatus.OK), {
         "ok": True,
         **status,
-        "has_queue": queue is not None,
+        **progress,
         "auto_run_allowed": getattr(bridge, "_auto_run_mode", "manual") != "disabled",
     }
 
@@ -193,10 +105,12 @@ def handle_recovery_report(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         if req_tab_id and hasattr(bridge._handoff_manager, "get_tab_mode")
         else ""
     ) or ""
-    queue = bridge._handoff_manager.get_discovery_queue()
-    if queue is None:
-        queue = load_pending_task_queue(bridge.project_root, bridge.output_dir)
-    can_skip = bool(queue is not None and tab_mode not in _NON_DISCOVERY_TASK_MODES)
+    queue = sync_latest_discovery_queue(bridge)
+    can_skip = bool(
+        queue is not None
+        and getattr(queue, "total_tasks", 0) > 0
+        and tab_mode not in _NON_DISCOVERY_TASK_MODES
+    )
     pending_patch = bool(req_tab_id and bridge._handoff_manager.get_last_detected_patch(req_tab_id))
 
     raw_retry_prompt = payload.get("retry_prompt")
@@ -206,16 +120,28 @@ def handle_recovery_report(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         retry_prompt = _build_prompt_for_stop_state(
             bridge,
             tab_id=req_tab_id,
-            stop_state={"detail": detail, "message": message, "tab_mode": tab_mode, "has_pending_patch": pending_patch},
+            stop_state={"detail": detail, "message": message, "tab_mode": tab_mode, "has_pending_patch": pending_patch, "reason": reason},
             response_text=response_text,
             command=command,
             reason=reason,
             has_code_blocks_hint=has_code_blocks_flag,
         )
 
-    retry_count = (
+    mgr_retry_count = (
         bridge._handoff_manager.get_no_patch_retries(req_tab_id)
         if hasattr(bridge._handoff_manager, "get_no_patch_retries")
+        else 0
+    )
+    raw_retry_count = payload.get("retry_count")
+    retry_count = (
+        max(0, int(raw_retry_count))
+        if isinstance(raw_retry_count, int) and not isinstance(raw_retry_count, bool)
+        else mgr_retry_count
+    )
+    raw_max_retries = payload.get("max_retries")
+    max_retries = (
+        max(0, int(raw_max_retries))
+        if isinstance(raw_max_retries, int) and not isinstance(raw_max_retries, bool)
         else 0
     )
     state = bridge.record_recovery_stop(
@@ -229,6 +155,7 @@ def handle_recovery_report(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         tab_mode=tab_mode,
         turn_id=turn_id,
         retry_count=retry_count,
+        max_retries=max_retries,
         can_skip_task=can_skip,
         has_pending_patch=pending_patch,
     )
@@ -364,12 +291,17 @@ def handle_recovery_action(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         status_code, body = bridge.handle_handoff_create(handoff_payload)
         body = dict(body)
         body["action"] = action
-        if status_code == int(HTTPStatus.OK) and (
-            body.get("applied")
-            or body.get("handoff_id")
-            or body.get("all_tasks_completed")
-            or body.get("no_change_completed")
-            or body.get("discovery_stopped")
+        # applied=True でも next_task_error 発生時は HANDOFF_ERROR 停止状態を維持する
+        if (
+            status_code == int(HTTPStatus.OK)
+            and not body.get("next_task_error")
+            and (
+                body.get("applied")
+                or body.get("handoff_id")
+                or body.get("all_tasks_completed")
+                or body.get("no_change_completed")
+                or body.get("discovery_stopped")
+            )
         ):
             bridge.clear_recovery_stop(req_tab_id)
         body["recovery"] = bridge.get_recovery_status(tab_id=req_tab_id)
@@ -379,18 +311,13 @@ def handle_recovery_action(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         prompt_text = ""
         task_index: Optional[int] = None
         total_tasks: Optional[int] = None
+        split_count = 0
         with bridge._exec_lock:
-            bridge.clear_recovery_stop(req_tab_id)
-            if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
-                bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
-            queue = bridge._handoff_manager.get_discovery_queue()
-            if queue is None:
-                queue = load_pending_task_queue(bridge.project_root, bridge.output_dir)
-                if queue is not None:
-                    bridge._handoff_manager.set_discovery_queue(queue)
+            queue = sync_latest_discovery_queue(bridge)
             if queue is not None and 0 <= queue.current_index < queue.total_tasks:
                 task_index = queue.current_index + 1
                 total_tasks = queue.total_tasks
+                split_count = int(getattr(queue, "split_count", 0) or 0)
                 if payload.get("resend_task_prompt") is True:
                     try:
                         prompt_text, _, _, _ = prepare_task_combined_text(
@@ -398,14 +325,25 @@ def handle_recovery_action(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                             bridge.output_dir,
                             queue,
                             queue.current_index,
-                            allow_reorganize=bridge.get_allow_reorganize(),
+                            allow_reorganize=resolve_bridge_allow_reorganize(bridge),
                         )
                     except (OSError, ValueError, RuntimeError) as e:
+                        # プロンプト再生成失敗時は復旧状態を維持しサイレント解除を防ぐ
                         return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
                             "ok": False,
                             "action": action,
+                            "has_queue": True,
+                            "task_index": task_index,
+                            "total_tasks": total_tasks,
+                            "recovery": bridge.get_recovery_status(tab_id=req_tab_id),
                             "message": f"タスク再開プロンプトの生成に失敗しました: {e}",
                         }
+                    if req_tab_id and hasattr(bridge._handoff_manager, "get_tab_mode") and hasattr(bridge._handoff_manager, "set_tab_mode"):
+                        if not bridge._handoff_manager.get_tab_mode(req_tab_id):
+                            bridge._handoff_manager.set_tab_mode(req_tab_id, HandoffKind.DISCOVERY.value)
+            bridge.clear_recovery_stop(req_tab_id)
+            if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
+                bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
         if not prompt_text and instruction.strip():
             prompt_text = instruction.strip()
         return int(HTTPStatus.OK), {
@@ -415,6 +353,7 @@ def handle_recovery_action(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             "has_queue": queue is not None,
             "task_index": task_index,
             "total_tasks": total_tasks,
+            "split_count": split_count,
             "prompt_text": prompt_text,
             "auto_run_allowed": auto_run_allowed,
             "recovery": bridge.get_recovery_status(tab_id=req_tab_id),
@@ -423,37 +362,40 @@ def handle_recovery_action(bridge: Any, payload: Dict[str, object]) -> Tuple[int
 
     # SKIP_TASK
     with bridge._exec_lock:
-        queue = bridge._handoff_manager.get_discovery_queue()
-        if queue is None:
-            queue = load_pending_task_queue(bridge.project_root, bridge.output_dir)
-            if queue is not None:
-                bridge._handoff_manager.set_discovery_queue(queue)
-        if queue is None:
+        queue = sync_latest_discovery_queue(bridge)
+        if queue is None or getattr(queue, "total_tasks", 0) <= 0:
             return int(HTTPStatus.BAD_REQUEST), {
                 "ok": False,
                 "action": action,
                 "has_queue": False,
+                "recovery": bridge.get_recovery_status(tab_id=req_tab_id),
                 "message": "スキップ可能な進行中タスクキューがありません",
             }
-        next_info = advance_next_discovery_task_handoff(
-            bridge,
-            source_tab_id=req_tab_id,
-            prev_apply_message="ブラウザ復旧操作によりタスクをスキップしました",
-            prev_test_failed=False,
-            store_pending_external=bool(payload.get("store_pending_external")),
-            prev_task_outcome="skipped",
-        )
+        try:
+            next_info = advance_next_discovery_task_handoff(
+                bridge,
+                source_tab_id=req_tab_id,
+                prev_apply_message="ブラウザ復旧操作によりタスクをスキップしました",
+                prev_test_failed=False,
+                store_pending_external=bool(payload.get("store_pending_external")),
+                prev_task_outcome="skipped",
+            )
+        except Exception as e:
+            next_info = {
+                "has_queue": True,
+                "advanced": False,
+                "all_tasks_completed": False,
+                "error": str(e).strip() or type(e).__name__,
+            }
         if next_info.get("error"):
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
                 "ok": False,
                 "action": action,
+                "has_queue": True,
+                "recovery": bridge.get_recovery_status(tab_id=req_tab_id),
                 "message": f"次タスク引き継ぎに失敗しました: {next_info['error']}",
             }
-        bridge.clear_recovery_stop(req_tab_id)
-        if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
-            bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
-        if req_tab_id and hasattr(bridge._handoff_manager, "set_tab_mode"):
-            bridge._handoff_manager.set_tab_mode(req_tab_id, None)
+        clear_tab_task_context(bridge, req_tab_id)
     return int(HTTPStatus.OK), {
         "ok": True,
         "action": action,

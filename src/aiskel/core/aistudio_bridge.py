@@ -28,8 +28,8 @@ from .aistudio_bridge_runtime import (
     serve_bridge_forever,
     shutdown_bridge_server,
 )
-from .aistudio_bridge_state import TabBindingManager
-from .aistudio_handoff.task_queue import load_pending_task_queue, summarize_task_title
+from .aistudio_bridge_state import TabBindingManager, sync_latest_discovery_queue
+from .aistudio_handoff.task_queue import summarize_task_title
 from .aistudio_bridge_types import (
     ALLOWED_EXTENSION_SCHEMES,
     DEFAULT_ALLOW_REORGANIZE,
@@ -196,16 +196,13 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
         else:
             enriched["remaining_auto_tabs"] = max_tabs
             enriched["is_auto_generated_tab"] = False
-        queue = self._handoff_manager.get_discovery_queue()
-        if queue is None:
-            queue = load_pending_task_queue(self.project_root, self.output_dir)
-            if queue is not None:
-                self._handoff_manager.set_discovery_queue(queue)
+        queue = sync_latest_discovery_queue(self)
         if queue is not None and queue.total_tasks > 1:
-            cur_idx = min(queue.current_index, queue.total_tasks - 1)
+            cur_idx = max(0, min(queue.current_index, queue.total_tasks - 1))
             enriched["discovery_task_active"] = True
             enriched["discovery_task_index"] = cur_idx + 1
             enriched["discovery_task_total"] = queue.total_tasks
+            enriched["discovery_task_split_count"] = int(getattr(queue, "split_count", 0) or 0)
             enriched["discovery_task_title"] = summarize_task_title(
                 queue.tasks[cur_idx].task_text,
                 cur_idx + 1,
@@ -214,6 +211,7 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
             enriched["discovery_task_active"] = False
             enriched["discovery_task_index"] = 0
             enriched["discovery_task_total"] = 0
+            enriched["discovery_task_split_count"] = 0
             enriched["discovery_task_title"] = ""
         enriched["pending_task_handoff"] = self._handoff_manager.get_pending_external_task_handoff()
         recovery_status = self.get_recovery_status(tab_id=bound_tab_id or None)
