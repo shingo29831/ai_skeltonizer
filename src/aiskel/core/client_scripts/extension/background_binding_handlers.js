@@ -1,0 +1,264 @@
+  if (message.type === 'AISKEL_BIND_TAB') {
+    const isAutoBind = Boolean(message.auto_bind);
+    resolveTargetTab(message, sender, async (tab) => {
+      if (!tab || tab.id == null) {
+        sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: '対象タブを特定できませんでした' });
+        return;
+      }
+      const tabIdStr = formatTabId(tab.id);
+      if (isAutoBind && (tab.active === false || suppressedAutoBindTabIds.has(tabIdStr))) {
+        const syncSeq = reorganizeMutationSeq;
+        bridgeRequest('/api/binding', 'GET')
+          .then(async (res) => {
+            if (!res.reachable) {
+              suppressedAutoBindTabIds.clear();
+            }
+            await syncReorganizeFromBridgeBinding(res, syncSeq);
+            syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
+            res.data = enrichBindingData(res.data, tabIdStr, res.connected);
+            if (res.connected) {
+              res.data.is_tab_active = Boolean(tab.active);
+              res.data.auto_bind_suppressed = suppressedAutoBindTabIds.has(tabIdStr);
+            }
+            sendResponse(res);
+          })
+          .catch((err) => {
+            suppressedAutoBindTabIds.clear();
+            bridgeReorganizeSynced = false;
+            sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) });
+          });
+        return;
+      }
+      const bindPayload = {
+        tab_id: tabIdStr,
+        tab_title: tab.title || message.tab_title || '',
+        tab_url: tab.url || message.tab_url || '',
+      };
+      if (isAutoBind) {
+        bindPayload.only_if_unbound = true;
+      }
+      const syncSeq = reorganizeMutationSeq;
+      const storedReorg = await readStoredReorganizeState();
+      const explicitAllowReorg = typeof message.allow_reorganize === 'boolean'
+        ? message.allow_reorganize
+        : (message.payload && typeof message.payload.allow_reorganize === 'boolean' ? message.payload.allow_reorganize : undefined);
+      let myMutationSeq = null;
+      if (typeof explicitAllowReorg === 'boolean') {
+        bindPayload.allow_reorganize = explicitAllowReorg;
+        myMutationSeq = ++reorganizeMutationSeq;
+        await writeStoredReorganizeState(explicitAllowReorg, true);
+      } else if (syncSeq === reorganizeMutationSeq && storedReorg.hasStored && (storedReorg.dirty || (!bridgeReorganizeSynced && storedReorg.value === true))) {
+        bindPayload.allow_reorganize = storedReorg.value;
+      }
+      const expectedSeq = myMutationSeq !== null ? myMutationSeq : syncSeq;
+      bridgeRequest('/api/bind', 'POST', bindPayload)
+        .then(async (res) => {
+          if (!res.reachable) {
+            suppressedAutoBindTabIds.clear();
+            if (expectedSeq === reorganizeMutationSeq) {
+              bridgeReorganizeSynced = false;
+            }
+          }
+          syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
+          // 自動紐づけ通信中に明示解除が割り込んだ場合は即座にロールバックして再紐づけを防止
+          if (isAutoBind && res.connected && res.data && res.data.bound && res.data.tab_id === tabIdStr && suppressedAutoBindTabIds.has(tabIdStr)) {
+            return bridgeRequest('/api/unbind', 'POST', { tab_id: tabIdStr })
+              .then((unbindRes) => {
+                if (unbindRes.connected && unbindRes.data) {
+                  broadcastBindingUpdated(unbindRes.data, !unbindRes.data.bound ? { explicit_unbind: true } : null);
+                }
+                const baseData = unbindRes.connected && unbindRes.data ? unbindRes.data : { ok: true, bound: false };
+                const enriched = enrichBindingData(baseData, tabIdStr, Boolean(unbindRes.connected));
+                enriched.is_tab_active = Boolean(tab.active);
+                enriched.auto_bind_suppressed = true;
+                unbindRes.data = enriched;
+                sendResponse(unbindRes);
+              })
+              .catch(() => {
+                res.data = enrichBindingData({ ok: true, bound: false }, tabIdStr, false);
+                res.data.is_tab_active = Boolean(tab.active);
+                res.data.auto_bind_suppressed = true;
+                sendResponse(res);
+              });
+          }
+          if (!isAutoBind && res.connected) {
+            suppressedAutoBindTabIds.clear();
+          }
+          if (res.connected && res.data) {
+            const appliedByBind = typeof bindPayload.allow_reorganize === 'boolean' && (!isAutoBind || (res.data.bound && res.data.tab_id === tabIdStr));
+            if (appliedByBind) {
+              const confirmedAllow = typeof res.data.allow_reorganize === 'boolean'
+                ? res.data.allow_reorganize
+                : bindPayload.allow_reorganize;
+              if (expectedSeq === reorganizeMutationSeq) {
+                await writeStoredReorganizeState(confirmedAllow, false);
+                bridgeReorganizeSynced = true;
+              } else {
+                const latestStored = await readStoredReorganizeState();
+                if (latestStored.hasStored) {
+                  res.data = Object.assign({}, res.data, { allow_reorganize: latestStored.value });
+                }
+              }
+            } else {
+              await syncReorganizeFromBridgeBinding(res, expectedSeq);
+            }
+          }
+          const rawBindingData = res.data;
+          res.data = enrichBindingData(rawBindingData, tabIdStr, res.connected);
+          if (res.connected) {
+            res.data.is_tab_active = Boolean(tab.active);
+            res.data.auto_bind_suppressed = suppressedAutoBindTabIds.has(tabIdStr);
+            if (!isAutoBind) {
+              broadcastBindingUpdated(rawBindingData, { auto_bind_suppressed: false });
+            } else if (res.data.is_current_tab_bound) {
+              broadcastBindingUpdated(rawBindingData);
+            }
+          }
+          sendResponse(res);
+        })
+        .catch((err) => {
+          suppressedAutoBindTabIds.clear();
+          if (expectedSeq === reorganizeMutationSeq) {
+            bridgeReorganizeSynced = false;
+          }
+          sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) });
+        });
+    });
+    return true;
+  }
+  if (message.type === 'AISKEL_UNBIND_TAB') {
+    const currentTabId = message.tabId != null ? formatTabId(message.tabId) : (getSenderTabId(sender) || '');
+    const isExplicit = message.explicit !== false;
+    const performUnbind = () => {
+      const body = message.force ? {} : (currentTabId ? { tab_id: currentTabId } : {});
+      bridgeRequest('/api/unbind', 'POST', body)
+        .then((res) => {
+          syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
+          const didUnbind = Boolean(res.connected && res.data && !res.data.bound);
+          if (!res.reachable) {
+            suppressedAutoBindTabIds.clear();
+          } else if (res.connected && res.data) {
+            // 別タブ紐づけ維持で解除不成立だった場合に実監視中タブを抑止汚染しないよう未紐づけ時のみ明示解除通知
+            if (res.data.bound && res.data.tab_id) {
+              suppressedAutoBindTabIds.delete(res.data.tab_id);
+            }
+            broadcastBindingUpdated(res.data, isExplicit && didUnbind ? { explicit_unbind: true } : null);
+          }
+          res.data = enrichBindingData(res.data, currentTabId, res.connected);
+          if (res.connected && isExplicit && didUnbind) {
+            res.data.auto_bind_suppressed = true;
+          }
+          sendResponse(res);
+        })
+        .catch((err) => {
+          suppressedAutoBindTabIds.clear();
+          sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) });
+        });
+    };
+    if (isExplicit) {
+      if (currentTabId) {
+        suppressedAutoBindTabIds.add(currentTabId);
+      }
+      // 明示解除時に他ウィンドウ等の表示中タブが直後に自動再紐づけされるのを防止
+      try {
+        chrome.tabs.query({ url: AISTUDIO_TAB_PATTERNS }, (tabs) => {
+          if (!chrome.runtime.lastError && Array.isArray(tabs)) {
+            for (const t of tabs) {
+              if (t.id != null) {
+                suppressedAutoBindTabIds.add(formatTabId(t.id));
+              }
+            }
+          }
+          performUnbind();
+        });
+      } catch (_e) {
+        performUnbind();
+      }
+    } else {
+      performUnbind();
+    }
+    return true;
+  }
+  if (message.type === 'AISKEL_LIST_TABS') {
+    chrome.tabs.query({ url: AISTUDIO_TAB_PATTERNS }, (tabs) => {
+      const safeTabs = Array.isArray(tabs) ? tabs : [];
+      const syncSeq = reorganizeMutationSeq;
+      bridgeRequest('/api/binding', 'GET')
+        .then(async (res) => {
+          await syncReorganizeFromBridgeBinding(res, syncSeq);
+          syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
+          const execution = getMergedExecutionState();
+          const connected = Boolean(res.connected);
+          const binding = connected ? Object.assign({}, res.data || {}, { execution }) : {};
+          const storedReorg = await readStoredReorganizeState();
+          const mapped = safeTabs.map((t) => {
+            const tabIdStr = t.id != null ? formatTabId(t.id) : '';
+            const tabUrl = t.url || '';
+            return {
+              id: t.id,
+              tab_id: tabIdStr,
+              title: t.title || getDefaultSiteTitle(tabUrl),
+              url: tabUrl,
+              active: Boolean(t.active),
+              is_bound: Boolean(connected && binding.bound && tabIdStr && binding.tab_id === tabIdStr),
+            };
+          });
+          sendResponse({
+            reachable: Boolean(res.reachable),
+            connected,
+            status: res.status || 0,
+            error: res.error || '',
+            binding,
+            execution,
+            stored_allow_reorganize: storedReorg.hasStored ? storedReorg.value : undefined,
+            tabs: mapped,
+          });
+        })
+        .catch(async (err) => {
+          bridgeReorganizeSynced = false;
+          syncBridgeExecutionState(false, null);
+          const storedReorg = await readStoredReorganizeState();
+          const mapped = safeTabs.map((t) => ({
+            id: t.id,
+            tab_id: t.id != null ? formatTabId(t.id) : '',
+            title: t.title || getDefaultSiteTitle(t.url || ''),
+            url: t.url || '',
+            active: Boolean(t.active),
+            is_bound: false,
+          }));
+          sendResponse({
+            reachable: false,
+            connected: false,
+            status: 0,
+            error: String(err),
+            binding: {},
+            execution: getMergedExecutionState(),
+            stored_allow_reorganize: storedReorg.hasStored ? storedReorg.value : undefined,
+            tabs: mapped,
+          });
+        });
+    });
+    return true;
+  }
+  if (message.type === 'AISKEL_FOCUS_TAB' && message.tabId != null) {
+    chrome.tabs.update(message.tabId, { active: true }, (tab) => {
+      if (chrome.runtime.lastError || !tab) {
+        sendResponse({ ok: false });
+        return;
+      }
+      if (tab.windowId != null) {
+        chrome.windows.update(tab.windowId, { focused: true }, () => sendResponse({ ok: true }));
+      } else {
+        sendResponse({ ok: true });
+      }
+    });
+    return true;
+  }
+  if (message.type === 'AISKEL_OPEN_AISTUDIO' || message.type === 'AISKEL_OPEN_GEMINI') {
+    const isGeminiTarget = message.type === 'AISKEL_OPEN_GEMINI' || message.target === 'gemini';
+    const targetUrl = isGeminiTarget ? 'https://gemini.google.com/app' : 'https://aistudio.google.com/';
+    chrome.tabs.create({ url: targetUrl, active: true }, (tab) => {
+      sendResponse({ ok: Boolean(tab && !chrome.runtime.lastError) });
+    });
+    return true;
+  }
