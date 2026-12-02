@@ -267,6 +267,6 @@ def build_tab_binding_ui_dom_js() -> str:
         "      try {\n"
         "        window.sessionStorage.setItem(MINIMIZED_KEY, minimized ? '1' : '0');\n"
         "      } catch (_e) {}\n"
-        "      host.setAttribute('data-minimized', minimized ? '1' : '0');\n"
-        "    }\n\n"
-    )
+    "      host.setAttribute('data-minimized', minimized ? '1' : '0');\n"
+    "    }\n\n"
+  )
