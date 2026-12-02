@@ -12,6 +12,7 @@ from .aistudio_bridge_state import sanitize_console_text
 from .aistudio_bridge_types import (
     extract_allow_reorganize_option,
     parse_optional_bool_query_param,
+    parse_optional_organize_options_query_params,
     resolve_bridge_allow_reorganize,
 )
 
@@ -24,6 +25,7 @@ _JSON_POST_ROUTES: Dict[str, Tuple[bool, bool, str, str]] = {
     "/api/handoff/max_tabs": (False, False, "handle_handoff_max_tabs_payload", "自動新タブ上限更新中にエラーが発生しました"),
     "/api/trigger_run": (True, False, "_dispatch_trigger_run_payload", "自動Run送信処理中にエラーが発生しました"),
     "/api/summary_prompt": (True, False, "_dispatch_summary_prompt_payload", "要約・プロンプト取得中にエラーが発生しました"),
+    "/api/auto_organize/prompt": (True, False, "_dispatch_auto_organize_prompt_payload", "自動整理プロンプト取得中にエラーが発生しました"),
     "/api/bloat/targets": (True, False, "_dispatch_bloat_targets_payload", "自動分割対象取得中にエラーが発生しました"),
     "/api/split/prompt": (False, False, "_dispatch_split_prompt_payload", "自動分割プロンプト取得中にエラーが発生しました"),
     "/api/split/handoff": (False, False, "_dispatch_split_handoff_payload", "自動分割引き継ぎ処理中にエラーが発生しました"),
@@ -227,6 +229,7 @@ def build_bridge_request_handler_class(
                                 "unbind": "/api/unbind",
                                 "prompt": "/api/prompt",
                                 "summary_prompt": "/api/summary_prompt",
+                                "auto_organize_prompt": "/api/auto_organize/prompt",
                                 "reorganize": "/api/reorganize",
                                 "handoff_max_tabs": "/api/handoff/max_tabs",
                                 "bloat_targets": "/api/bloat/targets",
@@ -315,8 +318,25 @@ def build_bridge_request_handler_class(
                 if allow_err is not None:
                     self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": allow_err})
                     return
+                effective_reorg_default = (
+                    allow_reorganize
+                    if allow_reorganize is not None
+                    else resolve_bridge_allow_reorganize(bridge)
+                )
+                organize_options, org_err = parse_optional_organize_options_query_params(
+                    query,
+                    default_allow_reorganize=effective_reorg_default,
+                )
+                if org_err is not None:
+                    self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": org_err})
+                    return
                 try:
-                    if allow_reorganize is None:
+                    if organize_options is not None:
+                        prompt_kwargs: Dict[str, object] = {"organize_options": organize_options}
+                        if allow_reorganize is not None:
+                            prompt_kwargs["allow_reorganize"] = allow_reorganize
+                        status_code, body = bridge.get_prompt_payload(pattern, **prompt_kwargs)
+                    elif allow_reorganize is None:
                         status_code, body = bridge.get_prompt_payload(pattern)
                     else:
                         status_code, body = bridge.get_prompt_payload(pattern, allow_reorganize=allow_reorganize)

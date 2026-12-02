@@ -5,15 +5,22 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from ..prompt_constraints import OrganizeOptions
 from .aistudio_auto_apply import AutoApplyOutcome, execute_auto_check_patch_detailed
-from .aistudio_auto_organize import validate_patch_against_rename_policy
+from .aistudio_auto_organize import (
+    validate_patch_against_organize_options,
+    validate_patch_against_rename_policy,
+)
 from .aistudio_bridge_state import bridge_command_scope
 from .aistudio_bridge_types import (
     MAX_ERROR_DETAIL_CHARS,
     BridgeCommandKind,
     BridgeRecoveryAction,
     BridgeStopReason,
+    extract_allow_reorganize_option,
+    extract_organize_options_payload,
     normalize_system_exit_code,
+    resolve_bridge_allow_reorganize,
 )
 from .aistudio_config_infer import resolve_target_config_file, validate_config_infer_patch
 from .aistudio_discovery_handoff import advance_next_discovery_task_handoff
@@ -34,6 +41,46 @@ def resolve_organize_allow_rename(
     if tracked is not None:
         return True, tracked
     return is_organize_mode, None
+
+def resolve_organize_options_policy(
+    bridge: Any,
+    payload: Dict[str, object],
+    req_tab_id: str,
+) -> Tuple[Optional[OrganizeOptions], Optional[str]]:
+    """リクエストペイロードとタブ記録から自動整理オプション(OrganizeOptions)を解決する。"""
+    reorg_opt, reorg_err = extract_allow_reorganize_option(
+        payload,
+        default=resolve_bridge_allow_reorganize(bridge),
+        required=False,
+    )
+    if reorg_err is not None:
+        return None, reorg_err
+
+    # なぜ必要か: 従来のallow_rename単独指定(dir_organize)を3オプションモードへ誤変換しないため
+    has_explicit_opts = (
+        ("organize_options" in payload and payload.get("organize_options") is not None)
+        or ("allow_split" in payload and payload.get("allow_split") is not None)
+        or ("allow_move" in payload and payload.get("allow_move") is not None)
+    )
+    if has_explicit_opts:
+        return extract_organize_options_payload(
+            payload,
+            default_allow_reorganize=reorg_opt.allow_reorganize,
+            flat_keys=("allow_split", "allow_move"),
+        )
+
+    getter = getattr(bridge._handoff_manager, "get_tab_organize_options", None)
+    tracked_opts = getter(req_tab_id) if (req_tab_id and callable(getter)) else None
+    if isinstance(tracked_opts, OrganizeOptions):
+        raw_allow_rename = payload.get("allow_rename")
+        if isinstance(raw_allow_rename, bool) and raw_allow_rename != tracked_opts.allow_rename:
+            return OrganizeOptions(
+                allow_split=tracked_opts.allow_split,
+                allow_rename=raw_allow_rename,
+                allow_move=tracked_opts.allow_move,
+            ), None
+        return tracked_opts, None
+    return None, None
 
 def resolve_config_infer_target(
     bridge: Any,
@@ -92,11 +139,31 @@ def validate_handoff_patch_policy(
     project_root: Path,
     *,
     allow_rename: Optional[bool] = None,
+    allow_move: Optional[bool] = None,
+    organize_options: Optional[OrganizeOptions] = None,
     config_infer_target: Optional[str] = None,
 ) -> Optional[Tuple[str, str]]:
-    """設定推論対象外変更またはファイル名変更禁止ポリシーへの違反を検査する。"""
+    """設定推論対象外変更またはファイル名変更・階層移動禁止ポリシーへの違反を検査する。"""
     if config_infer_target:
         return validate_config_infer_patch(patch_text, project_root, target_rel_path=config_infer_target)
+    if organize_options is not None:
+        effective_rename = allow_rename if allow_rename is not None else organize_options.allow_rename
+        effective_move = allow_move if allow_move is not None else organize_options.allow_move
+        if effective_rename and effective_move:
+            return None
+        return validate_patch_against_organize_options(
+            patch_text,
+            project_root,
+            allow_rename=effective_rename,
+            allow_move=effective_move,
+        )
+    if allow_move is False:
+        return validate_patch_against_organize_options(
+            patch_text,
+            project_root,
+            allow_rename=(allow_rename if allow_rename is not None else True),
+            allow_move=False,
+        )
     if allow_rename is False:
         return validate_patch_against_rename_policy(patch_text, project_root, allow_rename=False)
     return None
@@ -217,6 +284,7 @@ def run_terminal_auto_apply(
     log_banner: str,
     allow_rename: Optional[bool] = None,
     config_infer_target: Optional[str] = None,
+    organize_options: Optional[OrganizeOptions] = None,
 ) -> Tuple[int, Dict[str, object]]:
     """最終フェーズ到達時のクリップボード保存およびaiskel a自動適用を実行する。"""
     copied_to_clipboard = False
@@ -233,6 +301,7 @@ def run_terminal_auto_apply(
             target_patch,
             bridge.project_root,
             allow_rename=allow_rename,
+            organize_options=organize_options,
             config_infer_target=config_infer_target,
         )
     except Exception as e:
@@ -304,12 +373,14 @@ def run_terminal_auto_apply(
                 preserved_xml = bridge._handoff_manager.get_task_handoff_xml(req_tab_id)
                 if isinstance(preserved_xml, str) and preserved_xml.strip():
                     bridge._handoff_manager.record_task_handoff_xml(req_tab_id, preserved_xml.strip())
-            # consume_detected_patchが_tab_lineageを削除して継承tab_modeが失われるのを防止
+            # consume_detected_patchが_tab_lineageを削除する前に系譜上のオプション設定を解除
             if req_tab_id and tab_mode and hasattr(bridge._handoff_manager, "set_tab_mode"):
                 bridge._handoff_manager.set_tab_mode(req_tab_id, tab_mode)
-            bridge._handoff_manager.consume_detected_patch(req_tab_id, target_patch)
             bridge._handoff_manager.set_tab_organize_policy(req_tab_id, None)
+            if hasattr(bridge._handoff_manager, "set_tab_organize_options"):
+                bridge._handoff_manager.set_tab_organize_options(req_tab_id, None)
             bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, None)
+            bridge._handoff_manager.consume_detected_patch(req_tab_id, target_patch)
             err_text = str(next_task_info["error"])
             # 既に適用済みのパッチをforce_handoffで二重適用しないようresponse_textは渡さない
             recovery_state = record_recovery_stop_safe(
@@ -334,9 +405,11 @@ def run_terminal_auto_apply(
                 bridge._handoff_manager.clear_task_handoff_xml(req_tab_id)
             if hasattr(bridge._handoff_manager, "set_tab_mode"):
                 bridge._handoff_manager.set_tab_mode(req_tab_id, None)
-            bridge._handoff_manager.consume_detected_patch(req_tab_id, target_patch)
             bridge._handoff_manager.set_tab_organize_policy(req_tab_id, None)
+            if hasattr(bridge._handoff_manager, "set_tab_organize_options"):
+                bridge._handoff_manager.set_tab_organize_options(req_tab_id, None)
             bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, None)
+            bridge._handoff_manager.consume_detected_patch(req_tab_id, target_patch)
             if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
                 bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
             clear_recovery_stop_safe(bridge, req_tab_id)

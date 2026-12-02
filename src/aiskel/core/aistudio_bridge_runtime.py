@@ -35,6 +35,8 @@ def execute_bridge_action(bridge: Any, action: str, payload: Dict[str, object]) 
         return bridge.handle_trigger_run_payload(payload)
     if action == "summary_prompt":
         return bridge.handle_summary_prompt_payload(payload)
+    if action == "auto_organize_prompt":
+        return bridge.handle_auto_organize_prompt_payload(payload)
     if action == "bloat_targets":
         return bridge.handle_bloat_targets_payload(payload)
     if action == "split_prompt":

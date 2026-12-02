@@ -6,6 +6,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Union
 
+from ...prompt_constraints import OrganizeOptions, resolve_organize_options
 from .bridge_session import update_bridge_session_task_state
 from .tab_state import _PatchHandoffTabStateMixin
 from .task_queue import (
@@ -45,6 +46,7 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
         self._tab_patches: "OrderedDict[str, str]" = OrderedDict()
         self._tab_lineage: Dict[str, str] = {}
         self._tab_organize_policies: "OrderedDict[str, bool]" = OrderedDict()
+        self._tab_organize_options: "OrderedDict[str, OrganizeOptions]" = OrderedDict()
         self._tab_config_infer_targets: "OrderedDict[str, str]" = OrderedDict()
         self._tab_modes: "OrderedDict[str, str]" = OrderedDict()
         self._tab_handoff_contexts: "OrderedDict[str, str]" = OrderedDict()
@@ -236,6 +238,7 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
                     source_command_is_error=item.source_command_is_error,
                     allow_rename=item.allow_rename,
                     config_infer_target=item.config_infer_target,
+                    organize_options=item.organize_options,
                 )
 
     def _prune_expired_locked(self, now: float) -> None:
@@ -267,8 +270,21 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
         source_command_is_error: bool = False,
         allow_rename: Optional[bool] = None,
         config_infer_target: Optional[str] = None,
+        organize_options: Optional[Union[OrganizeOptions, Dict[str, bool]]] = None,
     ) -> TabHandoffPayload:
         """新規引き継ぎレコードを生成して登録する。"""
+        normalized_opts: Optional[Dict[str, bool]] = None
+        if isinstance(organize_options, OrganizeOptions):
+            normalized_opts = organize_options.to_dict()
+        elif isinstance(organize_options, dict):
+            raw_rename = organize_options.get("allow_rename")
+            normalized_opts = resolve_organize_options(
+                allow_split=organize_options.get("allow_split"),
+                allow_rename=raw_rename if raw_rename is not None else allow_rename,
+                allow_move=organize_options.get("allow_move"),
+            ).to_dict()
+        elif organize_options is not None:
+            raise ValueError("organize_options を OrganizeOptions または dict 型で指定してください")
         now = time.monotonic()
         handoff_id = secrets.token_urlsafe(16)
         combined = (
@@ -301,6 +317,7 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
             source_command_is_error=bool(source_command_is_error),
             allow_rename=allow_rename,
             config_infer_target=(config_infer_target.strip() if isinstance(config_infer_target, str) and config_infer_target.strip() else None),
+            organize_options=normalized_opts,
         )
         with self._lock:
             self._prune_expired_locked(now)
@@ -327,6 +344,7 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
         elif clean_tid := (tab_id or "").strip():
             self._tab_lineage.pop(clean_tid, None)
             self._tab_organize_policies.pop(clean_tid, None)
+            self._tab_organize_options.pop(clean_tid, None)
             self._tab_config_infer_targets.pop(clean_tid, None)
         if clean_tid := (tab_id or "").strip():
             if item.handoff_kind in (
@@ -346,6 +364,15 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
             self._tab_organize_policies.move_to_end(clean_tid)
             while len(self._tab_organize_policies) > MAX_TRACKED_AUTO_TABS:
                 self._tab_organize_policies.popitem(last=False)
+        if isinstance(item.organize_options, dict) and (clean_tid := (tab_id or "").strip()):
+            self._tab_organize_options[clean_tid] = resolve_organize_options(
+                allow_split=item.organize_options.get("allow_split"),
+                allow_rename=item.organize_options.get("allow_rename"),
+                allow_move=item.organize_options.get("allow_move"),
+            )
+            self._tab_organize_options.move_to_end(clean_tid)
+            while len(self._tab_organize_options) > MAX_TRACKED_AUTO_TABS:
+                self._tab_organize_options.popitem(last=False)
         if item.config_infer_target and (clean_tid := (tab_id or "").strip()):
             self._tab_config_infer_targets[clean_tid] = item.config_infer_target
             self._tab_config_infer_targets.move_to_end(clean_tid)
@@ -380,6 +407,7 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
                 source_command_is_error=existing.source_command_is_error,
                 allow_rename=existing.allow_rename,
                 config_infer_target=existing.config_infer_target,
+                organize_options=existing.organize_options,
             )
             self._entries[clean_hid] = updated
             # unbind・リロード後も自動生成タブの残り回数を保持するため記録
@@ -416,6 +444,7 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
                         source_command_is_error=item.source_command_is_error,
                         allow_rename=item.allow_rename,
                         config_infer_target=item.config_infer_target,
+                        organize_options=item.organize_options,
                     )
                     self._entries[clean_hid] = item
                 if clean_tid:

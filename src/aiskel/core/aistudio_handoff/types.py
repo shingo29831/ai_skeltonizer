@@ -62,9 +62,10 @@ class TabHandoffPayload:
     source_command_is_error: bool = False
     allow_rename: Optional[bool] = None
     config_infer_target: Optional[str] = None
+    organize_options: Optional[Dict[str, bool]] = None
 
     def to_dict(self) -> Dict[str, object]:
-        return {
+        data: Dict[str, object] = {
             "handoff_id": self.handoff_id,
             "source_tab_id": self.source_tab_id,
             "new_chat_url": self.new_chat_url,
@@ -80,3 +81,6 @@ class TabHandoffPayload:
             "allow_rename": self.allow_rename,
             "config_infer_target": self.config_infer_target,
         }
+        if self.organize_options is not None:
+            data["organize_options"] = dict(self.organize_options)
+        return data

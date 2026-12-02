@@ -81,6 +81,37 @@ def _reset_tab_recovery_for_new_prompt(bridge: Any, payload: Dict[str, object]) 
         if hasattr(bridge, "_handoff_manager") and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
             bridge._handoff_manager.reset_no_patch_retries(clean_tid)
 
+def _sync_tab_organize_options(
+    bridge: Any,
+    payload: Dict[str, object],
+    options: Optional[OrganizeOptions],
+) -> None:
+    raw_tab_id = payload.get("tab_id")
+    if not isinstance(raw_tab_id, str) or not raw_tab_id.strip():
+        return
+    handoff_mgr = getattr(bridge, "_handoff_manager", None)
+    setter = getattr(handoff_mgr, "set_tab_organize_options", None)
+    if callable(setter):
+        setter(raw_tab_id.strip(), options)
+
+def _reset_tab_state_for_auto_organize(bridge: Any, payload: Dict[str, object]) -> None:
+    # 同一タブ上で過去のconfig_inferやdir_organize等の残留モードが誤適用されるのを防ぐ
+    raw_tab_id = payload.get("tab_id")
+    if not isinstance(raw_tab_id, str) or not raw_tab_id.strip():
+        return
+    clean_tid = raw_tab_id.strip()
+    handoff_mgr = getattr(bridge, "_handoff_manager", None)
+    if handoff_mgr is None:
+        return
+    if hasattr(handoff_mgr, "clear_tab_patch"):
+        handoff_mgr.clear_tab_patch(clean_tid)
+    if hasattr(handoff_mgr, "set_tab_mode"):
+        handoff_mgr.set_tab_mode(clean_tid, None)
+    if hasattr(handoff_mgr, "set_tab_organize_policy"):
+        handoff_mgr.set_tab_organize_policy(clean_tid, None)
+    if hasattr(handoff_mgr, "set_tab_config_infer_target"):
+        handoff_mgr.set_tab_config_infer_target(clean_tid, None)
+
 def get_prompt_response(
     project_root: Path,
     pattern: str = PromptPattern.DEFAULT.value,
@@ -251,6 +282,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             index_tokens = estimate_tokens(index_text)
             combined_text = format_summary_prompt_text(prompt_text, index_text)
             _reset_tab_recovery_for_new_prompt(bridge, payload)
+            _sync_tab_organize_options(bridge, payload, organize_options)
             two_stage_res: Dict[str, object] = {
                 "ok": True,
                 "pattern": PromptPattern.DISCOVERY.value,
@@ -268,6 +300,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             return int(HTTPStatus.OK), two_stage_res
 
     _reset_tab_recovery_for_new_prompt(bridge, payload)
+    _sync_tab_organize_options(bridge, payload, organize_options)
     combined_text = format_summary_prompt_text(requested_prompt_text, full_summary_text)
     res: Dict[str, object] = {
         "ok": True,
@@ -321,11 +354,13 @@ def handle_auto_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tupl
             }
 
     _reset_tab_recovery_for_new_prompt(bridge, payload)
+    _reset_tab_state_for_auto_organize(bridge, payload)
     resolved_options = (
         organize_options
         if organize_options is not None
         else resolve_organize_options(allow_reorganize=allow_reorganize)
     )
+    _sync_tab_organize_options(bridge, payload, resolved_options)
     return int(HTTPStatus.OK), {
         "ok": True,
         "allow_reorganize": allow_reorganize,

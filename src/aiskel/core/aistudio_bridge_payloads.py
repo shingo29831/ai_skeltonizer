@@ -1,12 +1,19 @@
 """Module: @role: ローカルHTTPブリッジのOrigin検証・tab_id検証・選択対象パス正規化・再編成設定抽出を提供する。"""
 import re
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
+
+from ..prompt_constraints import (
+    OrganizeOptions,
+    extract_organize_options_from_mapping,
+    resolve_organize_options,
+)
 
 DEFAULT_ALLOW_REORGANIZE = False
 MAX_SELECTED_TARGET_ITEMS = 5000
 ALLOW_REORGANIZE_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_reorganize",)
+ORGANIZE_OPTIONS_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_split", "allow_rename", "allow_move")
 SELECTED_FILES_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_files", "target_files")
 ALLOWED_EXTENSION_SCHEMES = frozenset({"chrome-extension", "moz-extension", "edge-extension"})
 _TARGET_PATH_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -267,3 +274,41 @@ def resolve_bridge_allow_reorganize(bridge: Any) -> bool:
         if isinstance(val, bool):
             return val
     return DEFAULT_ALLOW_REORGANIZE
+
+def extract_organize_options_payload(
+    payload: Mapping[str, object],
+    *,
+    default_allow_reorganize: Optional[bool] = None,
+    flat_keys: Tuple[str, ...] = ORGANIZE_OPTIONS_PAYLOAD_KEYS,
+) -> Tuple[Optional[OrganizeOptions], Optional[str]]:
+    """ペイロードからネスト形式またはフラット形式の自動整理オプションを抽出・検証する。"""
+    return extract_organize_options_from_mapping(
+        payload,
+        default_allow_reorganize=default_allow_reorganize,
+        flat_keys=flat_keys,
+    )
+
+def parse_optional_organize_options_query_params(
+    query: Mapping[str, List[str]],
+    *,
+    default_allow_reorganize: Optional[bool] = None,
+) -> Tuple[Optional[OrganizeOptions], Optional[str]]:
+    """クエリパラメータから自動整理オプション(allow_split/allow_rename/allow_move)を抽出・検証する。"""
+    parsed: Dict[str, Optional[bool]] = {}
+    any_provided = False
+    for key in ORGANIZE_OPTIONS_PAYLOAD_KEYS:
+        raw_val = (query.get(key) or [None])[0]
+        val, err = parse_optional_bool_query_param(raw_val, name=key)
+        if err is not None:
+            return None, err
+        if val is not None:
+            any_provided = True
+        parsed[key] = val
+    if not any_provided:
+        return None, None
+    return resolve_organize_options(
+        allow_split=parsed["allow_split"],
+        allow_rename=parsed["allow_rename"],
+        allow_move=parsed["allow_move"],
+        allow_reorganize=default_allow_reorganize,
+    ), None

@@ -16,8 +16,10 @@ from .aistudio_bridge_handoff import (
     handle_reorganize_option as _handle_reorganize_option,
     set_patch_handoff_max_tabs as _set_patch_handoff_max_tabs,
 )
+from ..prompt_constraints import OrganizeOptions
 from .aistudio_bridge_prompts import (
     get_prompt_response,
+    handle_auto_organize_prompt,
     handle_bloat_targets,
     handle_config_handoff,
     handle_config_prompt,
@@ -83,6 +85,10 @@ class BridgeServerDispatchMixin:
         pattern: str = PromptPattern.DEFAULT.value,
         *,
         allow_reorganize: Optional[bool] = None,
+        organize_options: Optional[OrganizeOptions] = None,
+        allow_split: Optional[bool] = None,
+        allow_rename: Optional[bool] = None,
+        allow_move: Optional[bool] = None,
     ) -> Tuple[int, Dict[str, object]]:
         """指定パターンに対応する自動貼り付け用プロンプト文字列を返す。"""
         if allow_reorganize is None:
@@ -96,11 +102,19 @@ class BridgeServerDispatchMixin:
             pattern,
             output_dir=self.output_dir,
             allow_reorganize=resolved_allow,
+            organize_options=organize_options,
+            allow_split=allow_split,
+            allow_rename=allow_rename,
+            allow_move=allow_move,
         )
 
     def handle_summary_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """最新のプロジェクト要約バンドルと指定パターンのプロンプトを取得し統合テキストを返す。"""
         return handle_summary_prompt(self, payload)
+
+    def handle_auto_organize_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """選択された自動整理オプションに応じた自動整理プロンプトと最新要約バンドルの統合テキストを返す。"""
+        return handle_auto_organize_prompt(self, payload)
 
     def handle_bloat_targets_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """aiskel b 基準でプロジェクト内の肥大化ファイルを検出し、ファイルサイズ降順の一覧を返す。"""
@@ -319,6 +333,9 @@ class BridgeServerDispatchMixin:
 
     def _dispatch_summary_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         return self._dispatch_job(payload, action="summary_prompt")
+
+    def _dispatch_auto_organize_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="auto_organize_prompt")
 
     def _dispatch_bloat_targets_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         return self._dispatch_job(payload, action="bloat_targets")

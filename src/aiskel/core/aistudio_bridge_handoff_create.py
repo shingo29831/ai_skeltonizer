@@ -9,6 +9,7 @@ from .aistudio_bridge_handoff_apply import (
     record_recovery_stop_safe,
     resolve_config_infer_target,
     resolve_organize_allow_rename,
+    resolve_organize_options_policy,
     validate_handoff_patch_policy,
 )
 from .aistudio_bridge_handoff_flow import (
@@ -145,9 +146,16 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 "message": "同一ターンのパッチ引き継ぎは処理済みのためスキップしました",
             }
 
+        organize_options, org_err = resolve_organize_options_policy(bridge, payload, req_tab_id)
+        if org_err is not None:
+            return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": org_err}
         is_organize_mode, allow_rename = resolve_organize_allow_rename(bridge, payload, req_tab_id)
+        if is_organize_mode and allow_rename is None and organize_options is not None:
+            allow_rename = organize_options.allow_rename
         if is_organize_mode and allow_rename is not None and req_tab_id:
             bridge._handoff_manager.set_tab_organize_policy(req_tab_id, allow_rename)
+        if organize_options is not None and req_tab_id and hasattr(bridge._handoff_manager, "set_tab_organize_options"):
+            bridge._handoff_manager.set_tab_organize_options(req_tab_id, organize_options)
         # _run_terminal_auto_apply互換維持のため整理モード時はtab_modeをDIR_ORGANIZEへ正規化
         if is_organize_mode and req_tab_id and current_tab_mode != HandoffKind.DIR_ORGANIZE.value:
             if hasattr(bridge._handoff_manager, "set_tab_mode"):
@@ -156,7 +164,14 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         if config_infer_target and req_tab_id:
             bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, config_infer_target)
 
-        if response_text.strip() and not config_infer_target and not is_organize_mode and allow_rename is None:
+        is_auto_organize_tab = (current_tab_mode is None) and (organize_options is not None)
+        if (
+            response_text.strip()
+            and not config_infer_target
+            and not is_organize_mode
+            and not is_auto_organize_tab
+            and allow_rename is None
+        ):
             if current_tab_mode in (None, HandoffKind.DISCOVERY.value):
                 try:
                     capture_task_handoff_xml_from_response(
@@ -187,18 +202,21 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 )
             # 最終適用フェーズ到達後は適用失敗リトライ時に再度レビュー新タブを開かないよう残数を確定消費
             bridge._handoff_manager.consume_auto_tab_if_tracked(req_tab_id, 0)
-            status_code, body = bridge._run_terminal_auto_apply(
-                req_tab_id=req_tab_id,
-                target_patch=target_patch,
-                has_patch=has_patch,
-                stop_signal_detected=True,
-                limit_reached=False,
-                remaining_auto_tabs=0,
-                success_message="完了合図を検知したため最後に検知した置換コードを aiskel a で適用しました",
-                log_banner=f"✅ 欠陥なし完了合図({PATCH_HANDOFF_STOP_SIGNAL})を検知 -> 最後に検知した置換コードを aiskel a で実行します",
-                allow_rename=allow_rename,
-                config_infer_target=config_infer_target,
-            )
+            terminal_kwargs: Dict[str, object] = {
+                "req_tab_id": req_tab_id,
+                "target_patch": target_patch,
+                "has_patch": has_patch,
+                "stop_signal_detected": True,
+                "limit_reached": False,
+                "remaining_auto_tabs": 0,
+                "success_message": "完了合図を検知したため最後に検知した置換コードを aiskel a で適用しました",
+                "log_banner": f"✅ 欠陥なし完了合図({PATCH_HANDOFF_STOP_SIGNAL})を検知 -> 最後に検知した置換コードを aiskel a で実行します",
+                "allow_rename": allow_rename,
+                "config_infer_target": config_infer_target,
+            }
+            if organize_options is not None:
+                terminal_kwargs["organize_options"] = organize_options
+            status_code, body = bridge._run_terminal_auto_apply(**terminal_kwargs)
             if dedup_key and not body.get("next_task_error"):
                 bridge._recent_keys.append(dedup_key)
             return status_code, body
@@ -212,6 +230,7 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 allow_rename=allow_rename,
                 config_infer_target=config_infer_target,
                 dedup_key=dedup_key,
+                organize_options=organize_options,
             )
 
         check_outcome = execute_handoff_precheck(
@@ -233,6 +252,7 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 response_text,
                 bridge.project_root,
                 allow_rename=allow_rename,
+                organize_options=organize_options,
                 config_infer_target=config_infer_target,
             )
         except Exception as e:
@@ -251,6 +271,7 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             is_organize_mode=is_organize_mode,
             allow_rename=allow_rename,
             config_infer_target=config_infer_target,
+            organize_options=organize_options,
         )
         try:
             summary_text = load_project_summary_text(bridge.project_root)
@@ -290,20 +311,24 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 allow_rename=allow_rename,
                 config_infer_target=config_infer_target,
                 allow_reorganize=resolve_bridge_allow_reorganize(bridge),
+                organize_options=organize_options,
             )
-            handoff = bridge._handoff_manager.create(
-                source_tab_id=req_tab_id,
-                new_chat_url=new_chat_url,
-                response_text=response_text,
-                summary_text=summary_text,
-                review_prompt=review_prompt,
-                remaining_auto_tabs=next_remaining,
-                check_error=check_error_report or None,
-                source_command_notice=check_message if (check_attempted or policy_violation is not None) else "",
-                source_command_is_error=(check_attempted or policy_violation is not None) and (not check_passed),
-                allow_rename=allow_rename,
-                config_infer_target=config_infer_target,
-            )
+            create_kwargs: Dict[str, object] = {
+                "source_tab_id": req_tab_id,
+                "new_chat_url": new_chat_url,
+                "response_text": response_text,
+                "summary_text": summary_text,
+                "review_prompt": review_prompt,
+                "remaining_auto_tabs": next_remaining,
+                "check_error": check_error_report or None,
+                "source_command_notice": check_message if (check_attempted or policy_violation is not None) else "",
+                "source_command_is_error": (check_attempted or policy_violation is not None) and (not check_passed),
+                "allow_rename": allow_rename,
+                "config_infer_target": config_infer_target,
+            }
+            if organize_options is not None:
+                create_kwargs["organize_options"] = organize_options.to_dict()
+            handoff = bridge._handoff_manager.create(**create_kwargs)
         except (OSError, ValueError, RuntimeError) as e:
             err_msg = f"新規タブ引き継ぎの生成に失敗しました: {e}"
             recovery_state = record_recovery_stop_safe(

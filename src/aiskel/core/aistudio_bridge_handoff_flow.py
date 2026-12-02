@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
+from ..prompt_constraints import OrganizeOptions
 from .aistudio_bridge_handoff_apply import clear_recovery_stop_safe, record_recovery_stop_safe
 from .aistudio_bridge_state import sync_latest_discovery_queue
 from .aistudio_bridge_types import BridgeStopReason
@@ -35,16 +36,19 @@ def build_handoff_review_prompt(
     allow_rename: Optional[bool] = None,
     config_infer_target: Optional[str] = None,
     allow_reorganize: Optional[bool] = None,
+    organize_options: Optional[OrganizeOptions] = None,
 ) -> str:
     """パッチレビュー用プロンプトを読み込み、設定推論や階層整理モードの補足指示を付与する。"""
     # なぜ必要か: 階層整理や設定推論時は一般パッチ用の移動禁止制約を重複・矛盾注入させないため
     effective_reorg = None if (is_organize_mode or config_infer_target) else allow_reorganize
+    effective_opts = None if config_infer_target else organize_options
     review_prompt = load_prompt_for_pattern(
         project_root,
         PromptPattern.PATCH_REVIEW,
         output_dir=output_dir,
         include_constraints=not bool(config_infer_target),
         allow_reorganize=effective_reorg,
+        organize_options=effective_opts,
     )
     if config_infer_target:
         config_note = (
@@ -55,13 +59,25 @@ def build_handoff_review_prompt(
         )
         return f"{review_prompt}\n\n{config_note}"
     if is_organize_mode:
-        if allow_rename is True:
+        effective_rename = (
+            allow_rename
+            if allow_rename is not None
+            else (organize_options.allow_rename if organize_options is not None else None)
+        )
+        if organize_options is not None and not organize_options.allow_move:
+            rename_title = "ファイル名変更許可" if effective_rename else "ファイル名変更禁止"
+            policy_title = f"{rename_title}・階層移動禁止・段階的整理"
+            policy_detail = (
+                f"現在は**段階的階層整理モード（{rename_title}／ディレクトリ移動禁止）**です。"
+                "別ディレクトリへの移動が含まれていないか確認してください。"
+            )
+        elif effective_rename is True:
             policy_title = "ファイル名変更許可・段階的整理"
             policy_detail = (
                 "現在は**段階的階層整理モード（ファイル名変更許可）**です。"
                 "移動・リネームに伴うimport・参照更新漏れがないか確認してください。"
             )
-        elif allow_rename is False:
+        elif effective_rename is False:
             policy_title = "ファイル名変更禁止・段階的整理"
             policy_detail = (
                 "現在は**段階的階層整理モード（ファイル名変更禁止）**です。"
@@ -87,8 +103,11 @@ def _can_skip_discovery_task(
     is_organize_mode: bool,
     allow_rename: Optional[bool],
     config_infer_target: Optional[str],
+    organize_options: Optional[OrganizeOptions] = None,
 ) -> bool:
     if config_infer_target or is_organize_mode or allow_rename is not None:
+        return False
+    if tab_mode is None and organize_options is not None:
         return False
     if tab_mode in (
         HandoffKind.FILE_SPLIT.value,
@@ -145,6 +164,8 @@ def _handle_stop_without_patch(
             if hasattr(bridge._handoff_manager, "set_tab_mode"):
                 bridge._handoff_manager.set_tab_mode(req_tab_id, None)
             bridge._handoff_manager.set_tab_organize_policy(req_tab_id, None)
+            if hasattr(bridge._handoff_manager, "set_tab_organize_options"):
+                bridge._handoff_manager.set_tab_organize_options(req_tab_id, None)
             bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, None)
             if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
                 bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
@@ -228,6 +249,7 @@ def _handle_auto_tab_limit_reached(
     allow_rename: Optional[bool],
     config_infer_target: Optional[str],
     dedup_key: str,
+    organize_options: Optional[OrganizeOptions] = None,
 ) -> Tuple[int, Dict[str, object]]:
     if ignored_self_stop:
         timestamp = datetime.now().strftime("%H:%M:%S")
@@ -236,18 +258,21 @@ def _handle_auto_tab_limit_reached(
             flush=True,
         )
     bridge._handoff_manager.record_detected_patch(response_text, tab_id=req_tab_id)
-    status_code, body = bridge._run_terminal_auto_apply(
-        req_tab_id=req_tab_id,
-        target_patch=response_text,
-        has_patch=True,
-        stop_signal_detected=False,
-        limit_reached=True,
-        remaining_auto_tabs=0,
-        success_message="新規タブ自動作成の回数制限に達したため最後に検知した置換コードを aiskel a で適用しました",
-        log_banner="📋 パッチ出力(<<<< ==== >>>>)を検知（新規タブ自動作成の回数制限到達） -> 最後に検知した置換コードを aiskel a で実行します",
-        allow_rename=allow_rename,
-        config_infer_target=config_infer_target,
-    )
+    apply_kwargs: Dict[str, Any] = {
+        "req_tab_id": req_tab_id,
+        "target_patch": response_text,
+        "has_patch": True,
+        "stop_signal_detected": False,
+        "limit_reached": True,
+        "remaining_auto_tabs": 0,
+        "success_message": "新規タブ自動作成の回数制限に達したため最後に検知した置換コードを aiskel a で適用しました",
+        "log_banner": "📋 パッチ出力(<<<< ==== >>>>)を検知（新規タブ自動作成の回数制限到達） -> 最後に検知した置換コードを aiskel a で実行します",
+        "allow_rename": allow_rename,
+        "config_infer_target": config_infer_target,
+    }
+    if organize_options is not None:
+        apply_kwargs["organize_options"] = organize_options
+    status_code, body = bridge._run_terminal_auto_apply(**apply_kwargs)
     body["self_stop_ignored"] = ignored_self_stop
     if dedup_key and not body.get("next_task_error"):
         bridge._recent_keys.append(dedup_key)

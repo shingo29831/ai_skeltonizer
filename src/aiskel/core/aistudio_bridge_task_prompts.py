@@ -1,9 +1,10 @@
 """Module: @role: ブリッジ経由の自動分割・自動階層整理ターゲット抽出およびプロンプト／引き継ぎ処理を担当する。"""
 from datetime import datetime
 from http import HTTPStatus
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+from ..prompt_constraints import OrganizeOptions, resolve_organize_options
 from .aistudio_auto_organize import (
     build_organize_combined_text,
     collect_organize_targets_sorted_by_count,
@@ -40,6 +41,32 @@ def _extract_source_notice(payload: Dict[str, object]) -> Tuple[str, bool]:
     cleaned_notice = raw_notice.strip() if isinstance(raw_notice, str) else ""
     source_notice = (cleaned_notice[:357] + "...") if len(cleaned_notice) > 360 else cleaned_notice
     return source_notice, bool(payload.get("source_command_is_error"))
+
+def _extract_target_info_organize_options(
+    target_info: Dict[str, Any],
+    *,
+    default_allow_rename: Optional[bool] = None,
+    default_allow_move: Optional[bool] = None,
+) -> Optional[OrganizeOptions]:
+    raw_opts = target_info.get("organize_options")
+    if not isinstance(raw_opts, dict):
+        return None
+    raw_split = raw_opts.get("allow_split")
+    raw_rename = raw_opts.get("allow_rename")
+    raw_move = raw_opts.get("allow_move")
+    return resolve_organize_options(
+        allow_split=raw_split if raw_split is not None else False,
+        allow_rename=(
+            raw_rename
+            if raw_rename is not None
+            else (default_allow_rename if default_allow_rename is not None else False)
+        ),
+        allow_move=(
+            raw_move
+            if raw_move is not None
+            else (default_allow_move if default_allow_move is not None else False)
+        ),
+    )
 
 def handle_bloat_targets(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
     """aiskel b 基準でプロジェクト内の肥大化ファイルを検出し、ファイルサイズ降順の一覧を返す。"""
@@ -122,6 +149,11 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
         return int(HTTPStatus.BAD_REQUEST), body
 
     allow_reorganize = bool(target_info.get("allow_reorganize", resolve_bridge_allow_reorganize(bridge)))
+    organize_opts = _extract_target_info_organize_options(
+        target_info,
+        default_allow_rename=allow_reorganize,
+        default_allow_move=allow_reorganize,
+    )
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
@@ -132,6 +164,7 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
                 summary_text,
                 output_dir=bridge_output_dir,
                 allow_reorganize=allow_reorganize,
+                organize_options=organize_opts,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
@@ -141,6 +174,8 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
         if req_tab_id:
             bridge._handoff_manager.clear_tab_patch(req_tab_id)
             bridge._handoff_manager.set_tab_organize_policy(req_tab_id, None)
+            if hasattr(bridge._handoff_manager, "set_tab_organize_options"):
+                bridge._handoff_manager.set_tab_organize_options(req_tab_id, organize_opts)
             bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, None)
             bridge._handoff_manager.set_tab_mode(req_tab_id, HandoffKind.FILE_SPLIT.value)
             if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
@@ -158,12 +193,18 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
         f"{target_info['rel_path']}",
         flush=True,
     )
-    return int(HTTPStatus.OK), {
+    resp: Dict[str, object] = {
         "ok": True,
         "target_file": target_info["rel_path"],
         "allow_reorganize": bool(target_info["allow_reorganize"]),
         "combined_text": combined_text,
     }
+    if organize_opts is not None:
+        resp["allow_split"] = organize_opts.allow_split
+        resp["allow_rename"] = organize_opts.allow_rename
+        resp["allow_move"] = organize_opts.allow_move
+        resp["organize_options"] = organize_opts.to_dict()
+    return int(HTTPStatus.OK), resp
 
 def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
     """次の分割対象ファイルを新しいチャットタブへ最新要約とともに引き継ぐレコードを作成する。"""
@@ -189,6 +230,11 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
 
     new_chat_url = _normalize_new_chat_url(payload.get("new_chat_url"))
     allow_reorganize = bool(target_info.get("allow_reorganize", resolve_bridge_allow_reorganize(bridge)))
+    organize_opts = _extract_target_info_organize_options(
+        target_info,
+        default_allow_rename=allow_reorganize,
+        default_allow_move=allow_reorganize,
+    )
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
@@ -199,6 +245,7 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
                 summary_text,
                 output_dir=bridge_output_dir,
                 allow_reorganize=allow_reorganize,
+                organize_options=organize_opts,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
@@ -213,18 +260,21 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
             bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
         max_tabs = bridge.get_patch_handoff_max_tabs()
         source_notice, source_is_error = _extract_source_notice(payload)
-        handoff = bridge._handoff_manager.create(
-            source_tab_id="",
-            new_chat_url=new_chat_url,
-            response_text="",
-            summary_text=summary_text,
-            remaining_auto_tabs=max_tabs,
-            handoff_kind=HandoffKind.FILE_SPLIT,
-            target_file=str(target_info["rel_path"]),
-            raw_combined_text=combined_text,
-            source_command_notice=source_notice,
-            source_command_is_error=source_is_error,
-        )
+        create_kwargs: Dict[str, Any] = {
+            "source_tab_id": "",
+            "new_chat_url": new_chat_url,
+            "response_text": "",
+            "summary_text": summary_text,
+            "remaining_auto_tabs": max_tabs,
+            "handoff_kind": HandoffKind.FILE_SPLIT,
+            "target_file": str(target_info["rel_path"]),
+            "raw_combined_text": combined_text,
+            "source_command_notice": source_notice,
+            "source_command_is_error": source_is_error,
+        }
+        if organize_opts is not None:
+            create_kwargs["organize_options"] = organize_opts.to_dict()
+        handoff = bridge._handoff_manager.create(**create_kwargs)
 
     timestamp = datetime.now().strftime("%H:%M:%S")
     print(
@@ -232,7 +282,7 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
         f"{target_info['rel_path']} -> 新規タブへ移行します (自動新タブ上限: {max_tabs})",
         flush=True,
     )
-    return int(HTTPStatus.OK), {
+    resp: Dict[str, object] = {
         "ok": True,
         "skipped": False,
         "remaining_auto_tabs": max_tabs,
@@ -242,6 +292,12 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
         "allow_reorganize": bool(target_info["allow_reorganize"]),
         "message": "次ファイルの自動分割を新規タブへ引き継ぎます",
     }
+    if organize_opts is not None:
+        resp["allow_split"] = organize_opts.allow_split
+        resp["allow_rename"] = organize_opts.allow_rename
+        resp["allow_move"] = organize_opts.allow_move
+        resp["organize_options"] = organize_opts.to_dict()
+    return int(HTTPStatus.OK), resp
 
 def handle_organize_targets(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
     """同一階層のファイル数が多いディレクトリを検出し、ファイル数降順の一覧を返す。"""
@@ -346,6 +402,11 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
 
     allow_rename = bool(target_info["allow_rename"])
     allow_reorganize = bool(target_info.get("allow_reorganize", resolve_bridge_allow_reorganize(bridge)))
+    organize_opts = _extract_target_info_organize_options(
+        target_info,
+        default_allow_rename=allow_rename,
+        default_allow_move=allow_reorganize,
+    )
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
@@ -356,6 +417,7 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 summary_text,
                 output_dir=bridge_output_dir,
                 allow_reorganize=allow_reorganize,
+                organize_options=organize_opts,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
@@ -365,6 +427,8 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         if req_tab_id:
             bridge._handoff_manager.clear_tab_patch(req_tab_id)
             bridge._handoff_manager.set_tab_organize_policy(req_tab_id, allow_rename)
+            if hasattr(bridge._handoff_manager, "set_tab_organize_options"):
+                bridge._handoff_manager.set_tab_organize_options(req_tab_id, organize_opts)
             bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, None)
             bridge._handoff_manager.set_tab_mode(req_tab_id, HandoffKind.DIR_ORGANIZE.value)
             if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
@@ -383,7 +447,7 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         f"{target_info['rel_dir']} ({target_info['file_count']} ファイル / {rename_label})",
         flush=True,
     )
-    return int(HTTPStatus.OK), {
+    resp: Dict[str, object] = {
         "ok": True,
         "target_dir": target_info["rel_dir"],
         "file_count": target_info["file_count"],
@@ -393,6 +457,11 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         "allow_reorganize": bool(target_info["allow_reorganize"]),
         "combined_text": combined_text,
     }
+    if organize_opts is not None:
+        resp["allow_split"] = organize_opts.allow_split
+        resp["allow_move"] = organize_opts.allow_move
+        resp["organize_options"] = organize_opts.to_dict()
+    return int(HTTPStatus.OK), resp
 
 def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
     """次の階層整理対象ディレクトリを新しいチャットタブへ最新要約とともに引き継ぐレコードを作成する。"""
@@ -428,6 +497,11 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
     new_chat_url = _normalize_new_chat_url(payload.get("new_chat_url"))
     allow_rename = bool(target_info["allow_rename"])
     allow_reorganize = bool(target_info.get("allow_reorganize", resolve_bridge_allow_reorganize(bridge)))
+    organize_opts = _extract_target_info_organize_options(
+        target_info,
+        default_allow_rename=allow_rename,
+        default_allow_move=allow_reorganize,
+    )
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
@@ -438,6 +512,7 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
                 summary_text,
                 output_dir=bridge_output_dir,
                 allow_reorganize=allow_reorganize,
+                organize_options=organize_opts,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
@@ -452,19 +527,22 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
             bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
         max_tabs = bridge.get_patch_handoff_max_tabs()
         source_notice, source_is_error = _extract_source_notice(payload)
-        handoff = bridge._handoff_manager.create(
-            source_tab_id="",
-            new_chat_url=new_chat_url,
-            response_text="",
-            summary_text=summary_text,
-            remaining_auto_tabs=max_tabs,
-            handoff_kind=HandoffKind.DIR_ORGANIZE,
-            target_file=str(target_info["rel_dir"]),
-            raw_combined_text=combined_text,
-            source_command_notice=source_notice,
-            source_command_is_error=source_is_error,
-            allow_rename=allow_rename,
-        )
+        create_kwargs: Dict[str, Any] = {
+            "source_tab_id": "",
+            "new_chat_url": new_chat_url,
+            "response_text": "",
+            "summary_text": summary_text,
+            "remaining_auto_tabs": max_tabs,
+            "handoff_kind": HandoffKind.DIR_ORGANIZE,
+            "target_file": str(target_info["rel_dir"]),
+            "raw_combined_text": combined_text,
+            "source_command_notice": source_notice,
+            "source_command_is_error": source_is_error,
+            "allow_rename": allow_rename,
+        }
+        if organize_opts is not None:
+            create_kwargs["organize_options"] = organize_opts.to_dict()
+        handoff = bridge._handoff_manager.create(**create_kwargs)
 
     timestamp = datetime.now().strftime("%H:%M:%S")
     rename_label = "リネーム許可" if allow_rename else "リネーム禁止"
@@ -473,7 +551,7 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
         f"{target_info['rel_dir']} ({target_info['file_count']} ファイル / {rename_label}) -> 新規タブへ移行します (自動新タブ上限: {max_tabs})",
         flush=True,
     )
-    return int(HTTPStatus.OK), {
+    resp: Dict[str, object] = {
         "ok": True,
         "skipped": False,
         "remaining_auto_tabs": max_tabs,
@@ -487,3 +565,8 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
         "allow_reorganize": bool(target_info["allow_reorganize"]),
         "message": "階層整理の次ステップを新規タブへ引き継ぎます",
     }
+    if organize_opts is not None:
+        resp["allow_split"] = organize_opts.allow_split
+        resp["allow_move"] = organize_opts.allow_move
+        resp["organize_options"] = organize_opts.to_dict()
+    return int(HTTPStatus.OK), resp

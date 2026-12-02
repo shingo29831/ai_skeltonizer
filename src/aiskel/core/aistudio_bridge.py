@@ -55,6 +55,7 @@ from .aistudio_handoff import (
     PatchHandoffManager,
 )
 from ..config import load_two_stage_config_from_meta
+from ..prompt_constraints import OrganizeOptions
 from .browser_paste import trigger_browser_prompt_run
 from .clipboard import set_clipboard_text
 
@@ -304,20 +305,23 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
         log_banner: str,
         allow_rename: Optional[bool] = None,
         config_infer_target: Optional[str] = None,
+        organize_options: Optional[OrganizeOptions] = None,
     ) -> Tuple[int, Dict[str, object]]:
-        return _run_terminal_auto_apply_impl(
-            self,
-            req_tab_id=req_tab_id,
-            target_patch=target_patch,
-            has_patch=has_patch,
-            stop_signal_detected=stop_signal_detected,
-            limit_reached=limit_reached,
-            remaining_auto_tabs=remaining_auto_tabs,
-            success_message=success_message,
-            log_banner=log_banner,
-            allow_rename=allow_rename,
-            config_infer_target=config_infer_target,
-        )
+        kwargs: Dict[str, object] = {
+            "req_tab_id": req_tab_id,
+            "target_patch": target_patch,
+            "has_patch": has_patch,
+            "stop_signal_detected": stop_signal_detected,
+            "limit_reached": limit_reached,
+            "remaining_auto_tabs": remaining_auto_tabs,
+            "success_message": success_message,
+            "log_banner": log_banner,
+            "allow_rename": allow_rename,
+            "config_infer_target": config_infer_target,
+        }
+        if organize_options is not None:
+            kwargs["organize_options"] = organize_options
+        return _run_terminal_auto_apply_impl(self, **kwargs)
 
     def begin_terminal_apply(self) -> None:
         """終端自動適用実行中フラグを開始する。"""

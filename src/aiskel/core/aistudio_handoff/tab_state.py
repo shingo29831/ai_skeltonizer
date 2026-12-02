@@ -3,6 +3,7 @@ import threading
 from collections import OrderedDict
 from typing import Dict, Optional, Set
 
+from ...prompt_constraints import OrganizeOptions
 from .types import MAX_TRACKED_AUTO_TABS
 
 class _PatchHandoffTabStateMixin:
@@ -12,6 +13,7 @@ class _PatchHandoffTabStateMixin:
     _tab_patches: "OrderedDict[str, str]"
     _tab_lineage: Dict[str, str]
     _tab_organize_policies: "OrderedDict[str, bool]"
+    _tab_organize_options: "OrderedDict[str, OrganizeOptions]"
     _tab_config_infer_targets: "OrderedDict[str, str]"
     _tab_modes: "OrderedDict[str, str]"
     _tab_handoff_contexts: "OrderedDict[str, str]"
@@ -130,15 +132,29 @@ class _PatchHandoffTabStateMixin:
         with self._lock:
             self._last_detected_patch = None
 
+    def _clear_organize_lineage_locked(self, clean_tid: str, *, clear_policies: bool, clear_options: bool) -> None:
+        if not clean_tid:
+            if clear_policies:
+                self._tab_organize_policies.clear()
+            if clear_options:
+                self._tab_organize_options.clear()
+            return
+        visited: Set[str] = set()
+        cur = clean_tid
+        while cur and cur not in visited:
+            visited.add(cur)
+            if clear_policies:
+                self._tab_organize_policies.pop(cur, None)
+            if clear_options:
+                self._tab_organize_options.pop(cur, None)
+            cur = self._tab_lineage.get(cur, "")
+
     def set_tab_organize_policy(self, tab_id: str, allow_rename: Optional[bool]) -> None:
         """指定タブで実行中の階層整理モードにおけるファイル名変更許可設定を記録または解除する。"""
         clean_tid = (tab_id or "").strip()
         with self._lock:
             if allow_rename is None:
-                if clean_tid:
-                    self._tab_organize_policies.pop(clean_tid, None)
-                else:
-                    self._tab_organize_policies.clear()
+                self._clear_organize_lineage_locked(clean_tid, clear_policies=True, clear_options=True)
                 return
             if not clean_tid:
                 return
@@ -158,6 +174,37 @@ class _PatchHandoffTabStateMixin:
             while cur and cur not in visited:
                 if cur in self._tab_organize_policies:
                     return self._tab_organize_policies[cur]
+                visited.add(cur)
+                cur = self._tab_lineage.get(cur, "")
+        return None
+
+    def set_tab_organize_options(self, tab_id: str, options: Optional[OrganizeOptions]) -> None:
+        """指定タブで実行中の自動整理オプション(allow_split/allow_rename/allow_move)を記録または解除する。"""
+        clean_tid = (tab_id or "").strip()
+        with self._lock:
+            if options is None:
+                self._clear_organize_lineage_locked(clean_tid, clear_policies=False, clear_options=True)
+                return
+            if not isinstance(options, OrganizeOptions):
+                raise ValueError("options を OrganizeOptions 型で指定してください")
+            if not clean_tid:
+                return
+            self._tab_organize_options[clean_tid] = options
+            self._tab_organize_options.move_to_end(clean_tid)
+            while len(self._tab_organize_options) > MAX_TRACKED_AUTO_TABS:
+                self._tab_organize_options.popitem(last=False)
+
+    def get_tab_organize_options(self, tab_id: str = "") -> Optional[OrganizeOptions]:
+        """指定タブ（またはその系譜）の自動整理オプションを返す。"""
+        clean_tid = (tab_id or "").strip()
+        if not clean_tid:
+            return None
+        with self._lock:
+            visited: Set[str] = set()
+            cur = clean_tid
+            while cur and cur not in visited:
+                if cur in self._tab_organize_options:
+                    return self._tab_organize_options[cur]
                 visited.add(cur)
                 cur = self._tab_lineage.get(cur, "")
         return None

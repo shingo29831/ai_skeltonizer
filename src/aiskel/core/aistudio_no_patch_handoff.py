@@ -149,9 +149,16 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         has_queue = queue is not None
         has_next_task = bool(queue is not None and queue.has_next())
         is_first_stage_discovery = payload.get("discovery_mode") is True
+        tab_organize_opts = (
+            bridge._handoff_manager.get_tab_organize_options(req_tab_id)
+            if req_tab_id and hasattr(bridge._handoff_manager, "get_tab_organize_options")
+            else None
+        )
+        is_auto_organize_tab = (tab_mode is None) and (tab_organize_opts is not None)
         is_discovery_tab_eligible = (
             (tab_mode not in NON_DISCOVERY_TASK_MODES)
             and (not is_organize_mode)
+            and (not is_auto_organize_tab)
             and (allow_rename is None)
             and (not config_infer_target)
             and (not is_first_stage_discovery)

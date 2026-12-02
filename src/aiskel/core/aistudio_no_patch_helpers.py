@@ -114,6 +114,8 @@ def _clear_tab_task_state(bridge: Any, req_tab_id: str) -> None:
     if hasattr(bridge._handoff_manager, "set_tab_mode"):
         bridge._handoff_manager.set_tab_mode(req_tab_id, None)
     bridge._handoff_manager.set_tab_organize_policy(req_tab_id, None)
+    if hasattr(bridge._handoff_manager, "set_tab_organize_options"):
+        bridge._handoff_manager.set_tab_organize_options(req_tab_id, None)
     bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, None)
     if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
         bridge._handoff_manager.reset_no_patch_retries(req_tab_id)

@@ -59,6 +59,8 @@ def clear_tab_task_context(bridge: Any, req_tab_id: str) -> None:
             handoff_mgr.set_tab_mode(req_tab_id, None)
         if hasattr(handoff_mgr, "set_tab_organize_policy"):
             handoff_mgr.set_tab_organize_policy(req_tab_id, None)
+        if hasattr(handoff_mgr, "set_tab_organize_options"):
+            handoff_mgr.set_tab_organize_options(req_tab_id, None)
         if hasattr(handoff_mgr, "set_tab_config_infer_target"):
             handoff_mgr.set_tab_config_infer_target(req_tab_id, None)
 

@@ -4,6 +4,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..config import load_bloat_config_from_meta
+from ..prompt_constraints import (
+    OrganizeOptions,
+    extract_organize_options_from_mapping,
+    resolve_organize_options,
+)
 from .aistudio_bridge_types import (
     DEFAULT_ALLOW_REORGANIZE,
     EMPTY_SPLIT_SELECTION_MESSAGE,
@@ -120,6 +125,13 @@ def validate_split_target_request(
     if reorg_err is not None:
         return None, reorg_err
 
+    organize_opts, org_err = extract_organize_options_from_mapping(
+        payload,
+        default_allow_reorganize=reorg_opt.allow_reorganize,
+    )
+    if org_err is not None:
+        return None, org_err
+
     selection, sel_err = extract_target_selection_filter(payload, project_root, allow_dot=False)
     if sel_err is not None:
         return None, sel_err
@@ -177,7 +189,7 @@ def validate_split_target_request(
     total_files = _parse_positive_int(payload.get("total_files"), default_total_files)
     file_index = max(1, min(total_files, _parse_positive_int(payload.get("file_index"), default_file_index)))
 
-    return {
+    result: Dict[str, Any] = {
         "rel_path": rel_path,
         "lines": lines,
         "chars": chars,
@@ -186,7 +198,13 @@ def validate_split_target_request(
         "file_index": file_index,
         "total_files": total_files,
         "allow_reorganize": reorg_opt.allow_reorganize,
-    }, None
+    }
+    if organize_opts is not None:
+        result["allow_split"] = organize_opts.allow_split
+        result["allow_rename"] = organize_opts.allow_rename
+        result["allow_move"] = organize_opts.allow_move
+        result["organize_options"] = organize_opts.to_dict()
+    return result, None
 
 def _read_split_target_text(target_path: Path) -> str:
     raw = target_path.read_bytes()
@@ -218,6 +236,73 @@ def _format_split_target_code_section(project_root: Path, rel_path: str) -> str:
     code_block = f"{fence}{lang}\n{body}\n{fence}" if body else f"{fence}{lang}\n{fence}"
     return f"=== 分割対象ファイル ({rel_path}) ===\nファイルパス: {rel_path}\n{code_block}"
 
+def _resolve_split_target_info_organize_options(
+    target_info: Dict[str, Any],
+    *,
+    organize_options: Optional[OrganizeOptions],
+    allow_split: Optional[bool],
+    allow_rename: Optional[bool],
+    allow_move: Optional[bool],
+    allow_reorganize: bool,
+) -> Optional[OrganizeOptions]:
+    raw_info_opts = target_info.get("organize_options")
+    info_has_opts = (
+        isinstance(raw_info_opts, dict)
+        or isinstance(target_info.get("allow_split"), bool)
+        or isinstance(target_info.get("allow_rename"), bool)
+        or isinstance(target_info.get("allow_move"), bool)
+    )
+    if (
+        organize_options is None
+        and allow_split is None
+        and allow_rename is None
+        and allow_move is None
+        and not info_has_opts
+    ):
+        return None
+    base_opts = organize_options
+    if base_opts is None and info_has_opts:
+        info_dict = raw_info_opts if isinstance(raw_info_opts, dict) else {}
+        base_split = (
+            target_info["allow_split"]
+            if isinstance(target_info.get("allow_split"), bool)
+            else (
+                info_dict["allow_split"]
+                if isinstance(info_dict.get("allow_split"), bool)
+                else False
+            )
+        )
+        base_rename = (
+            target_info["allow_rename"]
+            if isinstance(target_info.get("allow_rename"), bool)
+            else (
+                info_dict["allow_rename"]
+                if isinstance(info_dict.get("allow_rename"), bool)
+                else allow_reorganize
+            )
+        )
+        base_move = (
+            target_info["allow_move"]
+            if isinstance(target_info.get("allow_move"), bool)
+            else (
+                info_dict["allow_move"]
+                if isinstance(info_dict.get("allow_move"), bool)
+                else allow_reorganize
+            )
+        )
+        base_opts = OrganizeOptions(
+            allow_split=base_split,
+            allow_rename=base_rename,
+            allow_move=base_move,
+        )
+    return resolve_organize_options(
+        base_opts,
+        allow_split=allow_split,
+        allow_rename=allow_rename,
+        allow_move=allow_move,
+        allow_reorganize=allow_reorganize,
+    )
+
 def build_split_combined_text(
     project_root: Path,
     target_info: Dict[str, Any],
@@ -225,10 +310,22 @@ def build_split_combined_text(
     output_dir: Optional[Path] = None,
     *,
     allow_reorganize: Optional[bool] = None,
+    allow_split: Optional[bool] = None,
+    allow_rename: Optional[bool] = None,
+    allow_move: Optional[bool] = None,
+    organize_options: Optional[OrganizeOptions] = None,
 ) -> str:
     """対象ファイル1件の分割指示プロンプト・最新プロジェクト要約バンドル・対象ファイル本文を統合する。"""
-    if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
-        raise ValueError("allow_reorganize を真偽値で指定してください")
+    for name, val in (
+        ("allow_reorganize", allow_reorganize),
+        ("allow_split", allow_split),
+        ("allow_rename", allow_rename),
+        ("allow_move", allow_move),
+    ):
+        if val is not None and not isinstance(val, bool):
+            raise ValueError(f"{name} を真偽値で指定してください")
+    if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
+        raise ValueError("organize_options を OrganizeOptions 型で指定してください")
     resolved_allow_reorganize = (
         allow_reorganize
         if allow_reorganize is not None
@@ -237,6 +334,14 @@ def build_split_combined_text(
             if isinstance(target_info.get("allow_reorganize"), bool)
             else DEFAULT_ALLOW_REORGANIZE
         )
+    )
+    resolved_opts = _resolve_split_target_info_organize_options(
+        target_info,
+        organize_options=organize_options,
+        allow_split=allow_split,
+        allow_rename=allow_rename,
+        allow_move=allow_move,
+        allow_reorganize=resolved_allow_reorganize,
     )
     rel_path = str(target_info["rel_path"])
     default_prompt = load_default_prompt(
@@ -256,6 +361,7 @@ def build_split_combined_text(
         project_root=project_root,
         output_dir=output_dir,
         allow_reorganize=resolved_allow_reorganize,
+        organize_options=resolved_opts,
     )
     prompt_and_summary = format_summary_prompt_text(split_prompt, summary_text)
     target_code_section = _format_split_target_code_section(project_root, rel_path)
