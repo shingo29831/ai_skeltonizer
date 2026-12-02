@@ -1,0 +1,198 @@
+'use strict';
+
+const ALLOW_REORGANIZE_STORAGE_KEY = __ALLOW_REORGANIZE_STORAGE_KEY__;
+const ALLOW_REORGANIZE_DIRTY_KEY = __ALLOW_REORGANIZE_DIRTY_KEY__;
+const execBadge = document.getElementById('exec-badge');
+const connBadge = document.getElementById('conn-badge');
+const execBanner = document.getElementById('exec-banner');
+const execTitleEl = document.getElementById('exec-title');
+const execElapsedEl = document.getElementById('exec-elapsed');
+const execCmdEl = document.getElementById('exec-cmd');
+const projectInfo = document.getElementById('project-info');
+const errorBox = document.getElementById('error-box');
+const tabList = document.getElementById('tab-list');
+const refreshBtn = document.getElementById('refresh-btn');
+const remainTabsLabel = document.getElementById('remain-tabs-label');
+const maxTabsDecBtn = document.getElementById('max-tabs-dec');
+const maxTabsInput = document.getElementById('max-tabs-input');
+const maxTabsIncBtn = document.getElementById('max-tabs-inc');
+const allowReorganizeCheckbox = document.getElementById('allow-reorganize-checkbox');
+const allowReorganizeStatus = document.getElementById('allow-reorganize-status');
+const cmdCwdEl = document.getElementById('cmd-cwd');
+const cmdInput = document.getElementById('cmd-input');
+const cmdRunBtn = document.getElementById('cmd-run-btn');
+const cmdResultBox = document.getElementById('cmd-result');
+const cmdStatusEl = document.getElementById('cmd-status');
+const cmdCopyBtn = document.getElementById('cmd-copy-btn');
+const cmdOutputEl = document.getElementById('cmd-output');
+const autoOrganizeToggleBtn = document.getElementById('auto-organize-toggle-btn');
+const autoOrganizePanel = document.getElementById('auto-organize-panel');
+const autoOrganizeSplitCheckbox = document.getElementById('auto-organize-split-checkbox');
+const autoOrganizeRenameCheckbox = document.getElementById('auto-organize-rename-checkbox');
+const autoOrganizeMoveCheckbox = document.getElementById('auto-organize-move-checkbox');
+const autoOrganizeRunBtn = document.getElementById('auto-organize-run-btn');
+let currentMaxAutoTabs = 1;
+let maxTabsUpdating = false;
+let currentAllowReorganize = false;
+let allowReorganizeUpdating = false;
+let refreshSeq = 0;
+let cmdRunning = false;
+let autoOrganizeRunning = false;
+let autoOrganizeDoneTimer = null;
+let currentTabs = [];
+let popupConnected = false;
+let execElapsedTimer = null;
+let execPollTimer = null;
+let execDoneTimer = null;
+let execStartedAt = 0;
+let wasExecRunning = false;
+
+function formatElapsed(ms) {
+  const totalSec = Math.max(0, ms) / 1000;
+  if (totalSec < 60) return totalSec.toFixed(1) + 's';
+  const mins = Math.floor(totalSec / 60);
+  const secs = Math.floor(totalSec % 60);
+  return mins + 'm ' + String(secs).padStart(2, '0') + 's';
+}
+
+function stopExecutionTimers() {
+  if (execElapsedTimer !== null) {
+    window.clearInterval(execElapsedTimer);
+    execElapsedTimer = null;
+  }
+  if (execPollTimer !== null) {
+    window.clearInterval(execPollTimer);
+    execPollTimer = null;
+  }
+}
+
+function renderExecutionState(execState) {
+  const state = execState && typeof execState === 'object' ? execState : {};
+  const running = Boolean(state.running);
+  if (running) {
+    if (execDoneTimer !== null) {
+      window.clearTimeout(execDoneTimer);
+      execDoneTimer = null;
+    }
+    wasExecRunning = true;
+    const count = typeof state.count === 'number' && state.count > 0 ? state.count : 1;
+    const command = String(state.command || 'aiskel コマンド');
+    const elapsedMs = typeof state.elapsed_ms === 'number' ? Math.max(0, state.elapsed_ms) : 0;
+    execStartedAt = (typeof state.started_at === 'number' && state.started_at > 0) ? state.started_at : (Date.now() - elapsedMs);
+    execBadge.hidden = false;
+    execBadge.textContent = count > 1 ? ('実行中 (' + count + ')') : '実行中';
+    execBanner.hidden = false;
+    execBanner.className = 'exec-banner';
+    execTitleEl.textContent = count > 1 ? ('コマンド実行中 (' + count + '件)') : 'コマンド実行中';
+    execCmdEl.textContent = command;
+    execCmdEl.title = (Array.isArray(state.commands) && state.commands.length)
+      ? state.commands.map((c) => c.command || '').filter(Boolean).join('\n')
+      : command;
+    execElapsedEl.textContent = formatElapsed(Date.now() - execStartedAt);
+    if (execElapsedTimer === null) {
+      execElapsedTimer = window.setInterval(() => {
+        execElapsedEl.textContent = formatElapsed(Date.now() - execStartedAt);
+      }, 200);
+    }
+    if (execPollTimer === null) {
+      execPollTimer = window.setInterval(async () => {
+        const pollRes = await sendRuntimeMessage({ type: 'AISKEL_GET_EXECUTION_STATUS' });
+        if (pollRes && pollRes.execution) {
+          renderExecutionState(pollRes.execution);
+        }
+      }, 1500);
+    }
+    return;
+  }
+  stopExecutionTimers();
+  execBadge.hidden = true;
+  if (wasExecRunning) {
+    wasExecRunning = false;
+    execBanner.hidden = false;
+    execBanner.className = 'exec-banner done';
+    execTitleEl.textContent = 'コマンド実行完了';
+    if (execStartedAt > 0) {
+      execElapsedEl.textContent = formatElapsed(Date.now() - execStartedAt);
+    }
+    execDoneTimer = window.setTimeout(() => {
+      execDoneTimer = null;
+      execBanner.hidden = true;
+    }, 2500);
+    refresh({ preserveError: true });
+  } else if (execDoneTimer === null) {
+    execBanner.hidden = true;
+  }
+}
+
+function clearElement(el) {
+  while (el.firstChild) {
+    el.removeChild(el.firstChild);
+  }
+}
+
+function sendRuntimeMessage(msg) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(msg, (res) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, error: chrome.runtime.lastError.message });
+          return;
+        }
+        resolve(res || {});
+      });
+    } catch (err) {
+      resolve({ ok: false, error: String(err) });
+    }
+  });
+}
+
+function readStoredAllowReorganizeState() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve({ hasStored: false, value: false, dirty: false });
+        return;
+      }
+      chrome.storage.local.get([ALLOW_REORGANIZE_STORAGE_KEY, ALLOW_REORGANIZE_DIRTY_KEY], (items) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve({ hasStored: false, value: false, dirty: false });
+          return;
+        }
+        const val = items && items[ALLOW_REORGANIZE_STORAGE_KEY];
+        const hasStored = typeof val === 'boolean';
+        resolve({
+          hasStored,
+          value: hasStored ? val : false,
+          dirty: Boolean(items && items[ALLOW_REORGANIZE_DIRTY_KEY]),
+        });
+      });
+    } catch (_err) {
+      resolve({ hasStored: false, value: false, dirty: false });
+    }
+  });
+}
+
+function readStoredAllowReorganize() {
+  return readStoredAllowReorganizeState().then((state) => (state.hasStored ? state.value : undefined));
+}
+
+function writeStoredAllowReorganize(value, dirty) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      const payload = {};
+      payload[ALLOW_REORGANIZE_STORAGE_KEY] = Boolean(value);
+      if (typeof dirty === 'boolean') {
+        payload[ALLOW_REORGANIZE_DIRTY_KEY] = dirty;
+      }
+      chrome.storage.local.set(payload, () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
