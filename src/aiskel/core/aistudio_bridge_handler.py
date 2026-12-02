@@ -2,63 +2,18 @@
 import hmac
 import json
 import socket
-import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
-from typing import Any, Callable, Dict, Optional, Tuple
-from urllib.parse import parse_qs, urlsplit
+from typing import Any, Callable, Dict, Optional
 
-from .aistudio_bridge_state import sanitize_console_text
-from .aistudio_bridge_types import (
-    extract_allow_reorganize_option,
-    parse_optional_bool_query_param,
-    parse_optional_organize_options_query_params,
-    resolve_bridge_allow_reorganize,
+from .aistudio_bridge_handler_endpoints import (
+    handle_bridge_get_request,
+    handle_bridge_post_request,
 )
-
-# (allow_empty, use_handoff_max_bytes, bridge_method_name, error_prefix)
-_JSON_POST_ROUTES: Dict[str, Tuple[bool, bool, str, str]] = {
-    "/api/handoff": (False, True, "_dispatch_handoff_payload", "パッチ引き継ぎ処理中にエラーが発生しました"),
-    "/api/handoff/claim": (True, False, "handle_handoff_claim", "引き継ぎ取得処理中にエラーが発生しました"),
-    "/api/handoff/ack": (True, False, "handle_handoff_ack", "引き継ぎ完了通知処理中にエラーが発生しました"),
-    "/api/reorganize": (False, False, "handle_reorganize_option_payload", "階層構造・ファイル名変更許可設定の更新中にエラーが発生しました"),
-    "/api/handoff/max_tabs": (False, False, "handle_handoff_max_tabs_payload", "自動新タブ上限更新中にエラーが発生しました"),
-    "/api/trigger_run": (True, False, "_dispatch_trigger_run_payload", "自動Run送信処理中にエラーが発生しました"),
-    "/api/summary_prompt": (True, False, "_dispatch_summary_prompt_payload", "要約・プロンプト取得中にエラーが発生しました"),
-    "/api/auto_organize/prompt": (True, False, "_dispatch_auto_organize_prompt_payload", "自動整理プロンプト取得中にエラーが発生しました"),
-    "/api/bloat/targets": (True, False, "_dispatch_bloat_targets_payload", "自動分割対象取得中にエラーが発生しました"),
-    "/api/split/prompt": (False, False, "_dispatch_split_prompt_payload", "自動分割プロンプト取得中にエラーが発生しました"),
-    "/api/split/handoff": (False, False, "_dispatch_split_handoff_payload", "自動分割引き継ぎ処理中にエラーが発生しました"),
-    "/api/organize/targets": (True, False, "_dispatch_organize_targets_payload", "階層整理対象取得中にエラーが発生しました"),
-    "/api/organize/prompt": (False, False, "_dispatch_organize_prompt_payload", "階層整理プロンプト取得中にエラーが発生しました"),
-    "/api/organize/handoff": (False, False, "_dispatch_organize_handoff_payload", "階層整理引き継ぎ処理中にエラーが発生しました"),
-    "/api/config/prompt": (True, False, "_dispatch_config_prompt_payload", "設定推論プロンプト取得中にエラーが発生しました"),
-    "/api/config/handoff": (True, False, "_dispatch_config_handoff_payload", "設定推論引き継ぎ処理中にエラーが発生しました"),
-    "/api/tasks/advance": (True, False, "_dispatch_tasks_advance_payload", "次タスク進行処理中にエラーが発生しました"),
-    "/api/tasks/consume_open": (True, False, "_dispatch_tasks_consume_open_payload", "保留タスク引き継ぎ取得中にエラーが発生しました"),
-    "/api/tasks/clear": (True, False, "_dispatch_tasks_clear_payload", "タスクキュー破棄中にエラーが発生しました"),
-    "/api/tasks/no_patch": (True, True, "_dispatch_tasks_no_patch_payload", "パッチ未出力完了処理中にエラーが発生しました"),
-    "/api/recovery/report": (True, True, "_dispatch_recovery_report_payload", "停止状態の記録中にエラーが発生しました"),
-    "/api/recovery/action": (False, True, "_dispatch_recovery_action_payload", "復旧アクション実行中にエラーが発生しました"),
-    "/api/recovery/clear": (True, False, "_dispatch_recovery_clear_payload", "停止状態の解除中にエラーが発生しました"),
-    "/api/run_command": (False, False, "handle_run_command_payload", "コマンド実行中にエラーが発生しました"),
-}
-
-_BRIDGE_LANDING_HTML = (
-    "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'>"
-    "<title>aiskel AI Studio Local Bridge</title>"
-    "<style>body{font-family:system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 20px;line-height:1.6;color:#1e293b;}"
-    "code{background:#f1f5f9;padding:2px 6px;border-radius:4px;}"
-    ".card{border:1px solid #e2e8f0;border-radius:10px;padding:20px;background:#f8fafc;}"
-    "a{color:#2563eb;}</style></head><body>"
-    "<div class='card'>"
-    "<h2>🎧 aiskel AI Studio ローカルブリッジ稼働中</h2>"
-    "<p>このローカルサーバーは Chrome 拡張機能 / Userscript からの通知を受信する専用APIです（Web画面ではありません）。</p>"
-    "<p>👉 <a href='https://aistudio.google.com/' target='_blank' rel='noopener noreferrer'>Google AI Studio (https://aistudio.google.com/)</a> を開いてご利用ください。</p>"
-    "<p>API: <code>GET /api/health</code> / <code>GET /api/binding</code> / <code>POST /api/bind</code> / <code>POST /api/execute</code></p>"
-    "</div></body></html>"
-).encode("utf-8")
-
+from .aistudio_bridge_handler_routes import (
+    BRIDGE_LANDING_HTML as _BRIDGE_LANDING_HTML,
+    JSON_POST_ROUTES as _JSON_POST_ROUTES,
+)
 
 def build_bridge_request_handler_class(
     bridge: Any,
@@ -86,7 +41,14 @@ def build_bridge_request_handler_class(
             # ChromeのPrivate Network Accessプリフライトを通過させるため付与
             self.send_header("Access-Control-Allow-Private-Network", "true")
 
-        def _send_bytes(
+        def send_no_content(self) -> None:
+            try:
+                self.send_response(int(HTTPStatus.NO_CONTENT))
+                self.end_headers()
+            except OSError:
+                return
+
+        def send_bytes(
             self,
             status_code: int,
             raw: bytes,
@@ -105,51 +67,27 @@ def build_bridge_request_handler_class(
             except OSError:
                 return
 
-        def _send_json(self, status_code: int, body: Dict[str, object]) -> None:
+        def send_json(self, status_code: int, body: Dict[str, object]) -> None:
             raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            self._send_bytes(status_code, raw, "application/json; charset=utf-8", include_cors=True)
+            self.send_bytes(status_code, raw, "application/json; charset=utf-8", include_cors=True)
 
-        def _get_execution_status(self) -> Dict[str, object]:
-            getter = getattr(bridge, "get_execution_status", None)
-            if callable(getter):
-                status = getter()
-                if isinstance(status, dict):
-                    return status
-            binding_manager = getattr(bridge, "_binding_manager", None)
-            bm_getter = getattr(binding_manager, "get_execution_status", None)
-            if callable(bm_getter):
-                status = bm_getter()
-                if isinstance(status, dict):
-                    return status
-            return {
-                "running": False,
-                "count": 0,
-                "kind": None,
-                "command": "",
-                "tab_id": "",
-                "started_at": None,
-                "started_at_ms": None,
-                "elapsed_ms": 0,
-                "commands": [],
-            }
-
-        def _verify_access(self) -> bool:
+        def verify_access(self) -> bool:
             origin = self.headers.get("Origin")
             token_verified = False
             if bridge.token:
                 provided = (self.headers.get("X-Aiskel-Token") or "").strip()
                 if not provided or not hmac.compare_digest(provided, bridge.token):
-                    self._send_json(int(HTTPStatus.UNAUTHORIZED), {"ok": False, "message": "認証トークンが一致しません"})
+                    self.send_json(int(HTTPStatus.UNAUTHORIZED), {"ok": False, "message": "認証トークンが一致しません"})
                     return False
                 token_verified = True
 
             # トークン未設定時はOrigin欠落・Origin: nullによる無認証ローカル実行を防止
             if not is_allowed_origin_fn(origin, token_verified):
-                self._send_json(int(HTTPStatus.FORBIDDEN), {"ok": False, "message": "許可されていないOriginです"})
+                self.send_json(int(HTTPStatus.FORBIDDEN), {"ok": False, "message": "許可されていないOriginです"})
                 return False
             return True
 
-        def _read_json_body(
+        def read_json_body(
             self,
             allow_empty: bool = False,
             max_bytes: Optional[int] = None,
@@ -159,341 +97,61 @@ def build_bridge_request_handler_class(
             if content_length_raw is None:
                 if allow_empty:
                     return {}
-                self._send_json(int(HTTPStatus.LENGTH_REQUIRED), {"ok": False, "message": "Content-Lengthヘッダが必要です"})
+                self.send_json(int(HTTPStatus.LENGTH_REQUIRED), {"ok": False, "message": "Content-Lengthヘッダが必要です"})
                 return None
             try:
                 content_length = int(content_length_raw)
             except ValueError:
-                self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "不正なContent-Lengthです"})
+                self.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "不正なContent-Lengthです"})
                 return None
 
             if content_length == 0 and allow_empty:
                 return {}
             if content_length <= 0:
-                self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "リクエストボディが空です"})
+                self.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "リクエストボディが空です"})
                 return None
             if content_length > limit_bytes:
-                self._send_json(int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE), {"ok": False, "message": "ペイロードサイズが上限を超えています"})
+                self.send_json(int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE), {"ok": False, "message": "ペイロードサイズが上限を超えています"})
                 return None
 
             try:
                 raw_body = self.rfile.read(content_length)
             except (socket.timeout, TimeoutError):
-                self._send_json(int(HTTPStatus.REQUEST_TIMEOUT), {"ok": False, "message": "リクエストボディの受信がタイムアウトしました"})
+                self.send_json(int(HTTPStatus.REQUEST_TIMEOUT), {"ok": False, "message": "リクエストボディの受信がタイムアウトしました"})
                 return None
             except OSError:
                 return None
 
             if len(raw_body) != content_length:
-                self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "リクエストボディが不完全です"})
+                self.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "リクエストボディが不完全です"})
                 return None
             try:
                 payload = json.loads(raw_body.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
-                self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "JSONの解析に失敗しました"})
+                self.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "JSONの解析に失敗しました"})
                 return None
 
             if not isinstance(payload, dict):
-                self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "JSONオブジェクトを指定してください"})
+                self.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "JSONオブジェクトを指定してください"})
                 return None
             return payload
 
         def do_OPTIONS(self) -> None:
             origin = self.headers.get("Origin")
             if not is_allowed_origin_fn(origin, False):
-                self._send_json(int(HTTPStatus.FORBIDDEN), {"ok": False, "message": "許可されていないOriginです"})
+                self.send_json(int(HTTPStatus.FORBIDDEN), {"ok": False, "message": "許可されていないOriginです"})
                 return
-            self.send_response(int(HTTPStatus.NO_CONTENT))
-            self._send_cors_headers(origin)
-            self.end_headers()
+            try:
+                self.send_response(int(HTTPStatus.NO_CONTENT))
+                self._send_cors_headers(origin)
+                self.end_headers()
+            except OSError:
+                return
 
         def do_GET(self) -> None:
-            req_path = urlsplit(self.path).path
-            # コンソール上のURLを直接開いた際に404誤認を防ぐため非機密の案内ページを返す
-            if req_path == "/":
-                accept = (self.headers.get("Accept") or "").lower()
-                if "text/html" in accept:
-                    self._send_bytes(int(HTTPStatus.OK), _BRIDGE_LANDING_HTML, "text/html; charset=utf-8", include_cors=False)
-                else:
-                    self._send_json(
-                        int(HTTPStatus.OK),
-                        {
-                            "ok": True,
-                            "service": "aiskel-aistudio-bridge",
-                            "message": "aiskel AI Studio ローカルブリッジは稼働中です。https://aistudio.google.com/ から拡張機能経由で利用してください。",
-                            "endpoints": {
-                                "health": "/api/health",
-                                "status": "/api/status",
-                                "binding": "/api/binding",
-                                "bind": "/api/bind",
-                                "unbind": "/api/unbind",
-                                "prompt": "/api/prompt",
-                                "summary_prompt": "/api/summary_prompt",
-                                "auto_organize_prompt": "/api/auto_organize/prompt",
-                                "reorganize": "/api/reorganize",
-                                "handoff_max_tabs": "/api/handoff/max_tabs",
-                                "bloat_targets": "/api/bloat/targets",
-                                "split_prompt": "/api/split/prompt",
-                                "split_handoff": "/api/split/handoff",
-                                "organize_targets": "/api/organize/targets",
-                                "organize_prompt": "/api/organize/prompt",
-                                "organize_handoff": "/api/organize/handoff",
-                                "config_prompt": "/api/config/prompt",
-                                "config_handoff": "/api/config/handoff",
-                                "tasks_advance": "/api/tasks/advance",
-                                "tasks_consume_open": "/api/tasks/consume_open",
-                                "tasks_clear": "/api/tasks/clear",
-                                "tasks_no_patch": "/api/tasks/no_patch",
-                                "recovery": "/api/recovery",
-                                "recovery_report": "/api/recovery/report",
-                                "recovery_action": "/api/recovery/action",
-                                "recovery_clear": "/api/recovery/clear",
-                                "execute": "/api/execute",
-                                "run_command": "/api/run_command",
-                            },
-                        },
-                    )
-                return
-            if req_path == "/favicon.ico":
-                try:
-                    self.send_response(int(HTTPStatus.NO_CONTENT))
-                    self.end_headers()
-                except OSError:
-                    return
-                return
-            if req_path == "/api/binding":
-                if not self._verify_access():
-                    return
-                self._send_json(int(HTTPStatus.OK), bridge.get_binding_info())
-                return
-            if req_path == "/api/status":
-                if not self._verify_access():
-                    return
-                exec_status = self._get_execution_status()
-                rec_getter = getattr(bridge, "get_recovery_status", None)
-                recovery_status = rec_getter() if callable(rec_getter) else {"stopped": False}
-                self._send_json(
-                    int(HTTPStatus.OK),
-                    {
-                        **exec_status,
-                        "ok": True,
-                        "command_running": bool(exec_status.get("running")),
-                        "running_command": exec_status,
-                        "recovery_stopped": bool(recovery_status.get("stopped")),
-                        "recovery": recovery_status,
-                    },
-                )
-                return
-            if req_path == "/api/recovery":
-                if not self._verify_access():
-                    return
-                query = parse_qs(urlsplit(self.path).query)
-                query_fn = getattr(bridge, "handle_recovery_status_query", None)
-                if callable(query_fn):
-                    status_code, body = query_fn(query)
-                    self._send_json(status_code, body)
-                else:
-                    rec_getter = getattr(bridge, "get_recovery_status", None)
-                    recovery_status = rec_getter() if callable(rec_getter) else {"stopped": False}
-                    self._send_json(int(HTTPStatus.OK), {"ok": True, **recovery_status})
-                return
-            if req_path == "/api/reorganize":
-                if not self._verify_access():
-                    return
-                self._send_json(
-                    int(HTTPStatus.OK),
-                    {
-                        "ok": True,
-                        "allow_reorganize": resolve_bridge_allow_reorganize(bridge),
-                    },
-                )
-                return
-            if req_path == "/api/prompt":
-                if not self._verify_access():
-                    return
-                query = parse_qs(urlsplit(self.path).query)
-                pattern = (query.get("pattern") or ["default"])[0]
-                raw_allow = (query.get("allow_reorganize") or [None])[0]
-                allow_reorganize, allow_err = parse_optional_bool_query_param(raw_allow, name="allow_reorganize")
-                if allow_err is not None:
-                    self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": allow_err})
-                    return
-                effective_reorg_default = (
-                    allow_reorganize
-                    if allow_reorganize is not None
-                    else resolve_bridge_allow_reorganize(bridge)
-                )
-                organize_options, org_err = parse_optional_organize_options_query_params(
-                    query,
-                    default_allow_reorganize=effective_reorg_default,
-                )
-                if org_err is not None:
-                    self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": org_err})
-                    return
-                try:
-                    if organize_options is not None:
-                        prompt_kwargs: Dict[str, object] = {"organize_options": organize_options}
-                        if allow_reorganize is not None:
-                            prompt_kwargs["allow_reorganize"] = allow_reorganize
-                        status_code, body = bridge.get_prompt_payload(pattern, **prompt_kwargs)
-                    elif allow_reorganize is None:
-                        status_code, body = bridge.get_prompt_payload(pattern)
-                    else:
-                        status_code, body = bridge.get_prompt_payload(pattern, allow_reorganize=allow_reorganize)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ プロンプト取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-            if req_path != "/api/health":
-                self._send_json(int(HTTPStatus.NOT_FOUND), {"ok": False, "message": "Not Found"})
-                return
-            if not self._verify_access():
-                return
-            binding_info = bridge.get_binding_info()
-            embedded_status = binding_info.get("running_command") if isinstance(binding_info, dict) else None
-            exec_status = embedded_status if isinstance(embedded_status, dict) else self._get_execution_status()
-            embedded_recovery = binding_info.get("recovery") if isinstance(binding_info, dict) else None
-            if isinstance(embedded_recovery, dict):
-                recovery_status = embedded_recovery
-            else:
-                rec_getter = getattr(bridge, "get_recovery_status", None)
-                recovery_status = rec_getter() if callable(rec_getter) else {"stopped": False}
-            self._send_json(
-                int(HTTPStatus.OK),
-                {
-                    "ok": True,
-                    "project_root": str(bridge.project_root),
-                    "command_cwd": str(getattr(bridge, "command_cwd", bridge.project_root)),
-                    "project_name": bridge.project_root.name,
-                    "command_running": bool(exec_status.get("running")),
-                    "running_command": exec_status,
-                    "recovery_stopped": bool(recovery_status.get("stopped")),
-                    "recovery": recovery_status,
-                    "binding": binding_info,
-                },
-            )
+            handle_bridge_get_request(self, bridge, self.path)
 
         def do_POST(self) -> None:
-            req_path = urlsplit(self.path).path
-            if req_path == "/api/bind":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=False)
-                if payload is None:
-                    return
-                raw_tab_id = payload.get("tab_id")
-                if not isinstance(raw_tab_id, str):
-                    self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "tab_id を文字列で指定してください"})
-                    return
-                raw_handoff_id = payload.get("handoff_id")
-                handoff_id = raw_handoff_id.strip() if isinstance(raw_handoff_id, str) and raw_handoff_id.strip() else None
-                raw_only_if_unbound = payload.get("only_if_unbound", False)
-                if not isinstance(raw_only_if_unbound, bool):
-                    self._send_json(
-                        int(HTTPStatus.BAD_REQUEST),
-                        {"ok": False, "message": "only_if_unbound を真偽値で指定してください"},
-                    )
-                    return
-                opt_reorg, reorg_err = extract_allow_reorganize_option(payload, required=False)
-                if reorg_err is not None:
-                    self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": reorg_err})
-                    return
-                only_if_unbound = raw_only_if_unbound
-                newly_bound = True
-                bind_kwargs: Dict[str, object] = {
-                    "tab_id": raw_tab_id,
-                    "tab_title": str(payload.get("tab_title") or ""),
-                    "tab_url": str(payload.get("tab_url") or ""),
-                }
-                if handoff_id is not None:
-                    bind_kwargs["handoff_id"] = handoff_id
-                if opt_reorg.provided:
-                    bind_kwargs["allow_reorganize"] = opt_reorg.allow_reorganize
-                try:
-                    if only_if_unbound:
-                        newly_bound, info = bridge.bind_tab_if_unbound(**bind_kwargs)
-                    else:
-                        info = bridge.bind_tab(**bind_kwargs)
-                except TypeError:
-                    # 旧シグネチャのテストダブル等でallow_reorganize引数未対応時の後方互換フォールバック
-                    bind_kwargs.pop("allow_reorganize", None)
-                    try:
-                        if only_if_unbound:
-                            newly_bound, info = bridge.bind_tab_if_unbound(**bind_kwargs)
-                        else:
-                            info = bridge.bind_tab(**bind_kwargs)
-                    except ValueError as e:
-                        self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
-                        return
-                    if opt_reorg.provided and newly_bound and hasattr(bridge, "set_allow_reorganize"):
-                        info = bridge.set_allow_reorganize(opt_reorg.allow_reorganize)
-                except ValueError as e:
-                    self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
-                    return
-                if newly_bound:
-                    label = sanitize_console_text(str(info.get("tab_title") or info.get("tab_url") or info.get("tab_id")))
-                    print(f"\n🔗 ブラウザタブをVSCodeプロジェクトと紐づけました: {label}", flush=True)
-                self._send_json(int(HTTPStatus.OK), info)
-                return
-
-            if req_path == "/api/unbind":
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(allow_empty=True)
-                if payload is None:
-                    return
-                if "tab_id" in payload:
-                    raw_tab_id = payload.get("tab_id")
-                    if not isinstance(raw_tab_id, str):
-                        self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "tab_id を文字列で指定してください"})
-                        return
-                    try:
-                        changed, info = bridge.unbind_tab(tab_id=raw_tab_id)
-                    except ValueError as e:
-                        self._send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
-                        return
-                else:
-                    changed, info = bridge.unbind_tab(tab_id=None)
-                if changed:
-                    print("\n🔓 ブラウザタブの紐づけを解除しました。", flush=True)
-                self._send_json(int(HTTPStatus.OK), info)
-                return
-
-            route = _JSON_POST_ROUTES.get(req_path)
-            if route is not None:
-                allow_empty, use_handoff_limit, method_name, error_prefix = route
-                if not self._verify_access():
-                    return
-                payload = self._read_json_body(
-                    allow_empty=allow_empty,
-                    max_bytes=max_handoff_payload_bytes if use_handoff_limit else None,
-                )
-                if payload is None:
-                    return
-                try:
-                    status_code, body = getattr(bridge, method_name)(payload)
-                    self._send_json(status_code, body)
-                except Exception as e:
-                    print(f"✖ {error_prefix}: {e}", file=sys.stderr, flush=True)
-                    self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
-                return
-
-            if req_path != "/api/execute":
-                self._send_json(int(HTTPStatus.NOT_FOUND), {"ok": False, "message": "Not Found"})
-                return
-            if not self._verify_access():
-                return
-
-            payload = self._read_json_body(allow_empty=False)
-            if payload is None:
-                return
-
-            try:
-                status_code, result = bridge._dispatch_execute_payload(payload)
-                self._send_json(status_code, result.to_dict())
-            except Exception as e:
-                print(f"✖ ブリッジ実行中に予期しないエラーが発生しました: {e}", file=sys.stderr, flush=True)
-                self._send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
+            handle_bridge_post_request(self, bridge, self.path, max_handoff_payload_bytes)
 
     return _BridgeRequestHandler
