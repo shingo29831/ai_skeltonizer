@@ -6,6 +6,12 @@ from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
 from ..config import load_two_stage_config_from_meta
+from ..prompt_constraints import (
+    OrganizeOptions,
+    extract_organize_options_from_mapping,
+    resolve_organize_options,
+)
+from .aistudio_auto_organize import build_auto_organize_combined_text
 from .aistudio_bridge_task_prompts import (
     handle_bloat_targets,
     handle_organize_handoff,
@@ -52,6 +58,7 @@ __all__ = [
     "build_execute_recovery_prompt",
     "build_no_patch_recovery_prompt",
     "get_prompt_response",
+    "handle_auto_organize_prompt",
     "handle_bloat_targets",
     "handle_config_handoff",
     "handle_config_prompt",
@@ -80,6 +87,10 @@ def get_prompt_response(
     output_dir: Optional[Path] = None,
     *,
     allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
+    organize_options: Optional[OrganizeOptions] = None,
+    allow_split: Optional[bool] = None,
+    allow_rename: Optional[bool] = None,
+    allow_move: Optional[bool] = None,
 ) -> Tuple[int, Dict[str, object]]:
     """指定パターンに対応する自動貼り付け用プロンプト文字列を返す。"""
     if not isinstance(allow_reorganize, bool):
@@ -87,12 +98,33 @@ def get_prompt_response(
             "ok": False,
             "message": "allow_reorganize を真偽値で指定してください",
         }
+    resolved_options: Optional[OrganizeOptions] = None
+    if (
+        organize_options is not None
+        or allow_split is not None
+        or allow_rename is not None
+        or allow_move is not None
+    ):
+        try:
+            resolved_options = resolve_organize_options(
+                organize_options,
+                allow_split=allow_split,
+                allow_rename=allow_rename,
+                allow_move=allow_move,
+                allow_reorganize=allow_reorganize,
+            )
+        except ValueError as e:
+            return int(HTTPStatus.BAD_REQUEST), {
+                "ok": False,
+                "message": str(e),
+            }
     try:
         prompt_text = load_prompt_for_pattern(
             project_root,
             pattern,
             output_dir=output_dir,
             allow_reorganize=allow_reorganize,
+            organize_options=resolved_options,
         )
     except ValueError as e:
         return int(HTTPStatus.BAD_REQUEST), {
@@ -101,13 +133,16 @@ def get_prompt_response(
             "available_patterns": list(list_prompt_patterns()),
         }
     normalized = (pattern or "").strip().lower() or PromptPattern.DEFAULT.value
-    return int(HTTPStatus.OK), {
+    result: Dict[str, object] = {
         "ok": True,
         "pattern": normalized,
         "allow_reorganize": allow_reorganize,
         "prompt": prompt_text,
         "available_patterns": list(list_prompt_patterns()),
     }
+    if resolved_options is not None:
+        result["organize_options"] = resolved_options.to_dict()
+    return int(HTTPStatus.OK), result
 
 def _normalize_two_stage_param(raw_val: object) -> object:
     if raw_val is None:
@@ -133,6 +168,13 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": reorg_err}
     allow_reorganize = reorg_opt.allow_reorganize
 
+    organize_options, org_err = extract_organize_options_from_mapping(
+        payload,
+        default_allow_reorganize=allow_reorganize,
+    )
+    if org_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": org_err}
+
     raw_pattern = payload.get("pattern")
     pattern = (
         str(raw_pattern).strip()
@@ -146,6 +188,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             pattern,
             output_dir=bridge_output_dir,
             allow_reorganize=allow_reorganize,
+            organize_options=organize_options,
         )
     except ValueError as e:
         return int(HTTPStatus.BAD_REQUEST), {
@@ -193,6 +236,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                         PromptPattern.DISCOVERY,
                         output_dir=bridge_output_dir,
                         allow_reorganize=allow_reorganize,
+                        organize_options=organize_options,
                     )
                 )
                 index_text = build_directory_index_text(
@@ -207,7 +251,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             index_tokens = estimate_tokens(index_text)
             combined_text = format_summary_prompt_text(prompt_text, index_text)
             _reset_tab_recovery_for_new_prompt(bridge, payload)
-            return int(HTTPStatus.OK), {
+            two_stage_res: Dict[str, object] = {
                 "ok": True,
                 "pattern": PromptPattern.DISCOVERY.value,
                 "two_stage_used": True,
@@ -219,10 +263,13 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 "combined_text": combined_text,
                 "available_patterns": list(list_prompt_patterns()),
             }
+            if organize_options is not None:
+                two_stage_res["organize_options"] = organize_options.to_dict()
+            return int(HTTPStatus.OK), two_stage_res
 
     _reset_tab_recovery_for_new_prompt(bridge, payload)
     combined_text = format_summary_prompt_text(requested_prompt_text, full_summary_text)
-    return int(HTTPStatus.OK), {
+    res: Dict[str, object] = {
         "ok": True,
         "pattern": pattern.lower(),
         "two_stage_used": False,
@@ -233,6 +280,58 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         "summary": full_summary_text,
         "combined_text": combined_text,
         "available_patterns": list(list_prompt_patterns()),
+    }
+    if organize_options is not None:
+        res["organize_options"] = organize_options.to_dict()
+    return int(HTTPStatus.OK), res
+
+def handle_auto_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+    """選択された自動整理オプションに応じた自動整理プロンプトと最新要約バンドルの統合テキストを返す。"""
+    reorg_opt, reorg_err = extract_allow_reorganize_option(
+        payload,
+        default=resolve_bridge_allow_reorganize(bridge),
+        required=False,
+    )
+    if reorg_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": reorg_err}
+    allow_reorganize = reorg_opt.allow_reorganize
+
+    organize_options, org_err = extract_organize_options_from_mapping(
+        payload,
+        default_allow_reorganize=allow_reorganize,
+    )
+    if org_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": org_err}
+
+    bridge_output_dir = getattr(bridge, "output_dir", None)
+    with bridge._exec_lock:
+        try:
+            summary_text = load_project_summary_text(bridge.project_root)
+            combined_text = build_auto_organize_combined_text(
+                bridge.project_root,
+                summary_text,
+                output_dir=bridge_output_dir,
+                organize_options=organize_options,
+                allow_reorganize=allow_reorganize,
+            )
+        except (OSError, ValueError, RuntimeError) as e:
+            return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
+                "ok": False,
+                "message": f"自動整理プロンプトの生成に失敗しました: {e}",
+            }
+
+    _reset_tab_recovery_for_new_prompt(bridge, payload)
+    resolved_options = (
+        organize_options
+        if organize_options is not None
+        else resolve_organize_options(allow_reorganize=allow_reorganize)
+    )
+    return int(HTTPStatus.OK), {
+        "ok": True,
+        "allow_reorganize": allow_reorganize,
+        "organize_options": resolved_options.to_dict(),
+        "summary": summary_text,
+        "combined_text": combined_text,
     }
 
 def handle_config_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:

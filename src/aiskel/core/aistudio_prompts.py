@@ -3,9 +3,12 @@ from pathlib import Path
 from typing import Optional, Tuple, Union
 
 from ..prompt_constraints import (
+    OrganizeOptions,
+    format_organize_options_prompt,
     format_reorganize_policy_prompt,
     format_split_targets_prompt,
     load_split_target_info_from_meta,
+    resolve_organize_options,
 )
 from ..write_path_policy import format_write_path_policy_prompt
 from ..write_path_policy_loader import load_write_path_policy_from_meta
@@ -56,12 +59,36 @@ from .aistudio_prompt_rules import (
 )
 from .aistudio_task_prompts import (
     _resolve_prompt_constraints_texts,
+    build_auto_organize_prompt,
     build_config_infer_prompt,
     build_dir_organize_prompt,
     build_file_split_prompt,
 )
 
 BUILTIN_DEFAULT_PROMPT: str = _load_builtin_sections()["default"]
+
+def _resolve_optional_organize_options(
+    organize_options: Optional[OrganizeOptions],
+    *,
+    allow_split: Optional[bool],
+    allow_rename: Optional[bool],
+    allow_move: Optional[bool],
+    allow_reorganize: Optional[bool],
+) -> Optional[OrganizeOptions]:
+    if (
+        organize_options is None
+        and allow_split is None
+        and allow_rename is None
+        and allow_move is None
+    ):
+        return None
+    return resolve_organize_options(
+        organize_options,
+        allow_split=allow_split,
+        allow_rename=allow_rename,
+        allow_move=allow_move,
+        allow_reorganize=allow_reorganize,
+    )
 
 def load_default_prompt(
     project_root: Path,
@@ -72,8 +99,19 @@ def load_default_prompt(
     split_targets_text: Optional[str] = None,
     reorganize_policy_text: Optional[str] = None,
     allow_reorganize: Optional[bool] = None,
+    organize_options: Optional[OrganizeOptions] = None,
+    allow_split: Optional[bool] = None,
+    allow_rename: Optional[bool] = None,
+    allow_move: Optional[bool] = None,
 ) -> str:
     """対象プロジェクトの設定ファイルまたは外部プロンプト定義ファイルからデフォルトプロンプトを読み込む。"""
+    resolved_options = _resolve_optional_organize_options(
+        organize_options,
+        allow_split=allow_split,
+        allow_rename=allow_rename,
+        allow_move=allow_move,
+        allow_reorganize=allow_reorganize,
+    )
     resolved = project_root.resolve()
     custom = _read_first_plain_or_section(
         resolved,
@@ -92,6 +130,7 @@ def load_default_prompt(
         split_targets_text=split_targets_text,
         reorganize_policy_text=reorganize_policy_text,
         allow_reorganize=allow_reorganize,
+        organize_options=resolved_options,
     )
     return apply_prompt_constraints(
         prompt_text,
@@ -111,8 +150,19 @@ def build_patch_review_prompt(
     split_targets_text: Optional[str] = None,
     reorganize_policy_text: Optional[str] = None,
     allow_reorganize: Optional[bool] = None,
+    organize_options: Optional[OrganizeOptions] = None,
+    allow_split: Optional[bool] = None,
+    allow_rename: Optional[bool] = None,
+    allow_move: Optional[bool] = None,
 ) -> str:
     """デフォルトプロンプトの規約をベースに新規実装内容の欠陥指摘を依頼するレビュー専用プロンプトを組み立てる。"""
+    resolved_options = _resolve_optional_organize_options(
+        organize_options,
+        allow_split=allow_split,
+        allow_rename=allow_rename,
+        allow_move=allow_move,
+        allow_reorganize=allow_reorganize,
+    )
     builtin_sections = _load_builtin_sections()
     project_sections = _load_project_sections(project_root)
 
@@ -180,6 +230,7 @@ def build_patch_review_prompt(
         split_targets_text=split_targets_text,
         reorganize_policy_text=reorganize_policy_text,
         allow_reorganize=allow_reorganize,
+        organize_options=resolved_options,
     )
     return apply_prompt_constraints(
         rendered,
@@ -199,10 +250,21 @@ def load_prompt_for_pattern(
     output_dir: Optional[Path] = None,
     include_constraints: bool = True,
     allow_reorganize: Optional[bool] = None,
+    organize_options: Optional[OrganizeOptions] = None,
+    allow_split: Optional[bool] = None,
+    allow_rename: Optional[bool] = None,
+    allow_move: Optional[bool] = None,
 ) -> str:
     """指定されたパターンに対応する専用プロンプト文字列を返す。"""
     if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
         raise ValueError("allow_reorganize を真偽値で指定してください")
+    resolved_options = _resolve_optional_organize_options(
+        organize_options,
+        allow_split=allow_split,
+        allow_rename=allow_rename,
+        allow_move=allow_move,
+        allow_reorganize=allow_reorganize,
+    )
     raw_value = pattern.value if isinstance(pattern, PromptPattern) else str(pattern or "").strip().lower()
     if not raw_value or raw_value == PromptPattern.DEFAULT.value:
         return load_default_prompt(
@@ -210,6 +272,7 @@ def load_prompt_for_pattern(
             output_dir=output_dir,
             include_constraints=include_constraints,
             allow_reorganize=allow_reorganize,
+            organize_options=resolved_options,
         )
 
     resolved = project_root.resolve()
@@ -233,6 +296,7 @@ def load_prompt_for_pattern(
                     output_dir=output_dir,
                     include_constraints=include_constraints,
                     allow_reorganize=allow_reorganize,
+                    organize_options=resolved_options,
                 )
             rendered_custom = _render_template(
                 custom_review,
@@ -246,6 +310,7 @@ def load_prompt_for_pattern(
                 include_split_targets=True,
                 include_reorganize_policy=True,
                 allow_reorganize=allow_reorganize,
+                organize_options=resolved_options,
             )
             return apply_prompt_constraints(
                 rendered_custom,
@@ -264,6 +329,7 @@ def load_prompt_for_pattern(
                     output_dir=output_dir,
                     include_constraints=include_constraints,
                     allow_reorganize=allow_reorganize,
+                    organize_options=resolved_options,
                 )
             rendered_unified = _render_template(
                 unified_review,
@@ -277,6 +343,7 @@ def load_prompt_for_pattern(
                 include_split_targets=True,
                 include_reorganize_policy=True,
                 allow_reorganize=allow_reorganize,
+                organize_options=resolved_options,
             )
             return apply_prompt_constraints(
                 rendered_unified,
@@ -290,6 +357,7 @@ def load_prompt_for_pattern(
             output_dir=output_dir,
             include_constraints=include_constraints,
             allow_reorganize=allow_reorganize,
+            organize_options=resolved_options,
         )
 
     if raw_value == PromptPattern.DISCOVERY.value:
@@ -323,6 +391,7 @@ def load_prompt_for_pattern(
             include_split_targets=True,
             include_reorganize_policy=True,
             allow_reorganize=allow_reorganize,
+            organize_options=resolved_options,
         )
         return apply_prompt_constraints(
             discovery_text,
@@ -332,122 +401,3 @@ def load_prompt_for_pattern(
         )
 
     raise ValueError(f"未対応のプロンプトパターンです: {pattern}")
-
-def build_dir_organize_prompt(
-    default_prompt: str,
-    target_rel_dir: str,
-    file_count: int,
-    max_files: int,
-    *,
-    allow_rename: bool = False,
-    dir_index: int = 1,
-    total_dirs: int = 1,
-    total_target_files: int = 1,
-    batch_index: int = 1,
-    project_root: Optional[Path] = None,
-    output_dir: Optional[Path] = None,
-    include_constraints: bool = True,
-    write_policy_text: Optional[str] = None,
-) -> str:
-    """過密な単一ディレクトリを責務別サブディレクトリへ階層整理するための専用プロンプトを組み立てる。"""
-    builtin_sections = _load_builtin_sections()
-    project_sections = _load_project_sections(project_root)
-    organize_template = project_sections.get("dir_organize") or builtin_sections["dir_organize"]
-
-    if allow_rename:
-        rename_title = "許可（移動およびファイル名変更の両方を許可）"
-        rename_rules = (
-            "ファイル名変更（リネーム）は許可されている。責務別サブディレクトリへの移動（`移動: old -> new`）に加え、"
-            "責務や命名規則に沿ったファイル名変更（`名前変更: old -> new` または移動と同時のリネーム）を必要に応じて行ってよい。\n"
-            "- リネーム・移動を行う場合は、関連する全ての `import`・参照パス・再エクスポート・テスト・設定参照を漏れなく同一パッチ内で更新すること。"
-        )
-    else:
-        rename_title = "不許可（ファイル名変更禁止・ディレクトリ移動のみ）"
-        rename_rules = (
-            "【厳守】ファイル名の変更（リネーム）は禁止する。各ファイルのファイル名（basename）は一切変更せず、"
-            "責務別のサブディレクトリへの移動のみを行うこと（例: `移動: dir/foo.py -> dir/sub/foo.py`）。\n"
-            "- ファイル名を変える移動（例: `foo.py -> bar.py`）や、削除+新規作成による実質的なリネームは禁止する。\n"
-            "- 移動に伴う関連ファイルの `import`・参照パス・再エクスポートの更新は必ず同一パッチ内で行うこと。"
-        )
-
-    # 移動先サブディレクトリ自体が閾値超過しないよう1バッチ上限を制限
-    group_max = max(1, min(8, max_files - 1)) if max_files > 1 else 1
-    group_min = 1 if group_max <= 2 else min(3, group_max)
-    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
-    base_rules = stripped if stripped else builtin_sections["default"]
-    rendered = _render_template(
-        organize_template,
-        {
-            "{{TARGET_DIR}}": target_rel_dir,
-            "{{FILE_COUNT}}": str(file_count),
-            "{{MAX_FILES}}": str(max_files),
-            "{{DIR_INDEX}}": str(dir_index),
-            "{{TOTAL_DIRS}}": str(total_dirs),
-            "{{TOTAL_TARGET_FILES}}": str(total_target_files),
-            "{{BATCH_INDEX}}": str(max(1, int(batch_index))),
-            "{{GROUP_MIN}}": str(group_min),
-            "{{GROUP_MAX}}": str(group_max),
-            "{{RENAME_POLICY_TITLE}}": rename_title,
-            "{{RENAME_POLICY_RULES}}": rename_rules,
-            "{{BASE_RULES}}": base_rules,
-        },
-    )
-    wp_text, _ = _resolve_prompt_constraints_texts(
-        project_root,
-        output_dir=output_dir,
-        include_constraints=include_constraints,
-        include_write_policy=True,
-        include_split_targets=False,
-        write_policy_text=write_policy_text,
-    )
-    return apply_prompt_constraints(
-        rendered,
-        write_policy_text=wp_text,
-        split_targets_text="",
-    )
-
-def build_config_infer_prompt(
-    default_prompt: str,
-    target_rel_path: str = "ai_meta/config.json",
-    *,
-    config_exists: bool = True,
-    project_root: Optional[Path] = None,
-    output_dir: Optional[Path] = None,
-    include_constraints: bool = False,
-    write_policy_text: Optional[str] = None,
-    split_targets_text: Optional[str] = None,
-) -> str:
-    """プロジェクトに最適な ai_meta/config.json を推論・更新するための専用プロンプトを組み立てる。"""
-    builtin_sections = _load_builtin_sections()
-    project_sections = _load_project_sections(project_root)
-    config_template = project_sections.get("config_infer") or builtin_sections["config_infer"]
-
-    status_label = (
-        "既存ファイルを更新"
-        if config_exists
-        else "未存在のため新規作成"
-    )
-    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
-    base_rules = stripped if stripped else builtin_sections["default"]
-    rendered = _render_template(
-        config_template,
-        {
-            "{{CONFIG_REL_PATH}}": target_rel_path,
-            "{{CONFIG_STATUS_LABEL}}": status_label,
-            "{{BASE_RULES}}": base_rules,
-        },
-    )
-    wp_text, sp_text = _resolve_prompt_constraints_texts(
-        project_root,
-        output_dir=output_dir,
-        include_constraints=include_constraints,
-        include_write_policy=True,
-        include_split_targets=True,
-        write_policy_text=write_policy_text,
-        split_targets_text=split_targets_text,
-    )
-    return apply_prompt_constraints(
-        rendered,
-        write_policy_text=wp_text,
-        split_targets_text=sp_text,
-    )
