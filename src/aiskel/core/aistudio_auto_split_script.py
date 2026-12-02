@@ -240,7 +240,7 @@ def build_auto_split_js() -> str:
         "      autoSplitStartInFlight = false;\n"
         "      if (typeof done === 'function') done();\n"
         "    };\n"
-        "    if (autoSplitStartInFlight) {\n"
+        "    if (autoSplitStartInFlight || (typeof autoOrganizePromptInFlight !== 'undefined' && autoOrganizePromptInFlight)) {\n"
         "      if (typeof done === 'function') done();\n"
         "      return;\n"
         "    }\n"
