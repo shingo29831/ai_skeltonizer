@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+
 def register_edit_subcommands(subparsers: Any) -> None:
     apply_parser = subparsers.add_parser("apply", aliases=["a"], help="AIが出力した置換ブロック(<<<< ==== >>>>)をソースコードに自動適用します")
     apply_parser.add_argument("patch_file", type=Path, nargs="?", default=None, help="AIの出力テキストが保存されたファイルのパス (省略時はクリップボードから読み込みます)")

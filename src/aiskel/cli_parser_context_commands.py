@@ -7,6 +7,7 @@ from .core.aistudio_extension import DEFAULT_BRIDGE_HOST, DEFAULT_BRIDGE_PORT
 from .core.bloat_detector import DEFAULT_BLOAT_MAX_CHARS, DEFAULT_BLOAT_MAX_LINES, DEFAULT_TOP_FILES_COUNT
 from .core.code_extractor import DEFAULT_MAX_CHARS
 
+
 class TrackFormatAction(argparse.Action):
     def __call__(
         self,
@@ -17,6 +18,7 @@ class TrackFormatAction(argparse.Action):
     ) -> None:
         setattr(namespace, self.dest, values)
         setattr(namespace, "_explicit_format", True)
+
 
 def register_context_subcommands(subparsers: Any) -> None:
     scope_parser = subparsers.add_parser("scope", aliases=["sc"], help="指定したディレクトリやファイル＋直接依存先のみに限定して要約バンドルを生成します")

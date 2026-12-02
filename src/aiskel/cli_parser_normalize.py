@@ -1,6 +1,7 @@
 """Module: @role: CLI引数の正規化およびカンマ区切り引数の展開を担当する。"""
 from typing import AbstractSet, List, Optional, Set
 
+
 def normalize_cli_args(
     args: List[str],
     subcommand_names: Optional[AbstractSet[str]] = None,
@@ -99,6 +100,7 @@ def normalize_cli_args(
         return prefix + options + [c_flag] + specs
 
     return args
+
 
 def process_comma_separated_args(arg_list: List[str]) -> Set[str]:
     result = set()
