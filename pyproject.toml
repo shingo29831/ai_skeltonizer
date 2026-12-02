@@ -44,4 +44,4 @@ skelify = "aiskel.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-aiskel = ["prompts.txt"]
+aiskel = ["prompts.txt", "core/client_scripts/**/*.js", "core/client_scripts/*.js"]
