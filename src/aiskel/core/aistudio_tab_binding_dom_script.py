@@ -3,6 +3,8 @@ from .aistudio_tab_binding_candidates_script import (
     build_tab_binding_candidates_css_js,
     build_tab_binding_candidates_dom_js,
 )
+from .aistudio_tab_binding_css_script import build_tab_binding_ui_css_js
+from .aistudio_tab_binding_elements_script import build_tab_binding_ui_dom_js
 
 def build_tab_binding_ui_css_js() -> str:
     """ページCSS干渉を防ぐShadow DOM用スタイル定義および適用処理のJSコードを返す。"""
@@ -400,3 +402,11 @@ def build_tab_binding_ui_dom_js() -> str:
         "      host.setAttribute('data-minimized', minimized ? '1' : '0');\n"
         "    }\n\n"
     )
+
+
+"""Module: @role: Studioタブ紐づけUIのCSSスタイル定義・Shadow DOM要素構築およびマウント制御のクライアントJavaScript生成公開ファサードを提供する。"""
+
+__all__ = [
+    "build_tab_binding_ui_css_js",
+    "build_tab_binding_ui_dom_js",
+]
