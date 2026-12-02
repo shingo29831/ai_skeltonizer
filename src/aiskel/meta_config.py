@@ -1,0 +1,238 @@
+"""Module: @role: ai_meta設定ファイル群からのデフォルト設定生成およびバンドル・階層整理・自動タブ上限設定の読込を担当する。"""
+import json
+import re
+import sys
+from pathlib import Path
+from typing import List, Optional, Set, Tuple
+
+from .bloat_config import load_bloat_config_from_meta
+from .command_config import (
+    load_static_analysis_command_from_meta,
+    load_test_command_from_meta,
+)
+from .two_stage_config import (
+    DEFAULT_INDEX_INCLUDE_FILES,
+    DEFAULT_SCOPE_INCLUDE_DEPS,
+    DEFAULT_TWO_STAGE_MIN_TOKENS,
+)
+from .write_path_policy_loader import (
+    WRITE_PATHS_SAMPLE_FILENAME,
+    iter_meta_config_files as _iter_meta_config_files,
+)
+
+DEFAULT_PATCH_HANDOFF_MAX_TABS = 1
+DEFAULT_ORGANIZE_MAX_FILES = 10
+_ORGANIZE_MAX_FILES_KEYS = (
+    "organize_max_files",
+    "hierarchy_max_files",
+    "dir_max_files",
+    "max_files_per_dir",
+)
+_PATCH_HANDOFF_MAX_TABS_KEYS = (
+    "patch_handoff_max_tabs",
+    "handoff_max_tabs",
+    "auto_handoff_max_tabs",
+    "auto_tab_limit",
+    "max_auto_tabs",
+    "patch_auto_tab_limit",
+    "max_handoff_tabs",
+)
+
+def ensure_default_config_file(output_dir: Path, project_root: Path) -> Optional[Path]:
+    """ai_meta内に設定ファイルが存在しない場合、デフォルトのconfig.jsonを安全に自動生成する"""
+    # なぜ必要か: 既に何らかの設定ファイルが存在する場合は上書き破壊を防止するため
+    existing_cmd = load_test_command_from_meta(project_root, output_dir)
+    existing_static_cmd = load_static_analysis_command_from_meta(project_root, output_dir)
+    config_path = output_dir / "config.json"
+    if (
+        existing_cmd is not None
+        or existing_static_cmd is not None
+        or config_path.exists()
+        or any(_iter_meta_config_files(project_root, output_dir))
+    ):
+        return None
+
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        config_data = {
+            "bundle_filename": "architecture_bundle.txt",
+            "test_command": [],
+            "static_analysis_command": [],
+            "exclude_paths": [],
+            "write_paths_mode": "auto",
+            "allowed_write_paths": [],
+            "denied_write_paths": [],
+            "patch_handoff_max_tabs": DEFAULT_PATCH_HANDOFF_MAX_TABS,
+            "two_stage_enabled": True,
+            "two_stage_min_tokens": DEFAULT_TWO_STAGE_MIN_TOKENS,
+            "index_include_files": DEFAULT_INDEX_INCLUDE_FILES,
+            "scope_include_deps": DEFAULT_SCOPE_INCLUDE_DEPS,
+            "description": (
+                "test_command には aiskel apply (-e / -T) 実行後に自動実行されるテスト・検証コマンド、"
+                "static_analysis_command には aiskel a 適用後に自動実行される静的コード解析(構文・型・Lintチェック等)コマンドを記述してください "
+                "(配列または改行で複数指定可)。static_analysis_command が失敗した場合は変更を自動で元に戻しエラー内容をプロンプトへ追記します。"
+                f"書き込み可能パスの指定方法は同フォルダの {WRITE_PATHS_SAMPLE_FILENAME} を参照してください"
+            ),
+        }
+        config_path.write_text(json.dumps(config_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return config_path
+    except Exception as e:
+        print(f"⚠ 設定ファイルの自動生成に失敗しました: {e}", file=sys.stderr)
+        return None
+
+def load_bundle_filename_from_meta(project_root: Path, output_dir: Optional[Path] = None) -> Optional[str]:
+    """ai_metaディレクトリ等の設定ファイルからバンドル出力ファイル名を取得する"""
+    meta_dirs = []
+    if output_dir:
+        meta_dirs.append(output_dir)
+    meta_dirs.extend([
+        project_root / "ai_meta",
+        project_root / ".ai_meta",
+    ])
+
+    checked_dirs: List[Path] = []
+    for d in meta_dirs:
+        try:
+            resolved = d.resolve()
+            if resolved not in checked_dirs and resolved.exists() and resolved.is_dir():
+                checked_dirs.append(resolved)
+        except OSError:
+            continue
+
+    candidate_files = (
+        "config.json",
+        "settings.json",
+        "aiskel.json",
+        "aiskel_config.json",
+        ".aiskelrc.json",
+        ".aiskelrc",
+        "config.toml",
+        "settings.toml",
+        "config.yaml",
+        "config.yml",
+        "settings.yaml",
+        "settings.yml",
+        "config.ini",
+        "settings.ini",
+    )
+    priority_keys = ("bundle_filename", "bundle_name", "bundle_file", "architecture_bundle_filename")
+
+    for d in checked_dirs:
+        for fname in candidate_files:
+            target = d / fname
+            if not target.is_file():
+                continue
+            try:
+                content = target.read_text(encoding="utf-8").strip()
+            except Exception:
+                continue
+            if not content:
+                continue
+
+            if target.suffix.lower() == ".json" or content.startswith("{"):
+                try:
+                    data = json.loads(content)
+                    if isinstance(data, dict):
+                        for k in priority_keys:
+                            if k in data and isinstance(data[k], str) and data[k].strip():
+                                return data[k].strip()
+                except Exception:
+                    pass
+
+            pattern = re.compile(
+                r'^[ \t]*(?:bundle_filename|bundle_name|bundle_file|architecture_bundle_filename)[ \t]*[:=][ \t]*["\']?(.*?)["\']?[ \t]*$',
+                re.MULTILINE | re.IGNORECASE,
+            )
+            m = pattern.search(content)
+            if m and m.group(1).strip():
+                return m.group(1).strip()
+
+    return None
+
+def load_organize_config_from_meta(
+    project_root: Path, output_dir: Optional[Path] = None
+) -> Tuple[Optional[int], Set[str]]:
+    """ai_meta等の設定ファイルから階層整理の対象閾値(同一階層ファイル数)および除外パスを取得する"""
+    _, _, exclude_paths = load_bloat_config_from_meta(project_root, output_dir)
+    max_files: Optional[int] = None
+
+    for target in _iter_meta_config_files(project_root, output_dir):
+        try:
+            content = target.read_text(encoding="utf-8").strip()
+        except Exception:
+            continue
+        if not content:
+            continue
+
+        if target.suffix.lower() == ".json" or content.startswith("{"):
+            try:
+                data = json.loads(content)
+                if isinstance(data, dict):
+                    for k in _ORGANIZE_MAX_FILES_KEYS:
+                        if k in data:
+                            val = data[k]
+                            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                                max_files = val
+                                break
+                continue
+            except Exception:
+                if target.suffix.lower() == ".json":
+                    continue
+
+        for k in _ORGANIZE_MAX_FILES_KEYS:
+            pattern = re.compile(
+                rf"^[ \t]*{re.escape(k)}[ \t]*[:=][ \t]*([\"']?)(\d+)\1[ \t]*(?:[#;].*)?$",
+                re.MULTILINE | re.IGNORECASE,
+            )
+            m = pattern.search(content)
+            if m:
+                try:
+                    parsed = int(m.group(2))
+                    if parsed > 0:
+                        max_files = parsed
+                        break
+                except ValueError:
+                    pass
+
+    return max_files, exclude_paths
+
+def load_patch_handoff_max_tabs_from_meta(
+    project_root: Path, output_dir: Optional[Path] = None
+) -> Optional[int]:
+    """ai_meta等の設定ファイルからパッチ検知時の新規タブ自動作成上限回数を取得する"""
+    for target in _iter_meta_config_files(project_root, output_dir):
+        try:
+            content = target.read_text(encoding="utf-8").strip()
+        except Exception:
+            continue
+        if not content:
+            continue
+
+        if target.suffix.lower() == ".json" or content.startswith("{"):
+            try:
+                data = json.loads(content)
+                if isinstance(data, dict):
+                    for k in _PATCH_HANDOFF_MAX_TABS_KEYS:
+                        if k in data:
+                            val = data[k]
+                            if isinstance(val, int) and not isinstance(val, bool):
+                                return max(0, val)
+                continue
+            except Exception:
+                # 明示的な.jsonファイルが構文不正の場合にテキスト正規表現へ誤フォールバックしない
+                if target.suffix.lower() == ".json":
+                    continue
+
+        for k in _PATCH_HANDOFF_MAX_TABS_KEYS:
+            pattern = re.compile(
+                rf"^[ \t]*{re.escape(k)}[ \t]*[:=][ \t]*([\"']?)(-?\d+)\1[ \t]*(?:[#;].*)?$",
+                re.MULTILINE | re.IGNORECASE,
+            )
+            m = pattern.search(content)
+            if m:
+                try:
+                    return max(0, int(m.group(2)))
+                except ValueError:
+                    pass
+
+    return None
