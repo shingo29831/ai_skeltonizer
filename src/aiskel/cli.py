@@ -1,6 +1,7 @@
 """Module: @role: CLI引数の解析、実行オプションの検証、および各サブコマンドのディスパッチを担当する。"""
 import contextlib
 import sys
+import traceback
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple, Union
 
@@ -169,7 +170,7 @@ def run_structured_command(
             )
         raise
     except Exception as e:
-        print(f"\n致命的なエラーが発生しました: {e}", file=sys.stderr)
+        print(f"\n致命的なエラーが発生しました: {e}\n{traceback.format_exc()}", file=sys.stderr)
         return CopyCommandResult(exit_code=1, pasted=False, paste_reason=str(e), error_message=str(e))
     return CopyCommandResult(exit_code=main(args), pasted=False)
 
@@ -277,7 +278,7 @@ def main(args: Optional[List[str]] = None) -> int:
         )
 
     except Exception as e:
-        print(f"\n致命的なエラーが発生しました: {e}", file=sys.stderr)
+        print(f"\n致命的なエラーが発生しました: {e}\n{traceback.format_exc()}", file=sys.stderr)
         return 1
 
 if __name__ == "__main__":
