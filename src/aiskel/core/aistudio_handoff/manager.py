@@ -455,6 +455,30 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
                     if item.assigned_tab_id == clean_tid:
                         self._record_claimed_tab_metadata_locked(clean_tid, item)
                         return item
+                # SPAのhash除去やリダイレクトでhandoff_idが欠落した場合、未割当の最新引き継ぎを回収する
+                for hid, item in reversed(list(self._entries.items())):
+                    if not item.assigned_tab_id and item.source_tab_id != clean_tid:
+                        updated = TabHandoffPayload(
+                            handoff_id=item.handoff_id,
+                            source_tab_id=item.source_tab_id,
+                            new_chat_url=item.new_chat_url,
+                            response_text=item.response_text,
+                            summary_text=item.summary_text,
+                            combined_text=item.combined_text,
+                            created_at=item.created_at,
+                            assigned_tab_id=clean_tid,
+                            remaining_auto_tabs=item.remaining_auto_tabs,
+                            handoff_kind=item.handoff_kind,
+                            target_file=item.target_file,
+                            source_command_notice=item.source_command_notice,
+                            source_command_is_error=item.source_command_is_error,
+                            allow_rename=item.allow_rename,
+                            config_infer_target=item.config_infer_target,
+                            organize_options=item.organize_options,
+                        )
+                        self._entries[hid] = updated
+                        self._record_claimed_tab_metadata_locked(clean_tid, updated)
+                        return updated
         return None
 
     def ack(self, handoff_id: str = "", tab_id: str = "") -> bool:
