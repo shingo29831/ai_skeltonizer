@@ -4,12 +4,15 @@ from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import urlsplit
 
 from ..prompt_constraints import OrganizeOptions
 from .aistudio_bridge_handoff_apply import clear_recovery_stop_safe, record_recovery_stop_safe
 from .aistudio_bridge_state import sync_latest_discovery_queue
-from .aistudio_bridge_types import BridgeStopReason
+from .aistudio_bridge_types import (
+    DEFAULT_NEW_CHAT_URL,
+    BridgeStopReason,
+    normalize_new_chat_url,
+)
 from .aistudio_discovery_handoff import advance_next_discovery_task_handoff
 from .aistudio_handoff import HandoffKind
 from .aistudio_prompts import (
@@ -17,16 +20,6 @@ from .aistudio_prompts import (
     PromptPattern,
     load_prompt_for_pattern,
 )
-
-DEFAULT_NEW_CHAT_URL = "https://aistudio.google.com/prompts/new_chat"
-
-def normalize_new_chat_url(raw_url: object) -> str:
-    """new_chat_urlがGoogle AI StudioのHTTPS URLであるか検証・正規化する。"""
-    new_chat_url = str(raw_url or DEFAULT_NEW_CHAT_URL).strip()
-    parsed = urlsplit(new_chat_url)
-    if parsed.scheme.lower() != "https" or (parsed.hostname or "").lower() != "aistudio.google.com":
-        return DEFAULT_NEW_CHAT_URL
-    return new_chat_url
 
 def build_handoff_review_prompt(
     project_root: Path,

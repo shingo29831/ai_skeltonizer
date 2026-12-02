@@ -1,18 +1,9 @@
 """Module: @role: 自動分割・自動階層整理プロンプトハンドラで共有する検証・タブ状態制御・オプション整形補助を提供する。"""
 from http import HTTPStatus
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import urlsplit
 
 from ..prompt_constraints import OrganizeOptions, resolve_organize_options
-from .aistudio_bridge_types import DEFAULT_NEW_CHAT_URL
-
-def normalize_new_chat_url(raw_url: object) -> str:
-    """new_chat_urlがGoogle AI StudioのHTTPS URLであるか検証・正規化する。"""
-    new_chat_url = str(raw_url or DEFAULT_NEW_CHAT_URL).strip()
-    parsed_url = urlsplit(new_chat_url)
-    if parsed_url.scheme.lower() != "https" or (parsed_url.hostname or "").lower() != "aistudio.google.com":
-        return DEFAULT_NEW_CHAT_URL
-    return new_chat_url
+from .aistudio_bridge_types import normalize_new_chat_url
 
 def extract_source_notice(payload: Dict[str, object]) -> Tuple[str, bool]:
     """ペイロードから引き継ぎ元コマンド通知文言とエラーフラグを抽出・正規化する。"""

@@ -16,10 +16,12 @@ ALLOW_REORGANIZE_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_reorganize",)
 ORGANIZE_OPTIONS_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_split", "allow_rename", "allow_move")
 SELECTED_FILES_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_files", "target_files")
 ALLOWED_EXTENSION_SCHEMES = frozenset({"chrome-extension", "moz-extension", "edge-extension"})
+ALLOWED_CHAT_HOSTS = frozenset({"aistudio.google.com", "gemini.google.com"})
+DEFAULT_NEW_CHAT_URL = "https://aistudio.google.com/prompts/new_chat"
 _TARGET_PATH_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 def is_allowed_origin(origin: Optional[str], allow_missing: bool = False) -> bool:
-    """OriginヘッダがGoogle AI Studioまたはブラウザ拡張機能に厳密一致するか判定する。"""
+    """OriginヘッダがGoogle AI Studio / Geminiまたはブラウザ拡張機能に厳密一致するか判定する。"""
     normalized = (origin or "").strip()
     # Userscript等のサンドボックス環境から送られるOrigin: nullはトークン認証済み時のみ許可
     if not normalized or normalized.lower() == "null":
@@ -33,12 +35,26 @@ def is_allowed_origin(origin: Optional[str], allow_missing: bool = False) -> boo
     if scheme == "https":
         if parsed.username is not None or parsed.password is not None:
             return False
-        return (parsed.hostname or "").lower() == "aistudio.google.com" and parsed.port in (None, 443)
+        return (parsed.hostname or "").lower() in ALLOWED_CHAT_HOSTS and parsed.port in (None, 443)
 
     if scheme in ALLOWED_EXTENSION_SCHEMES:
         return bool(parsed.netloc)
 
     return False
+
+def normalize_new_chat_url(raw_url: object) -> str:
+    """new_chat_urlがGoogle AI Studio / GeminiのHTTPS URLであるか検証・正規化する。"""
+    new_chat_url = str(raw_url or DEFAULT_NEW_CHAT_URL).strip()
+    parsed = urlsplit(new_chat_url)
+    if (
+        parsed.scheme.lower() != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or (parsed.hostname or "").lower() not in ALLOWED_CHAT_HOSTS
+        or parsed.port not in (None, 443)
+    ):
+        return DEFAULT_NEW_CHAT_URL
+    return new_chat_url
 
 def validate_optional_tab_id(
     binding_manager: Any,
@@ -68,6 +84,13 @@ def resolve_target_title_keywords(binding_manager: Any, payload: Dict[str, objec
     normalized = title_str[:80].strip().lower()
     if len(normalized) >= 4:
         return (normalized,)
+    raw_url = payload.get("tab_url")
+    url_str = raw_url.strip() if isinstance(raw_url, str) else ""
+    if not url_str:
+        binding_url = binding_manager.get_info().get("tab_url")
+        url_str = binding_url.strip() if isinstance(binding_url, str) else ""
+    if url_str and (urlsplit(url_str).hostname or "").lower() == "gemini.google.com":
+        return ("gemini", "google gemini")
     return ("google ai studio", "aistudio")
 
 class TargetSelectionFilter:

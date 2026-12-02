@@ -8,9 +8,11 @@ from http import HTTPStatus
 from typing import Any, Dict, List, Optional, TextIO, Tuple
 
 from .aistudio_bridge_payloads import (
+    ALLOWED_CHAT_HOSTS,
     ALLOWED_EXTENSION_SCHEMES,
     ALLOW_REORGANIZE_PAYLOAD_KEYS,
     DEFAULT_ALLOW_REORGANIZE,
+    DEFAULT_NEW_CHAT_URL,
     MAX_SELECTED_TARGET_ITEMS,
     ORGANIZE_OPTIONS_PAYLOAD_KEYS,
     SELECTED_FILES_PAYLOAD_KEYS,
@@ -20,6 +22,7 @@ from .aistudio_bridge_payloads import (
     extract_organize_options_payload,
     extract_target_selection_filter,
     is_allowed_origin,
+    normalize_new_chat_url,
     normalize_target_rel_path,
     parse_optional_bool_query_param,
     parse_optional_organize_options_query_params,
@@ -38,7 +41,6 @@ MAX_RUNNING_COMMAND_CHARS = 240
 MAX_RECOVERY_COMMAND_CHARS = 4096
 MAX_RECOVERY_SNIPPET_CHARS = 16000
 MAX_PATCH_HANDOFF_MAX_TABS = 999
-DEFAULT_NEW_CHAT_URL = "https://aistudio.google.com/prompts/new_chat"
 SELECTED_DIRS_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_dirs", "target_dirs")
 EMPTY_SPLIT_SELECTION_MESSAGE = "実行対象ファイルが1件も選択されていません"
 EMPTY_ORGANIZE_SELECTION_MESSAGE = "実行対象の整理候補が1件も選択されていません"

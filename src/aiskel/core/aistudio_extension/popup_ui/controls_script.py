@@ -189,7 +189,7 @@ def build_popup_controls_js() -> str:
         "    const targetTab = pickAutoOrganizeTargetTab(currentTabs);\n"
         "    if (!targetTab) {\n"
         "      errorBox.hidden = false;\n"
-        "      errorBox.textContent = 'Google AI Studio のタブが開かれていません';\n"
+        "      errorBox.textContent = 'Google AI Studio / Gemini のタブが開かれていません';\n"
         "      return;\n"
         "    }\n"
         "    if (!targetTab.is_bound) {\n"

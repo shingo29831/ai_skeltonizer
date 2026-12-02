@@ -85,7 +85,7 @@ def build_manifest_json(
         "manifest_version": 3,
         "name": f"aiskel AI Studio Auto-Runner{name_suffix}",
         "version": EXTENSION_VERSION,
-        "description": "Google AI Studioの対象タブをVSCodeと紐づけ、応答内の aiskel c コマンドをローカルのaiskelブリッジへ送信して自動実行します。",
+        "description": "Google AI Studio / Gemini の対象タブをVSCodeと紐づけ、応答内の aiskel c コマンドをローカルのaiskelブリッジへ送信して自動実行します。",
         "permissions": ["tabs", "storage"],
         "host_permissions": [
             f"http://{url_host}:{port}/*",
@@ -123,7 +123,10 @@ def build_manifest_json(
         }
     manifest["content_scripts"] = [
         {
-            "matches": ["https://aistudio.google.com/*"],
+            "matches": [
+                "https://aistudio.google.com/*",
+                "https://gemini.google.com/*",
+            ],
             "js": ["content.js"],
             "run_at": "document_idle",
         }

@@ -3,7 +3,6 @@ from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import urlsplit
 
 from ..config import load_two_stage_config_from_meta
 from ..prompt_constraints import (
@@ -24,6 +23,7 @@ from .aistudio_bridge_types import (
     DEFAULT_ALLOW_REORGANIZE,
     DEFAULT_NEW_CHAT_URL,
     extract_allow_reorganize_option,
+    normalize_new_chat_url,
     resolve_bridge_allow_reorganize,
 )
 from .aistudio_config_infer import (
@@ -428,10 +428,7 @@ def handle_config_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
     if tab_error is not None:
         return int(HTTPStatus.CONFLICT), {"ok": False, "skipped": True, "message": tab_error}
 
-    new_chat_url = str(payload.get("new_chat_url") or DEFAULT_NEW_CHAT_URL).strip()
-    parsed_url = urlsplit(new_chat_url)
-    if parsed_url.scheme.lower() != "https" or (parsed_url.hostname or "").lower() != "aistudio.google.com":
-        new_chat_url = DEFAULT_NEW_CHAT_URL
+    new_chat_url = normalize_new_chat_url(payload.get("new_chat_url"))
 
     with bridge._exec_lock:
         try:
