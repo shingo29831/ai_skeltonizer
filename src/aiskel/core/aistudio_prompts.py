@@ -2,6 +2,7 @@
 from pathlib import Path, PurePosixPath
 from typing import Optional, Tuple, Union
 
+from ..meta_config import DEFAULT_SLIDES_HTML_REL_PATH, DEFAULT_SLIDES_JSON_REL_PATH
 from ..mode_config import AppMode, validate_app_mode
 from ..prompt_constraints import (
     OrganizeOptions,
@@ -68,8 +69,6 @@ from .aistudio_task_prompts import (
 )
 
 BUILTIN_DEFAULT_PROMPT: str = _load_builtin_sections()["default"]
-DEFAULT_SLIDES_JSON_REL_PATH: str = "ai_meta/slides.json"
-DEFAULT_SLIDES_HTML_REL_PATH: str = "ai_meta/slides.html"
 SLIDE_PROMPT_KEY: str = "slide"
 
 def _resolve_optional_organize_options(

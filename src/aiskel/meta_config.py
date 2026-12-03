@@ -23,7 +23,7 @@ from .write_path_policy_loader import (
 DEFAULT_PATCH_HANDOFF_MAX_TABS = 1
 DEFAULT_ORGANIZE_MAX_FILES = 10
 DEFAULT_SLIDES_JSON_REL_PATH = "ai_meta/slides.json"
-DEFAULT_SLIDES_HTML_REL_PATH = "ai_meta/slides.html"
+DEFAULT_SLIDES_HTML_REL_PATH = "ai_meta/presentation.html"
 _SLIDES_JSON_PATH_KEYS = ("slides_json_path", "slide_json_path", "slides_data_path")
 _SLIDES_HTML_PATH_KEYS = ("slides_html_path", "slide_html_path", "presentation_html_path")
 _ORGANIZE_MAX_FILES_KEYS = (

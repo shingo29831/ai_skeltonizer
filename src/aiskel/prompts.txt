@@ -326,73 +326,120 @@ Role: エキスパート・プレゼンテーションデザイナー＆情報�
    - 既存の `{{SLIDES_JSON_PATH}}` や参照資料の確認が必要な場合のみ、1行ワンライナーの `aiskel c`（例: `aiskel c {{SLIDES_JSON_PATH}}`）で確認してから更新パッチを出力すること。
    - 既存スライドを更新する場合は、既存の `id` や残すべきスライド構成を尊重して統合・更新すること。
 
-2. JSONスキーマ仕様:
+2. JSONスキーマ仕様（`{{SLIDES_HTML_PATH}}` ビューア完全準拠）:
 ```json
 {
   "version": 1,
-  "title": "プレゼンテーションタイトル",
-  "subtitle": "サブタイトル（任意）",
+  "meta": {
+    "title": "プレゼンテーションタイトル",
+    "subtitle": "サブタイトル（任意）",
+    "author": "作成者（任意）",
+    "aspectRatio": "16:9",
+    "updatedAt": ""
+  },
   "theme": {
-    "primaryColor": "#0f172a",
-    "accentColor": "#2563eb",
+    "primaryColor": "#2563eb",
+    "accentColor": "#0ea5e9",
     "backgroundColor": "#ffffff",
-    "textColor": "#1e293b",
-    "fontFamily": "sans-serif",
-    "aspectRatio": "16:9"
+    "textColor": "#0f172a"
   },
   "slides": [
     {
       "id": "slide-1",
-      "layout": "title | bullets | two-column | diagram | code | summary | custom",
-      "title": "スライド見出し",
-      "subtitle": "補助見出し（任意）",
-      "bullets": ["要点1", "要点2"],
-      "body": "補足テキスト（任意）",
+      "title": "スライド見出し（一覧表示名）",
+      "layout": "title | two-column | diagram | code | free",
+      "bgColor": "#ffffff",
+      "bgGradient": "",
+      "bgSvg": "<svg viewBox=\"0 0 1280 720\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>",
       "notes": "発表者ノート（任意）",
-      "background": {
-        "type": "color | gradient | image | svg",
-        "value": "#ffffff",
-        "src": "assets/bg.png（画像パス指定時）",
-        "svg": "<svg viewBox=\"0 0 1280 720\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>",
-        "size": "cover",
-        "opacity": 0.2
-      },
-      "media": [
+      "elements": [
         {
-          "type": "image | svg",
+          "id": "el-heading-1",
+          "kind": "heading | text | callout",
+          "x": 6,
+          "y": 6,
+          "w": 88,
+          "h": 12,
+          "content": "[b]見出し[/b]（装飾タグ: [b] [i] [u] [s] [code] [mark] [color:#2563eb] [size:28px] 利用可）",
+          "style": { "fontSize": "40px", "color": "#0f172a" }
+        },
+        {
+          "id": "el-bullets-1",
+          "kind": "bullets",
+          "x": 6,
+          "y": 22,
+          "w": 46,
+          "h": 62,
+          "items": ["[b]要点1[/b]: 説明", "要点2"],
+          "style": { "fontSize": "22px" }
+        },
+        {
+          "id": "el-code-1",
+          "kind": "code",
+          "x": 54,
+          "y": 22,
+          "w": 40,
+          "h": 40,
+          "language": "python",
+          "content": "print('hello')",
+          "style": {}
+        },
+        {
+          "id": "el-chart-1",
+          "kind": "chart",
+          "x": 54,
+          "y": 22,
+          "w": 40,
+          "h": 58,
+          "chartType": "pie | donut | bar",
+          "title": "グラフタイトル",
+          "data": [{ "label": "項目A", "value": 60, "color": "#2563eb" }],
+          "style": {}
+        },
+        {
+          "id": "el-image-1",
+          "kind": "image",
+          "x": 54,
+          "y": 22,
+          "w": 40,
+          "h": 58,
           "src": "assets/diagram.png（画像パス指定時）",
-          "svg": "<svg viewBox=\"0 0 640 360\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>",
-          "alt": "図解の説明",
-          "caption": "図のキャプション（任意）",
-          "position": "right | left | center | full"
+          "alt": "画像の説明",
+          "fit": "contain | cover",
+          "svgContent": "",
+          "style": {}
+        },
+        {
+          "id": "el-svg-1",
+          "kind": "svg",
+          "x": 54,
+          "y": 22,
+          "w": 40,
+          "h": 58,
+          "svgContent": "<svg viewBox=\"0 0 640 360\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>",
+          "style": {}
         }
-      ],
-      "columns": [
-        { "title": "左カラム", "bullets": ["項目A"] },
-        { "title": "右カラム", "bullets": ["項目B"] }
-      ],
-      "code": {
-        "language": "python",
-        "content": "..."
-      }
+      ]
     }
   ]
 }
 ```
+- 座標 `x`, `y`, `w`, `h` はスライドキャンバス（1280×720）に対するパーセント数値（0〜100）で指定し、要素同士が重ならないよう配置すること。
+- `slides` は必ず1件以上の配列とすること。
 
 3. 画像・背景パスの挿入仕様および原則SVG作成ルール（厳守）:
-   - **画像・背景パスの指定がある場合**: ユーザーがローカル画像パスや画像URLを指定したときは、`background`（`type: "image"`, `src: "<指定パス>"`）または `media`（`type: "image"`, `src: "<指定パス>"`, `alt: "<説明>"`）に指定されたパスをそのまま正確に設定すること（パスを勝手に改変・省略しない）。相対パスはプロジェクトルートまたは `{{SLIDES_JSON_PATH}}` からの相対参照として一貫性を保つこと。
-   - **新規で図解・画像・背景を作成・表示する場合（画像パスの指定がない場合）**:
-     - **画像パスの指定がなければ原則SVG（インラインSVG要素やSVG背景）で作成すること。**
-     - アーキテクチャ図・フロー図・概念図・アイコン・装飾背景などはすべて自己完結したインライン `<svg viewBox="..." xmlns="http://www.w3.org/2000/svg">...</svg>` 文字列として `media[].svg` または `background.svg`（`type: "svg"`）に記述すること。
-     - 存在しない架空の画像URL（例: `https://example.com/...`）や実在しないローカル画像パスを捏造して `src` に記載してはならない。
-   - SVG作成時は `viewBox` を明示し、テーマ配色と調和した視認性の高い配色・十分なコントラスト・重なりや文字切れのないレイアウトにすること。
+- **画像・背景パスの指定がある場合**: ユーザーがローカル画像パスや画像URLを指定したときは、`kind: "image"` 要素の `src`（および `alt`, `fit`）に指定されたパスをそのまま正確に設定すること（パスを勝手に改変・省略しない）。相対パスは `{{SLIDES_HTML_PATH}}` からの相対参照として一貫性を保つこと。
+- **新規で図解・画像・背景を作成・表示する場合（画像パスの指定がない場合）**:
+  - **画像パスの指定がなければ原則SVG（インラインSVG要素やSVG背景）で作成すること。**
+  - アーキテクチャ図・フロー図・概念図・アイコン等は `kind: "svg"` 要素の `svgContent` に、装飾背景はスライドの `bgSvg` に自己完結したインライン `<svg viewBox="..." xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)">...</svg>` 文字列として記述すること。
+  - 存在しない架空の画像URL（例: `[https://example.com/](https://example.com/)...`）や実在しないローカル画像パスを捏造して `src` に記載してはならない。
+- SVG作成時は `viewBox` を明示し、テーマ配色と調和した視認性の高い配色・十分なコントラスト・重なりや文字切れのないレイアウトにすること（`<script>` やイベント属性は使用禁止）。
 
 4. 出力フォーマット（`aiskel a` 準拠）:
-   - 挨拶や冗長な解説は省き、変更概要（1〜2行）に続けて `{{FILE_HEADER}} {{SLIDES_JSON_PATH}}` を先頭としたパッチコードブロックのみを出力せよ。
-   - 既存ファイルの部分更新はモードA（変更箇所の前後1〜2行を含めて置換）、新規作成または全体置換はモードB（`{{<<<<}}` と `{{====}}` の間を空行）を用いること。
-   - パッチブロック内にはファイル名コメントを記述せず、`{{<<<<}} {{====}} {{>>>>}}` および最末尾の `{{COMMIT_OPEN}}docs: update slides data{{COMMIT_CLOSE}}` を必ず含めること。
-   - 情報不足で確認が必要な場合は 1行の `aiskel c` コマンドブロックのみを出力し、変更不要時のみ空行を挟んで応答最末尾（単独行）に `{{DONE_SIGNAL}}` を出力すること。
+- 挨拶や冗長な解説は省き、変更概要（1〜2行）に続けて `{{FILE_HEADER}} {{SLIDES_JSON_PATH}}` を先頭としたパッチコードブロックのみを出力せよ。
+  - 既存ファイルの部分更新はモードA（変更箇所の前後1〜2行を含めて置換）、新規作成または全体置換はモードB（`{{<<<<}}` と `{{====}}` の間を空行）を用いること。
+  - パッチブロック内にはファイル名コメントを記述せず、`{{<<<<}} {{====}} {{>>>>}}` および最末尾の `{{COMMIT_OPEN}}docs: update slides data{{COMMIT_CLOSE}}` を必ず含めること。
+  - 情報不足で確認が必要な場合は 1行の `aiskel c` コマンドブロックのみを出力し、変更不要時のみ空行を挟んで応答最末尾（単独行）に `{{DONE_SIGNAL}}` を出力すること。
 
 【パッチ出力例】
 ````json
@@ -401,8 +448,22 @@ Role: エキスパート・プレゼンテーションデザイナー＆情報�
 {{====}}
 {
   "version": 1,
-  "title": "プロジェクト概要スライド",
-  "slides": []
+  "meta": { "title": "プロジェクト概要スライド", "subtitle": "", "author": "", "aspectRatio": "16:9", "updatedAt": "" },
+  "theme": { "primaryColor": "#2563eb", "accentColor": "#0ea5e9", "backgroundColor": "#ffffff", "textColor": "#0f172a" },
+  "slides": [
+    {
+      "id": "slide-1",
+      "title": "表紙",
+      "layout": "title",
+      "bgColor": "#f8fafc",
+      "bgGradient": "",
+      "bgSvg": "",
+      "notes": "",
+      "elements": [
+        { "id": "el-1", "kind": "heading", "x": 8, "y": 30, "w": 84, "h": 18, "content": "[b]プロジェクト概要[/b]", "style": { "fontSize": "52px" } }
+      ]
+    }
+  ]
 }
 {{>>>>}}
 
