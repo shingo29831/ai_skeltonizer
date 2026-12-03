@@ -5,7 +5,7 @@ import threading
 from collections import deque
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple, Union
 
 from .aistudio_auto_apply import (
     AutoApplyOutcome,
@@ -54,7 +54,14 @@ from .aistudio_handoff import (
     MAX_HANDOFF_PAYLOAD_BYTES,
     PatchHandoffManager,
 )
-from ..config import load_two_stage_config_from_meta
+from ..config import (
+    APP_MODE_LABELS,
+    SUPPORTED_APP_MODES,
+    AppMode,
+    load_default_mode_from_meta,
+    load_two_stage_config_from_meta,
+    validate_app_mode,
+)
 from ..prompt_constraints import OrganizeOptions
 from .browser_paste import trigger_browser_prompt_run
 from .clipboard import set_clipboard_text
@@ -96,6 +103,7 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
         command_cwd: Optional[Path] = None,
         two_stage: Optional[bool] = None,
         allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
+        current_mode: Optional[Union[AppMode, str]] = None,
     ) -> None:
         self.project_root = project_root.resolve()
         self.command_cwd = command_cwd.resolve() if command_cwd is not None else self.project_root
@@ -125,10 +133,16 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
         resolved_allow_reorg = DEFAULT_ALLOW_REORGANIZE if allow_reorganize is None else allow_reorganize
         if not isinstance(resolved_allow_reorg, bool):
             raise ValueError("allow_reorganize を真偽値で指定してください")
+        initial_mode = (
+            validate_app_mode(current_mode)
+            if current_mode is not None
+            else load_default_mode_from_meta(self.project_root, self.output_dir)
+        )
         self._binding_manager = TabBindingManager(
             self.project_root,
             require_binding=require_tab_binding,
             allow_reorganize=resolved_allow_reorg,
+            current_mode=initial_mode,
         )
         self._handoff_manager = PatchHandoffManager()
         self._exec_lock = threading.Lock()
@@ -173,6 +187,11 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
         enriched = dict(info)
         if not isinstance(enriched.get("allow_reorganize"), bool):
             enriched["allow_reorganize"] = self.get_allow_reorganize()
+        if not isinstance(enriched.get("current_mode"), str) or not enriched.get("current_mode"):
+            cur_mode = self.get_current_mode()
+            enriched["current_mode"] = cur_mode
+            enriched["mode_label"] = APP_MODE_LABELS.get(cur_mode, cur_mode)
+            enriched["supported_modes"] = list(SUPPORTED_APP_MODES)
         bound_tab_id = str(enriched.get("tab_id") or "") if enriched.get("bound") else ""
         is_auto_tab = self._handoff_manager.is_auto_generated_tab(bound_tab_id) if bound_tab_id else False
         # 自動生成タブはmanualモードでも自動送信ONで開始する
@@ -386,6 +405,7 @@ def run_bridge_server(
     command_cwd: Optional[Path] = None,
     two_stage: Optional[bool] = None,
     allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
+    current_mode: Optional[Union[AppMode, str]] = None,
 ) -> int:
     """ローカルブリッジサーバーと拡張機能を準備し、ブラウザからの推論完了通知を待機する。"""
     if not project_root.exists() or not project_root.is_dir():
@@ -412,6 +432,7 @@ def run_bridge_server(
         command_cwd=command_cwd,
         two_stage=two_stage,
         allow_reorganize=allow_reorganize,
+        current_mode=current_mode,
     )
 
     return run_bridge_lifecycle(

@@ -1,5 +1,5 @@
 """Module: @role: AiskelBridgeServerのAPIハンドラ委譲・ジョブディスパッチおよび紐づけ操作メソッド群を提供する。"""
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .aistudio_bridge_execution import (
     handle_execute_command,
@@ -16,6 +16,7 @@ from .aistudio_bridge_handoff import (
     handle_reorganize_option as _handle_reorganize_option,
     set_patch_handoff_max_tabs as _set_patch_handoff_max_tabs,
 )
+from ..mode_config import AppMode
 from ..prompt_constraints import OrganizeOptions
 from .aistudio_bridge_prompts import (
     get_prompt_response,
@@ -79,6 +80,22 @@ class BridgeServerDispatchMixin:
     def handle_reorganize_option_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """ブラウザUI等からの階層構造・ファイル名変更許可設定の変更リクエストを検証・反映する。"""
         return _handle_reorganize_option(self, payload)
+
+    def get_current_mode(self) -> str:
+        """現在のアプリケーション動作モードを返す。"""
+        return self._binding_manager.get_current_mode()
+
+    def set_current_mode(self, mode: Union[AppMode, str]) -> Dict[str, object]:
+        """現在のアプリケーション動作モードを更新し、最新の紐づけ情報を返す。"""
+        return self._enrich_binding_info(self._binding_manager.set_current_mode(mode))
+
+    def cycle_mode(self, step: int = 1) -> Dict[str, object]:
+        """サポート対象モード一覧上で現在モードをstep分循環切替し、最新の紐づけ情報を返す。"""
+        return self._enrich_binding_info(self._binding_manager.cycle_mode(step=step))
+
+    def get_mode_status(self) -> Dict[str, object]:
+        """現在の動作モードおよび利用可能モード一覧の詳細を返す。"""
+        return self._binding_manager.get_mode_status()
 
     def get_prompt_payload(
         self,

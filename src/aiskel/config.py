@@ -1,28 +1,56 @@
-# src/py_skeletonizer/config.py
-"""
-Role: フルコード保存対象、関数の保護リスト、およびバンドル出力に関する設定情報を保持・検証する。
-"""
-import json
-import re
-import sys
+"""Module: @role: フルコード保存対象、関数の保護リスト、およびバンドル出力に関する設定ファサードを提供する。"""
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Set, Tuple, Union
+from typing import Set
 
-from .two_stage_config import (
-    DEFAULT_INDEX_INCLUDE_FILES,
-    DEFAULT_SCOPE_INCLUDE_DEPS,
-    DEFAULT_TWO_STAGE_MIN_TOKENS,
-    TwoStageConfig,
-    load_two_stage_config_from_meta,
-)
 from .bloat_config import load_bloat_config_from_meta
+from .command_config import (
+    _STATIC_ANALYSIS_COMMAND_KEYS,
+    _STATIC_ANALYSIS_TXT_FILES,
+    _extract_commands_from_mapping,
+    _extract_commands_from_structured_text,
+    _extract_commands_from_val,
+    _parse_command_file,
+    _strip_unquoted_comment,
+    load_static_analysis_command_from_meta,
+    load_test_command_from_meta,
+)
+from .meta_config import (
+    DEFAULT_ORGANIZE_MAX_FILES,
+    DEFAULT_PATCH_HANDOFF_MAX_TABS,
+    _ORGANIZE_MAX_FILES_KEYS,
+    _PATCH_HANDOFF_MAX_TABS_KEYS,
+    ensure_default_config_file,
+    load_bundle_filename_from_meta,
+    load_organize_config_from_meta,
+    load_patch_handoff_max_tabs_from_meta,
+)
+from .mode_config import (
+    APP_MODE_LABELS,
+    DEFAULT_APP_MODE,
+    SUPPORTED_APP_MODES,
+    AppMode,
+    cycle_app_mode,
+    get_app_mode_info,
+    is_supported_app_mode,
+    list_app_modes,
+    load_default_mode_from_meta,
+    normalize_app_mode,
+    validate_app_mode,
+)
 from .prompt_constraints import (
     SplitTargetFile,
     SplitTargetPolicyInfo,
     format_split_targets_prompt,
     load_prompt_constraints_from_meta,
     load_split_target_info_from_meta,
+)
+from .two_stage_config import (
+    DEFAULT_INDEX_INCLUDE_FILES,
+    DEFAULT_SCOPE_INCLUDE_DEPS,
+    DEFAULT_TWO_STAGE_MIN_TOKENS,
+    TwoStageConfig,
+    load_two_stage_config_from_meta,
 )
 from .write_path_policy import (
     WritePathMode,
@@ -52,43 +80,6 @@ from .write_path_policy_loader import (
 
 _META_CANDIDATE_CONFIG_FILES = META_CANDIDATE_CONFIG_FILES
 PENDING_COMMIT_FILENAME = "pending_commit.json"
-DEFAULT_PATCH_HANDOFF_MAX_TABS = 1
-DEFAULT_ORGANIZE_MAX_FILES = 10
-_ORGANIZE_MAX_FILES_KEYS = (
-    "organize_max_files",
-    "hierarchy_max_files",
-    "dir_max_files",
-    "max_files_per_dir",
-)
-_PATCH_HANDOFF_MAX_TABS_KEYS = (
-    "patch_handoff_max_tabs",
-    "handoff_max_tabs",
-    "auto_handoff_max_tabs",
-    "auto_tab_limit",
-    "max_auto_tabs",
-    "patch_auto_tab_limit",
-    "max_handoff_tabs",
-)
-_STATIC_ANALYSIS_COMMAND_KEYS = (
-    "static_analysis_command",
-    "static_analysis_cmd",
-    "static_analysis",
-    "lint_command",
-    "lint_cmd",
-    "syntax_check_command",
-    "syntax_check_cmd",
-    "typecheck_command",
-    "typecheck_cmd",
-    "staticAnalysisCommand",
-)
-_STATIC_ANALYSIS_TXT_FILES = (
-    "static_analysis_command.txt",
-    "static_analysis_cmd.txt",
-    "static_analysis.txt",
-    "lint_command.txt",
-    "lint_cmd.txt",
-    "syntax_check_command.txt",
-)
 
 
 @dataclass

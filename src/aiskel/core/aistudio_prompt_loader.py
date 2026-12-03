@@ -34,6 +34,7 @@ _REQUIRED_BUILTIN_KEYS: Tuple[str, ...] = (
     "file_split",
     "dir_organize",
     "config_infer",
+    "slide",
 )
 
 _UNIFIED_PROMPT_FILENAMES: Tuple[str, ...] = (
@@ -67,6 +68,14 @@ _DISCOVERY_PROMPT_FILENAMES: Tuple[str, ...] = (
     ".ai_meta/DISCOVERY_PROMPT.txt",
     "ai_meta/prompts/discovery.txt",
     ".ai_meta/prompts/discovery.txt",
+)
+
+_SLIDE_PROMPT_FILENAMES: Tuple[str, ...] = (
+    "SLIDE_PROMPT.txt",
+    "ai_meta/SLIDE_PROMPT.txt",
+    ".ai_meta/SLIDE_PROMPT.txt",
+    "ai_meta/prompts/slide.txt",
+    ".ai_meta/prompts/slide.txt",
 )
 
 _PROMPT_SECTION_HEADER_RE = re.compile(
@@ -314,7 +323,13 @@ def get_meta_prompt_relative_paths() -> Tuple[str, ...]:
     """ai_meta/.ai_meta 配下に配置され得るプロンプト定義ファイルの相対パス一覧を返す。"""
     rel_paths: List[str] = []
     seen: Set[str] = set()
-    for raw_path in _UNIFIED_PROMPT_FILENAMES + _DEFAULT_PROMPT_FILENAMES + _REVIEW_PROMPT_FILENAMES + _DISCOVERY_PROMPT_FILENAMES:
+    for raw_path in (
+        _UNIFIED_PROMPT_FILENAMES
+        + _DEFAULT_PROMPT_FILENAMES
+        + _REVIEW_PROMPT_FILENAMES
+        + _DISCOVERY_PROMPT_FILENAMES
+        + _SLIDE_PROMPT_FILENAMES
+    ):
         rel: Optional[str] = None
         for prefix in ("ai_meta/", ".ai_meta/"):
             if raw_path.startswith(prefix):

@@ -3,8 +3,18 @@ import contextlib
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, Optional, Sequence, Tuple, Union
 
+from ..mode_config import (
+    APP_MODE_LABELS,
+    DEFAULT_APP_MODE,
+    SUPPORTED_APP_MODES,
+    AppMode,
+    cycle_app_mode,
+    get_app_mode_info,
+    normalize_app_mode,
+    validate_app_mode,
+)
 from .aistudio_bridge_trackers import (
     MAX_TAB_ID_CHARS,
     MAX_TAB_TITLE_CHARS,
@@ -120,9 +130,15 @@ class TabBindingManager:
         project_root: Path,
         require_binding: bool = False,
         allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
+        current_mode: Optional[Union[AppMode, str]] = None,
     ) -> None:
         if not isinstance(allow_reorganize, bool):
             raise ValueError("allow_reorganize を真偽値で指定してください")
+        initial_mode = (
+            DEFAULT_APP_MODE
+            if current_mode is None
+            else validate_app_mode(current_mode)
+        )
         self.project_root = project_root.resolve()
         self.require_binding = require_binding
         self._lock = threading.Lock()
@@ -131,6 +147,7 @@ class TabBindingManager:
         self._recovery_tracker = RecoveryStateTracker()
         self._target_selections: Dict[str, TargetSelectionState] = {}
         self._allow_reorganize: bool = allow_reorganize
+        self._current_mode: str = initial_mode
 
     @classmethod
     def _normalize_tab_id(cls, raw_tab_id: Optional[str]) -> str:
@@ -160,6 +177,9 @@ class TabBindingManager:
             "project_root": str(self.project_root),
             "project_name": sanitize_console_text(self.project_root.name, MAX_TAB_TITLE_CHARS),
             "allow_reorganize": self._allow_reorganize,
+            "current_mode": self._current_mode,
+            "mode_label": APP_MODE_LABELS.get(self._current_mode, self._current_mode),
+            "supported_modes": list(SUPPORTED_APP_MODES),
         }
 
     def _with_execution_status(self, info: Dict[str, object]) -> Dict[str, object]:
@@ -243,6 +263,40 @@ class TabBindingManager:
             built = self._build_info_locked()
         return self._with_execution_status(built)
 
+    def get_current_mode(self) -> str:
+        """現在のアプリケーション動作モードを返す。"""
+        with self._lock:
+            return self._current_mode
+
+    def set_current_mode(self, mode: Union[AppMode, str]) -> Dict[str, object]:
+        """現在のアプリケーション動作モードを更新し、最新状態を返す。"""
+        valid_mode = validate_app_mode(mode)
+        with self._lock:
+            self._current_mode = valid_mode
+            built = self._build_info_locked()
+        return self._with_execution_status(built)
+
+    def cycle_mode(self, step: int = 1) -> Dict[str, object]:
+        """サポート対象モード一覧上で現在モードをstep分循環切替し、最新状態を返す。"""
+        if not isinstance(step, int) or isinstance(step, bool):
+            raise ValueError("step は整数で指定してください")
+        with self._lock:
+            self._current_mode = cycle_app_mode(self._current_mode, step=step)
+            built = self._build_info_locked()
+        return self._with_execution_status(built)
+
+    def get_mode_status(self) -> Dict[str, object]:
+        """現在の動作モードおよび利用可能モード一覧の詳細を返す。"""
+        with self._lock:
+            current = normalize_app_mode(self._current_mode, default=DEFAULT_APP_MODE)
+        return {
+            "ok": True,
+            "current_mode": current,
+            "mode_label": APP_MODE_LABELS.get(current, current),
+            "supported_modes": list(SUPPORTED_APP_MODES),
+            "modes": [get_app_mode_info(item) for item in SUPPORTED_APP_MODES],
+        }
+
     def get_info(self) -> Dict[str, object]:
         """現在のタブ紐づけ状態を返す。"""
         with self._lock:
@@ -256,10 +310,12 @@ class TabBindingManager:
         tab_url: str = "",
         *,
         allow_reorganize: Optional[bool] = None,
+        current_mode: Optional[Union[AppMode, str]] = None,
     ) -> Dict[str, object]:
         """指定されたブラウザタブをこのブリッジへ紐づける。"""
         if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
             raise ValueError("allow_reorganize を真偽値で指定してください")
+        valid_mode = validate_app_mode(current_mode) if current_mode is not None else None
         normalized_id = self._normalize_tab_id(tab_id)
         info = TabBindingInfo(
             tab_id=normalized_id,
@@ -274,6 +330,8 @@ class TabBindingManager:
             self._binding = info
             if allow_reorganize is not None:
                 self._allow_reorganize = allow_reorganize
+            if valid_mode is not None:
+                self._current_mode = valid_mode
             built = self._build_info_locked()
         return self._with_execution_status(built)
 
@@ -284,10 +342,12 @@ class TabBindingManager:
         tab_url: str = "",
         *,
         allow_reorganize: Optional[bool] = None,
+        current_mode: Optional[Union[AppMode, str]] = None,
     ) -> Tuple[bool, Dict[str, object]]:
         """未紐づけの場合のみ指定タブを紐づけ、(今回新規紐づけしたか, 最新状態) を返す。"""
         if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
             raise ValueError("allow_reorganize を真偽値で指定してください")
+        valid_mode = validate_app_mode(current_mode) if current_mode is not None else None
         normalized_id = self._normalize_tab_id(tab_id)
         info = TabBindingInfo(
             tab_id=normalized_id,
@@ -303,6 +363,8 @@ class TabBindingManager:
                 self._binding = info
                 if allow_reorganize is not None:
                     self._allow_reorganize = allow_reorganize
+                if valid_mode is not None:
+                    self._current_mode = valid_mode
                 built = self._build_info_locked()
                 changed = True
         return changed, self._with_execution_status(built)

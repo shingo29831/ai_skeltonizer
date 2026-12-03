@@ -1,7 +1,8 @@
 """Module: @role: AI Studio自動貼り付け用の複数パターン別プロンプト定義・読込・組み立てを担当する。"""
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional, Tuple, Union
 
+from ..mode_config import AppMode, validate_app_mode
 from ..prompt_constraints import (
     OrganizeOptions,
     format_organize_options_prompt,
@@ -19,6 +20,7 @@ from .aistudio_prompt_loader import (
     _PROMPT_SECTION_HEADER_RE,
     _REQUIRED_BUILTIN_KEYS,
     _REVIEW_PROMPT_FILENAMES,
+    _SLIDE_PROMPT_FILENAMES,
     _TOKEN_UNESCAPE_MAP,
     _UNIFIED_PROMPT_FILENAMES,
     _decode_prompt_bytes,
@@ -66,6 +68,9 @@ from .aistudio_task_prompts import (
 )
 
 BUILTIN_DEFAULT_PROMPT: str = _load_builtin_sections()["default"]
+DEFAULT_SLIDES_JSON_REL_PATH: str = "ai_meta/slides.json"
+DEFAULT_SLIDES_HTML_REL_PATH: str = "ai_meta/slides.html"
+SLIDE_PROMPT_KEY: str = "slide"
 
 def _resolve_optional_organize_options(
     organize_options: Optional[OrganizeOptions],
@@ -401,3 +406,173 @@ def load_prompt_for_pattern(
         )
 
     raise ValueError(f"未対応のプロンプトパターンです: {pattern}")
+
+def _normalize_slide_rel_path(raw_path: Optional[str], default_rel_path: str) -> str:
+    if raw_path is None:
+        return default_rel_path
+    if not isinstance(raw_path, str):
+        raise ValueError("スライド関連ファイルパスは文字列で指定してください")
+    cleaned = raw_path.strip()
+    if not cleaned:
+        return default_rel_path
+    if any(ord(ch) < 32 or ord(ch) == 127 or (0x80 <= ord(ch) <= 0x9F) for ch in cleaned):
+        raise ValueError("スライド関連ファイルパスに制御文字を含めることはできません")
+    posix_candidate = cleaned.replace("\\", "/")
+    if posix_candidate.startswith("/") or (len(posix_candidate) >= 2 and posix_candidate[1] == ":"):
+        raise ValueError("スライド関連ファイルパスはプロジェクトルートからの相対パスで指定してください")
+    parts = [part for part in posix_candidate.split("/") if part and part != "."]
+    if not parts or any(part == ".." for part in parts):
+        raise ValueError("スライド関連ファイルパスに不正な相対指定が含まれています")
+    return PurePosixPath(*parts).as_posix()
+
+def _resolve_slide_overview_text(
+    project_root: Optional[Path],
+    project_overview: Optional[str],
+) -> str:
+    if project_overview is not None and not isinstance(project_overview, str):
+        raise ValueError("project_overview は文字列で指定してください")
+    cleaned = (project_overview or "").strip()
+    if cleaned:
+        return cleaned
+    if project_root is not None:
+        return (
+            f"プロジェクト名: {project_root.resolve().name}\n"
+            "(詳細なプロジェクト概要が未指定のため、必要に応じて対象ファイルやバンドルから要点を補完してください)"
+        )
+    return "(プロジェクト概要は未指定です。ユーザーの依頼内容や添付コンテキストをもとに構成してください)"
+
+def build_slide_prompt(
+    project_root: Optional[Path] = None,
+    *,
+    project_overview: Optional[str] = None,
+    slides_json_rel_path: str = DEFAULT_SLIDES_JSON_REL_PATH,
+    slides_html_rel_path: str = DEFAULT_SLIDES_HTML_REL_PATH,
+    slide_template_override: Optional[str] = None,
+    output_dir: Optional[Path] = None,
+    include_constraints: bool = False,
+    write_policy_text: Optional[str] = None,
+    split_targets_text: Optional[str] = None,
+    reorganize_policy_text: Optional[str] = None,
+) -> str:
+    """プロジェクト概要と出力先パスを合成したスライド作成モード用プロンプトを組み立てる。"""
+    resolved = project_root.resolve() if project_root is not None else None
+    template = slide_template_override
+    if template is not None:
+        template = _unescape_prompt_tokens(template)
+    elif resolved is not None:
+        template = _read_first_plain_or_section(
+            resolved,
+            _SLIDE_PROMPT_FILENAMES + _UNIFIED_PROMPT_FILENAMES,
+            SLIDE_PROMPT_KEY,
+        )
+    if template is None:
+        template = _load_builtin_sections()[SLIDE_PROMPT_KEY]
+
+    overview_text = _resolve_slide_overview_text(resolved, project_overview)
+    json_rel = _normalize_slide_rel_path(slides_json_rel_path, DEFAULT_SLIDES_JSON_REL_PATH)
+    html_rel = _normalize_slide_rel_path(slides_html_rel_path, DEFAULT_SLIDES_HTML_REL_PATH)
+
+    replacements = {
+        "{{PROJECT_OVERVIEW}}": overview_text,
+        "{{SLIDES_JSON_PATH}}": json_rel,
+        "{{SLIDES_HTML_PATH}}": html_rel,
+        "{{STOP_SIGNAL}}": PATCH_HANDOFF_STOP_SIGNAL,
+        "{{DONE_SIGNAL}}": NO_OUTPUT_STOP_SIGNAL,
+    }
+    if "{{BASE_RULES}}" in template:
+        replacements["{{BASE_RULES}}"] = (
+            load_default_prompt(
+                resolved,
+                output_dir=output_dir,
+                include_constraints=False,
+            )
+            if resolved is not None
+            else _load_builtin_sections()["default"]
+        )
+    rendered = _render_template(template, replacements)
+
+    # なぜ必要か: ai_meta/slides.json 更新が既定のブラックリスト制約と矛盾するのを防ぐため明示許可時のみ注入
+    if not include_constraints and write_policy_text is None and split_targets_text is None and reorganize_policy_text is None:
+        return rendered
+
+    wp_text, sp_text, rp_text = _resolve_prompt_constraints_texts(
+        resolved,
+        output_dir=output_dir,
+        include_constraints=include_constraints,
+        include_write_policy=True,
+        include_split_targets=False,
+        include_reorganize_policy=False,
+        write_policy_text=write_policy_text,
+        split_targets_text=split_targets_text,
+        reorganize_policy_text=reorganize_policy_text,
+    )
+    return apply_prompt_constraints(
+        rendered,
+        write_policy_text=wp_text,
+        split_targets_text=sp_text,
+        reorganize_policy_text=rp_text,
+    )
+
+def load_slide_prompt(
+    project_root: Path,
+    *,
+    output_dir: Optional[Path] = None,
+    project_overview: Optional[str] = None,
+    slides_json_rel_path: str = DEFAULT_SLIDES_JSON_REL_PATH,
+    slides_html_rel_path: str = DEFAULT_SLIDES_HTML_REL_PATH,
+    include_constraints: bool = False,
+    write_policy_text: Optional[str] = None,
+    split_targets_text: Optional[str] = None,
+    reorganize_policy_text: Optional[str] = None,
+) -> str:
+    """対象プロジェクトの設定または組込定義からスライド作成モード用プロンプトを取得する。"""
+    return build_slide_prompt(
+        project_root,
+        project_overview=project_overview,
+        slides_json_rel_path=slides_json_rel_path,
+        slides_html_rel_path=slides_html_rel_path,
+        output_dir=output_dir,
+        include_constraints=include_constraints,
+        write_policy_text=write_policy_text,
+        split_targets_text=split_targets_text,
+        reorganize_policy_text=reorganize_policy_text,
+    )
+
+def load_prompt_for_mode(
+    project_root: Path,
+    mode: Union[AppMode, str],
+    *,
+    pattern: Optional[Union[PromptPattern, str]] = None,
+    output_dir: Optional[Path] = None,
+    project_overview: Optional[str] = None,
+    slides_json_rel_path: str = DEFAULT_SLIDES_JSON_REL_PATH,
+    slides_html_rel_path: str = DEFAULT_SLIDES_HTML_REL_PATH,
+    include_constraints: Optional[bool] = None,
+    allow_reorganize: Optional[bool] = None,
+    organize_options: Optional[OrganizeOptions] = None,
+    allow_split: Optional[bool] = None,
+    allow_rename: Optional[bool] = None,
+    allow_move: Optional[bool] = None,
+) -> str:
+    """指定された動作モード（coding/slide等）に応じたプロンプト文字列を返す。"""
+    valid_mode = validate_app_mode(mode)
+    if valid_mode == AppMode.SLIDE.value:
+        return load_slide_prompt(
+            project_root,
+            output_dir=output_dir,
+            project_overview=project_overview,
+            slides_json_rel_path=slides_json_rel_path,
+            slides_html_rel_path=slides_html_rel_path,
+            include_constraints=False if include_constraints is None else include_constraints,
+        )
+    return load_prompt_for_pattern(
+        project_root,
+        pattern or PromptPattern.DEFAULT,
+        output_dir=output_dir,
+        include_constraints=True if include_constraints is None else include_constraints,
+        allow_reorganize=allow_reorganize,
+        organize_options=organize_options,
+        allow_split=allow_split,
+        allow_rename=allow_rename,
+        allow_move=allow_move,
+    )

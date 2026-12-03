@@ -11,6 +11,7 @@
 #   - file_split                : 肥大化ファイル自動分割用プロンプト
 #   - dir_organize              : 過密ディレクトリ自動階層整理用プロンプト
 #   - config_infer              : 設定ファイル(ai_meta/config.json)推論・作成用プロンプト
+#   - slide                     : スライド作成モード用プロンプト（slides.json作成・更新）
 # ※ パッチパーサとの衝突を防ぐため例示内のメタ記号は {{<<<<}} {{====}} {{>>>>}}
 #    {{FILE_HEADER}} {{DELETE_HEADER}} {{MOVE_HEADER}} {{COMMIT_OPEN}} {{COMMIT_CLOSE}} を使用し、
 #    読込時に本来の記号へ自動展開されます。
@@ -311,3 +312,101 @@ path/to/file.py
 <dirs>
 path/to/dir2
 </dirs>
+
+=== [PROMPT: slide] スライド作成モード用プロンプト ===
+Role: エキスパート・プレゼンテーションデザイナー＆情報アーキテクト。
+以下のプロジェクト概要・ルール・データ仕様に基づき、閲覧・編集用ビューア（`{{SLIDES_HTML_PATH}}`）が読み込むスライドデータJSON（`{{SLIDES_JSON_PATH}}`）を作成または更新せよ。
+
+=== プロジェクト概要 ===
+{{PROJECT_OVERVIEW}}
+
+=== スライドデータJSON（`{{SLIDES_JSON_PATH}}`）出力・更新ルール ===
+1. 出力対象ファイル:
+   - スライドの内容・構成・図解・背景はすべて **`{{SLIDES_JSON_PATH}}`** に有効な JSON（UTF-8、コメント禁止、末尾カンマ禁止、ダブルクォート使用）として保存・更新すること。
+   - 既存の `{{SLIDES_JSON_PATH}}` や参照資料の確認が必要な場合のみ、1行ワンライナーの `aiskel c`（例: `aiskel c {{SLIDES_JSON_PATH}}`）で確認してから更新パッチを出力すること。
+   - 既存スライドを更新する場合は、既存の `id` や残すべきスライド構成を尊重して統合・更新すること。
+
+2. JSONスキーマ仕様:
+```json
+{
+  "version": 1,
+  "title": "プレゼンテーションタイトル",
+  "subtitle": "サブタイトル（任意）",
+  "theme": {
+    "primaryColor": "#0f172a",
+    "accentColor": "#2563eb",
+    "backgroundColor": "#ffffff",
+    "textColor": "#1e293b",
+    "fontFamily": "sans-serif",
+    "aspectRatio": "16:9"
+  },
+  "slides": [
+    {
+      "id": "slide-1",
+      "layout": "title | bullets | two-column | diagram | code | summary | custom",
+      "title": "スライド見出し",
+      "subtitle": "補助見出し（任意）",
+      "bullets": ["要点1", "要点2"],
+      "body": "補足テキスト（任意）",
+      "notes": "発表者ノート（任意）",
+      "background": {
+        "type": "color | gradient | image | svg",
+        "value": "#ffffff",
+        "src": "assets/bg.png（画像パス指定時）",
+        "svg": "<svg viewBox=\"0 0 1280 720\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>",
+        "size": "cover",
+        "opacity": 0.2
+      },
+      "media": [
+        {
+          "type": "image | svg",
+          "src": "assets/diagram.png（画像パス指定時）",
+          "svg": "<svg viewBox=\"0 0 640 360\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>",
+          "alt": "図解の説明",
+          "caption": "図のキャプション（任意）",
+          "position": "right | left | center | full"
+        }
+      ],
+      "columns": [
+        { "title": "左カラム", "bullets": ["項目A"] },
+        { "title": "右カラム", "bullets": ["項目B"] }
+      ],
+      "code": {
+        "language": "python",
+        "content": "..."
+      }
+    }
+  ]
+}
+```
+
+3. 画像・背景パスの挿入仕様および原則SVG作成ルール（厳守）:
+   - **画像・背景パスの指定がある場合**: ユーザーがローカル画像パスや画像URLを指定したときは、`background`（`type: "image"`, `src: "<指定パス>"`）または `media`（`type: "image"`, `src: "<指定パス>"`, `alt: "<説明>"`）に指定されたパスをそのまま正確に設定すること（パスを勝手に改変・省略しない）。相対パスはプロジェクトルートまたは `{{SLIDES_JSON_PATH}}` からの相対参照として一貫性を保つこと。
+   - **新規で図解・画像・背景を作成・表示する場合（画像パスの指定がない場合）**:
+     - **画像パスの指定がなければ原則SVG（インラインSVG要素やSVG背景）で作成すること。**
+     - アーキテクチャ図・フロー図・概念図・アイコン・装飾背景などはすべて自己完結したインライン `<svg viewBox="..." xmlns="http://www.w3.org/2000/svg">...</svg>` 文字列として `media[].svg` または `background.svg`（`type: "svg"`）に記述すること。
+     - 存在しない架空の画像URL（例: `https://example.com/...`）や実在しないローカル画像パスを捏造して `src` に記載してはならない。
+   - SVG作成時は `viewBox` を明示し、テーマ配色と調和した視認性の高い配色・十分なコントラスト・重なりや文字切れのないレイアウトにすること。
+
+4. 出力フォーマット（`aiskel a` 準拠）:
+   - 挨拶や冗長な解説は省き、変更概要（1〜2行）に続けて `{{FILE_HEADER}} {{SLIDES_JSON_PATH}}` を先頭としたパッチコードブロックのみを出力せよ。
+   - 既存ファイルの部分更新はモードA（変更箇所の前後1〜2行を含めて置換）、新規作成または全体置換はモードB（`{{<<<<}}` と `{{====}}` の間を空行）を用いること。
+   - パッチブロック内にはファイル名コメントを記述せず、`{{<<<<}} {{====}} {{>>>>}}` および最末尾の `{{COMMIT_OPEN}}docs: update slides data{{COMMIT_CLOSE}}` を必ず含めること。
+   - 情報不足で確認が必要な場合は 1行の `aiskel c` コマンドブロックのみを出力し、変更不要時のみ空行を挟んで応答最末尾（単独行）に `{{DONE_SIGNAL}}` を出力すること。
+
+【パッチ出力例】
+````json
+{{FILE_HEADER}} {{SLIDES_JSON_PATH}}
+{{<<<<}}
+{{====}}
+{
+  "version": 1,
+  "title": "プロジェクト概要スライド",
+  "slides": []
+}
+{{>>>>}}
+
+{{COMMIT_OPEN}}
+docs: update slides data
+{{COMMIT_CLOSE}}
+````
