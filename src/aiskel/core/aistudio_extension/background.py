@@ -16,7 +16,14 @@ from .network import (
     format_host_for_url,
     resolve_client_host,
 )
-from .popup_ui import ALLOW_REORGANIZE_DIRTY_KEY, ALLOW_REORGANIZE_STORAGE_KEY
+from aiskel.mode_config import APP_MODE_LABELS, DEFAULT_APP_MODE, SUPPORTED_APP_MODES
+
+from .popup_ui import (
+    ALLOW_REORGANIZE_DIRTY_KEY,
+    ALLOW_REORGANIZE_STORAGE_KEY,
+    APP_MODE_DIRTY_KEY,
+    APP_MODE_STORAGE_KEY,
+)
 
 def build_background_js(
     host: str = DEFAULT_BRIDGE_HOST,
@@ -32,6 +39,11 @@ def build_background_js(
     base_url_literal = json.dumps(base_url)
     reorg_storage_key_literal = json.dumps(ALLOW_REORGANIZE_STORAGE_KEY)
     reorg_dirty_key_literal = json.dumps(ALLOW_REORGANIZE_DIRTY_KEY)
+    mode_storage_key_literal = json.dumps(APP_MODE_STORAGE_KEY)
+    mode_dirty_key_literal = json.dumps(APP_MODE_DIRTY_KEY)
+    default_mode_literal = json.dumps(DEFAULT_APP_MODE)
+    supported_modes_literal = json.dumps(list(SUPPORTED_APP_MODES))
+    mode_labels_literal = json.dumps(APP_MODE_LABELS, ensure_ascii=False)
     return load_extension_script(
         "background.js",
         replacements={
@@ -40,6 +52,11 @@ def build_background_js(
             "__BASE_ACTION_TITLE__": default_title_literal,
             "__ALLOW_REORGANIZE_STORAGE_KEY__": reorg_storage_key_literal,
             "__ALLOW_REORGANIZE_DIRTY_KEY__": reorg_dirty_key_literal,
+            "__APP_MODE_STORAGE_KEY__": mode_storage_key_literal,
+            "__APP_MODE_DIRTY_KEY__": mode_dirty_key_literal,
+            "__DEFAULT_APP_MODE__": default_mode_literal,
+            "__SUPPORTED_APP_MODES__": supported_modes_literal,
+            "__APP_MODE_LABELS__": mode_labels_literal,
             "/* __BACKGROUND_EXECUTION_JS__ */\n": build_background_execution_js(),
             "  /* __BACKGROUND_COMMAND_HANDLERS_JS__ */\n": build_background_command_handlers_js(),
             "  /* __BACKGROUND_BINDING_HANDLERS_JS__ */\n": build_background_binding_handlers_js(),

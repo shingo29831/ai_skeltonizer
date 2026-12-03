@@ -10,6 +10,7 @@
       const newTabIdStr = formatTabId(newTab.id);
       suppressedAutoBindTabIds.delete(newTabIdStr);
       const syncSeq = reorganizeMutationSeq;
+      const modeSyncSeq = appModeMutationSeq;
       // 新規タブ側の早期AISKEL_TAKE_HANDOFFが/api/bind完了を待機できるよう先にPromiseを登録
       const bindPromise = bridgeRequest('/api/bind', 'POST', {
         tab_id: newTabIdStr,
@@ -38,6 +39,14 @@
               const latestStored = await readStoredReorganizeState();
               if (latestStored.hasStored) {
                 bindRes.data = Object.assign({}, bindRes.data, { allow_reorganize: latestStored.value });
+              }
+            }
+            if (modeSyncSeq === appModeMutationSeq) {
+              await syncAppModeFromBridgeBinding(bindRes, modeSyncSeq);
+            } else {
+              const latestModeStored = await readStoredAppModeState();
+              if (latestModeStored.hasStored) {
+                bindRes.data = applyModeFieldsToData(bindRes.data, latestModeStored.value);
               }
             }
             broadcastBindingUpdated(bindRes.data);

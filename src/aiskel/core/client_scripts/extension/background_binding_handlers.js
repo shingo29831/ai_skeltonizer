@@ -38,11 +38,17 @@
         bindPayload.only_if_unbound = true;
       }
       const syncSeq = reorganizeMutationSeq;
+      const modeSyncSeq = appModeMutationSeq;
       const storedReorg = await readStoredReorganizeState();
+      const storedMode = await readStoredAppModeState();
       const explicitAllowReorg = typeof message.allow_reorganize === 'boolean'
         ? message.allow_reorganize
         : (message.payload && typeof message.payload.allow_reorganize === 'boolean' ? message.payload.allow_reorganize : undefined);
+      const rawExplicitMode = message.current_mode || message.mode || message.app_mode
+        || (message.payload && (message.payload.current_mode || message.payload.mode || message.payload.app_mode));
+      const explicitMode = normalizeAppModeValue(rawExplicitMode);
       let myMutationSeq = null;
+      let myModeMutationSeq = null;
       if (typeof explicitAllowReorg === 'boolean') {
         bindPayload.allow_reorganize = explicitAllowReorg;
         myMutationSeq = ++reorganizeMutationSeq;
@@ -50,13 +56,24 @@
       } else if (syncSeq === reorganizeMutationSeq && storedReorg.hasStored && (storedReorg.dirty || (!bridgeReorganizeSynced && storedReorg.value === true))) {
         bindPayload.allow_reorganize = storedReorg.value;
       }
+      if (explicitMode) {
+        bindPayload.current_mode = explicitMode;
+        myModeMutationSeq = ++appModeMutationSeq;
+        await writeStoredAppModeState(explicitMode, true);
+      } else if (modeSyncSeq === appModeMutationSeq && storedMode.hasStored && storedMode.dirty) {
+        bindPayload.current_mode = storedMode.value;
+      }
       const expectedSeq = myMutationSeq !== null ? myMutationSeq : syncSeq;
+      const expectedModeSeq = myModeMutationSeq !== null ? myModeMutationSeq : modeSyncSeq;
       bridgeRequest('/api/bind', 'POST', bindPayload)
         .then(async (res) => {
           if (!res.reachable) {
             suppressedAutoBindTabIds.clear();
             if (expectedSeq === reorganizeMutationSeq) {
               bridgeReorganizeSynced = false;
+            }
+            if (expectedModeSeq === appModeMutationSeq) {
+              bridgeAppModeSynced = false;
             }
           }
           syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
@@ -102,6 +119,21 @@
             } else {
               await syncReorganizeFromBridgeBinding(res, expectedSeq);
             }
+            const appliedModeByBind = Boolean(bindPayload.current_mode) && (!isAutoBind || (res.data.bound && res.data.tab_id === tabIdStr));
+            if (appliedModeByBind) {
+              const confirmedMode = normalizeAppModeValue(res.data.current_mode || res.data.mode) || bindPayload.current_mode;
+              if (expectedModeSeq === appModeMutationSeq) {
+                await writeStoredAppModeState(confirmedMode, false);
+                bridgeAppModeSynced = true;
+              } else {
+                const latestModeStored = await readStoredAppModeState();
+                if (latestModeStored.hasStored) {
+                  res.data = applyModeFieldsToData(res.data, latestModeStored.value);
+                }
+              }
+            } else {
+              await syncAppModeFromBridgeBinding(res, expectedModeSeq);
+            }
           }
           const rawBindingData = res.data;
           res.data = enrichBindingData(rawBindingData, tabIdStr, res.connected);
@@ -120,6 +152,9 @@
           suppressedAutoBindTabIds.clear();
           if (expectedSeq === reorganizeMutationSeq) {
             bridgeReorganizeSynced = false;
+          }
+          if (expectedModeSeq === appModeMutationSeq) {
+            bridgeAppModeSynced = false;
           }
           sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) });
         });
@@ -183,14 +218,32 @@
     chrome.tabs.query({ url: AISTUDIO_TAB_PATTERNS }, (tabs) => {
       const safeTabs = Array.isArray(tabs) ? tabs : [];
       const syncSeq = reorganizeMutationSeq;
+      const modeSyncSeq = appModeMutationSeq;
       bridgeRequest('/api/binding', 'GET')
         .then(async (res) => {
           await syncReorganizeFromBridgeBinding(res, syncSeq);
+          await syncAppModeFromBridgeBinding(res, modeSyncSeq);
           syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
           const execution = getMergedExecutionState();
           const connected = Boolean(res.connected);
           const binding = connected ? Object.assign({}, res.data || {}, { execution }) : {};
           const storedReorg = await readStoredReorganizeState();
+          const storedMode = await readStoredAppModeState();
+          const activeMode = connected
+            ? (normalizeAppModeValue(binding.current_mode || binding.mode) || (storedMode.hasStored ? storedMode.value : DEFAULT_APP_MODE))
+            : (storedMode.hasStored ? storedMode.value : undefined);
+          const modeStatus = activeMode
+            ? {
+                current_mode: activeMode,
+                mode: activeMode,
+                mode_label: (connected && typeof binding.mode_label === 'string' && binding.mode_label.trim())
+                  ? binding.mode_label.trim()
+                  : ((APP_MODE_LABELS && APP_MODE_LABELS[activeMode]) || activeMode),
+                supported_modes: Array.isArray(binding.supported_modes) && binding.supported_modes.length
+                  ? binding.supported_modes.slice()
+                  : SUPPORTED_APP_MODES.slice(),
+              }
+            : undefined;
           const mapped = safeTabs.map((t) => {
             const tabIdStr = t.id != null ? formatTabId(t.id) : '';
             const tabUrl = t.url || '';
@@ -209,15 +262,19 @@
             status: res.status || 0,
             error: res.error || '',
             binding,
+            mode_status: modeStatus,
             execution,
             stored_allow_reorganize: storedReorg.hasStored ? storedReorg.value : undefined,
+            stored_app_mode: storedMode.hasStored ? storedMode.value : undefined,
             tabs: mapped,
           });
         })
         .catch(async (err) => {
           bridgeReorganizeSynced = false;
+          bridgeAppModeSynced = false;
           syncBridgeExecutionState(false, null);
           const storedReorg = await readStoredReorganizeState();
+          const storedMode = await readStoredAppModeState();
           const mapped = safeTabs.map((t) => ({
             id: t.id,
             tab_id: t.id != null ? formatTabId(t.id) : '',
@@ -234,6 +291,7 @@
             binding: {},
             execution: getMergedExecutionState(),
             stored_allow_reorganize: storedReorg.hasStored ? storedReorg.value : undefined,
+            stored_app_mode: storedMode.hasStored ? storedMode.value : undefined,
             tabs: mapped,
           });
         });

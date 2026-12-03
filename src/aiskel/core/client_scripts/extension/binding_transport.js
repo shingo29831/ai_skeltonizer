@@ -99,6 +99,35 @@
       sendBindingRuntimeMessage(msg, cb);
     },
     unbindTab: (cb) => sendBindingRuntimeMessage({ type: 'AISKEL_UNBIND_TAB', explicit: true }, cb),
+    getAppMode: (cb, options) => {
+      const msg = { type: 'AISKEL_GET_APP_MODE' };
+      if (options && typeof options === 'object') {
+        if (options.include_prompt !== undefined) msg.include_prompt = Boolean(options.include_prompt);
+        if (typeof options.pattern === 'string' && options.pattern.trim()) msg.pattern = options.pattern.trim();
+      }
+      sendBindingRuntimeMessage(msg, cb);
+    },
+    setAppMode: (mode, cb, options) => {
+      const msg = { type: 'AISKEL_SET_APP_MODE', mode };
+      if (options && typeof options === 'object') {
+        if (options.include_prompt !== undefined) msg.include_prompt = Boolean(options.include_prompt);
+        if (typeof options.pattern === 'string' && options.pattern.trim()) msg.pattern = options.pattern.trim();
+      }
+      sendBindingRuntimeMessage(msg, cb);
+    },
+    cycleAppMode: (stepOrOpts, cb) => {
+      const isObj = stepOrOpts && typeof stepOrOpts === 'object' && !Array.isArray(stepOrOpts);
+      const callback = typeof stepOrOpts === 'function' ? stepOrOpts : cb;
+      const msg = { type: 'AISKEL_CYCLE_APP_MODE' };
+      if (isObj) {
+        if (typeof stepOrOpts.step === 'number') msg.step = stepOrOpts.step;
+        if (typeof stepOrOpts.direction === 'string') msg.direction = stepOrOpts.direction;
+        if (stepOrOpts.include_prompt !== undefined) msg.include_prompt = Boolean(stepOrOpts.include_prompt);
+      } else if (typeof stepOrOpts === 'number') {
+        msg.step = stepOrOpts;
+      }
+      sendBindingRuntimeMessage(msg, callback);
+    },
     getPrompt: (patternOrOpts, cb) => {
       const isObj = patternOrOpts && typeof patternOrOpts === 'object' && !Array.isArray(patternOrOpts);
       const msg = {
@@ -106,6 +135,11 @@
         pattern: isObj ? (patternOrOpts.pattern || 'default') : (patternOrOpts || 'default'),
       };
       if (isObj) {
+        if (typeof patternOrOpts.mode === 'string' && patternOrOpts.mode.trim()) {
+          msg.mode = patternOrOpts.mode.trim();
+        } else if (typeof patternOrOpts.app_mode === 'string' && patternOrOpts.app_mode.trim()) {
+          msg.mode = patternOrOpts.app_mode.trim();
+        }
         assignOrganizeOptionsToPayload(msg, patternOrOpts);
       }
       sendBindingRuntimeMessage(msg, cb);
@@ -120,9 +154,40 @@
         msg.two_stage = patternOrOpts.two_stage;
       }
       if (isObj) {
+        if (typeof patternOrOpts.mode === 'string' && patternOrOpts.mode.trim()) {
+          msg.mode = patternOrOpts.mode.trim();
+        } else if (typeof patternOrOpts.app_mode === 'string' && patternOrOpts.app_mode.trim()) {
+          msg.mode = patternOrOpts.app_mode.trim();
+        }
         assignOrganizeOptionsToPayload(msg, patternOrOpts);
       }
       sendBindingRuntimeMessage(msg, cb);
+    },
+    getModePrompt: (patternOrOpts, cb) => {
+      const isObj = patternOrOpts && typeof patternOrOpts === 'object' && !Array.isArray(patternOrOpts);
+      const msg = {
+        type: 'AISKEL_GET_MODE_PROMPT',
+        pattern: isObj ? (patternOrOpts.pattern || 'default') : (patternOrOpts || 'default'),
+      };
+      if (isObj) {
+        if (patternOrOpts.two_stage !== undefined) msg.two_stage = patternOrOpts.two_stage;
+        if (typeof patternOrOpts.mode === 'string' && patternOrOpts.mode.trim()) {
+          msg.mode = patternOrOpts.mode.trim();
+        } else if (typeof patternOrOpts.app_mode === 'string' && patternOrOpts.app_mode.trim()) {
+          msg.mode = patternOrOpts.app_mode.trim();
+        }
+        assignOrganizeOptionsToPayload(msg, patternOrOpts);
+      }
+      sendBindingRuntimeMessage(msg, cb);
+    },
+    getSlidePrompt: (patternOrOpts, cb) => {
+      const isObj = patternOrOpts && typeof patternOrOpts === 'object' && !Array.isArray(patternOrOpts);
+      const callback = typeof patternOrOpts === 'function' ? patternOrOpts : cb;
+      const msg = { type: 'AISKEL_GET_SLIDE_PROMPT', mode: 'slide' };
+      if (isObj) {
+        assignOrganizeOptionsToPayload(msg, patternOrOpts);
+      }
+      sendBindingRuntimeMessage(msg, callback);
     },
     getAutoOrganizePrompt: (payloadOrCb, maybeCb) => {
       const { payload, cb } = normalizeBindingPayloadArgs(payloadOrCb, maybeCb);
@@ -193,6 +258,27 @@
               payload.is_current_tab_bound = Boolean(payload.bound && payload.tab_id === msg.tab_id);
             }
             handler({ reachable: true, connected: true, status: 200, data: payload, error: '' });
+          }
+        });
+      } catch (_err) {}
+    },
+    onModeUpdate: (handler) => {
+      if (typeof handler !== 'function') return;
+      try {
+        chrome.runtime.onMessage.addListener((msg) => {
+          if (msg && msg.type === 'AISKEL_MODE_UPDATED') {
+            const modePayload = (msg.mode_status && typeof msg.mode_status === 'object') ? msg.mode_status : msg;
+            const modeVal = modePayload.current_mode || modePayload.mode || '';
+            if (modeVal) {
+              handler({
+                reachable: msg.connected !== false,
+                connected: msg.connected !== false,
+                status: 200,
+                mode: modeVal,
+                data: Object.assign({}, modePayload, { current_mode: modeVal, mode: modeVal }),
+                error: '',
+              });
+            }
           }
         });
       } catch (_err) {}
