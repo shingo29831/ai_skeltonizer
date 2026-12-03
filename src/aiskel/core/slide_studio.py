@@ -71,27 +71,23 @@ def _resolve_target_path(
     resolved_root = project_root.resolve()
     posix_rel = _normalize_relative_subpath(rel_path, default_rel_path)
     parts = posix_rel.parts
-    if output_dir is not None:
-        resolved_out = output_dir.resolve()
-        sub_parts = parts[1:] if len(parts) > 1 and parts[0] in ("ai_meta", ".ai_meta") else parts
-        target = resolved_out.joinpath(*sub_parts).resolve()
-        if target != resolved_out and resolved_out not in target.parents:
-            raise ValueError("出力パスがoutput_dirの範囲外です")
+    is_meta_prefixed = len(parts) > 1 and parts[0] in ("ai_meta", ".ai_meta")
+
+    # ai_meta外のパスはoutput_dir(ai_meta)配下へ強制吸収させずプロジェクトルート基準で配置する
+    if is_meta_prefixed:
+        base_dir = output_dir.resolve() if output_dir is not None else resolve_meta_output_dir(resolved_root, None)
+        target = base_dir.joinpath(*parts[1:]).resolve()
+        if target != base_dir and base_dir not in target.parents:
+            raise ValueError("出力パスがメタ出力ディレクトリの範囲外です")
         try:
             display_rel = target.relative_to(resolved_root).as_posix()
         except ValueError:
             display_rel = posix_rel.as_posix()
         return target, display_rel
 
-    meta_dir = resolve_meta_output_dir(resolved_root, None)
-    if len(parts) > 1 and parts[0] in ("ai_meta", ".ai_meta"):
-        target = meta_dir.joinpath(*parts[1:]).resolve()
-        if target != meta_dir and meta_dir not in target.parents:
-            raise ValueError("出力パスがai_metaの範囲外です")
-    else:
-        target = resolved_root.joinpath(*parts).resolve()
-        if target != resolved_root and resolved_root not in target.parents:
-            raise ValueError("出力パスがプロジェクトルート外です")
+    target = resolved_root.joinpath(*parts).resolve()
+    if target != resolved_root and resolved_root not in target.parents:
+        raise ValueError("出力パスがプロジェクトルート外です")
     return target, target.relative_to(resolved_root).as_posix()
 
 def validate_slides_data(raw_data: Any) -> Dict[str, Any]:
