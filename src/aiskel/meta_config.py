@@ -22,6 +22,10 @@ from .write_path_policy_loader import (
 
 DEFAULT_PATCH_HANDOFF_MAX_TABS = 1
 DEFAULT_ORGANIZE_MAX_FILES = 10
+DEFAULT_SLIDES_JSON_REL_PATH = "ai_meta/slides.json"
+DEFAULT_SLIDES_HTML_REL_PATH = "ai_meta/slides.html"
+_SLIDES_JSON_PATH_KEYS = ("slides_json_path", "slide_json_path", "slides_data_path")
+_SLIDES_HTML_PATH_KEYS = ("slides_html_path", "slide_html_path", "presentation_html_path")
 _ORGANIZE_MAX_FILES_KEYS = (
     "organize_max_files",
     "hierarchy_max_files",
@@ -236,3 +240,91 @@ def load_patch_handoff_max_tabs_from_meta(
                     pass
 
     return None
+
+def _normalize_meta_rel_path(raw_path: object, default_path: str) -> str:
+    if not isinstance(raw_path, str):
+        return default_path
+    cleaned = raw_path.strip().replace("\\", "/")
+    if not cleaned or cleaned.startswith("/") or (len(cleaned) >= 2 and cleaned[1] == ":"):
+        return default_path
+    if any(ord(ch) < 32 or ord(ch) == 127 or (0x80 <= ord(ch) <= 0x9F) for ch in cleaned):
+        return default_path
+    parts = [part for part in cleaned.split("/") if part and part != "."]
+    if not parts or any(part == ".." for part in parts):
+        return default_path
+    return "/".join(parts)
+
+def resolve_meta_output_dir(project_root: Path, output_dir: Optional[Path] = None) -> Path:
+    """スライド関連ファイルやメタ設定を配置する出力ディレクトリを解決する。"""
+    if output_dir is not None:
+        return output_dir.resolve()
+    resolved_root = project_root.resolve()
+    hidden_meta = resolved_root / ".ai_meta"
+    default_meta = resolved_root / "ai_meta"
+    if not default_meta.exists() and hidden_meta.is_dir():
+        return hidden_meta
+    return default_meta
+
+def load_slide_paths_from_meta(
+    project_root: Path, output_dir: Optional[Path] = None
+) -> Tuple[str, str]:
+    """ai_meta設定ファイル群からスライドJSONおよびビューアHTMLの相対パスを取得する。"""
+    json_rel: Optional[str] = None
+    html_rel: Optional[str] = None
+
+    for target in _iter_meta_config_files(project_root, output_dir):
+        try:
+            content = target.read_text(encoding="utf-8").strip()
+        except Exception:
+            continue
+        if not content:
+            continue
+
+        if target.suffix.lower() == ".json" or content.startswith("{"):
+            try:
+                data = json.loads(content)
+                if isinstance(data, dict):
+                    if json_rel is None:
+                        for key in _SLIDES_JSON_PATH_KEYS:
+                            if isinstance(data.get(key), str) and data[key].strip():
+                                json_rel = _normalize_meta_rel_path(data[key], DEFAULT_SLIDES_JSON_REL_PATH)
+                                break
+                    if html_rel is None:
+                        for key in _SLIDES_HTML_PATH_KEYS:
+                            if isinstance(data.get(key), str) and data[key].strip():
+                                html_rel = _normalize_meta_rel_path(data[key], DEFAULT_SLIDES_HTML_REL_PATH)
+                                break
+                continue
+            except Exception:
+                if target.suffix.lower() == ".json":
+                    continue
+
+        if json_rel is None:
+            for key in _SLIDES_JSON_PATH_KEYS:
+                pattern = re.compile(
+                    rf"^[ \t]*{re.escape(key)}[ \t]*[:=][ \t]*[\"']?([^\r\n\"'#;]+)[\"']?",
+                    re.MULTILINE | re.IGNORECASE,
+                )
+                match = pattern.search(content)
+                if match:
+                    json_rel = _normalize_meta_rel_path(match.group(1), DEFAULT_SLIDES_JSON_REL_PATH)
+                    break
+
+        if html_rel is None:
+            for key in _SLIDES_HTML_PATH_KEYS:
+                pattern = re.compile(
+                    rf"^[ \t]*{re.escape(key)}[ \t]*[:=][ \t]*[\"']?([^\r\n\"'#;]+)[\"']?",
+                    re.MULTILINE | re.IGNORECASE,
+                )
+                match = pattern.search(content)
+                if match:
+                    html_rel = _normalize_meta_rel_path(match.group(1), DEFAULT_SLIDES_HTML_REL_PATH)
+                    break
+
+        if json_rel is not None and html_rel is not None:
+            break
+
+    return (
+        json_rel or DEFAULT_SLIDES_JSON_REL_PATH,
+        html_rel or DEFAULT_SLIDES_HTML_REL_PATH,
+    )
