@@ -73,6 +73,103 @@ async function submitAllowReorganize(nextChecked) {
   await refresh({ preserveError: hadError });
 }
 
+function updateAppModeControls(connected, modeSource, storedMode) {
+  popupConnected = Boolean(connected);
+  const src = modeSource && typeof modeSource === 'object' ? modeSource : {};
+  if (Array.isArray(src.modes) || Array.isArray(src.supported_modes)) {
+    availableAppModes = normalizeAppModeList(src.modes, src.supported_modes);
+  }
+  const incomingMode = normalizeAppModeValue(src.current_mode || src.mode, availableAppModes);
+  if (connected && incomingMode) {
+    currentAppMode = incomingMode;
+  } else {
+    const normalizedStored = normalizeAppModeValue(storedMode, availableAppModes);
+    if (normalizedStored) {
+      currentAppMode = normalizedStored;
+    } else if (incomingMode) {
+      currentAppMode = incomingMode;
+    }
+  }
+  const explicitLabel = (incomingMode === currentAppMode && typeof src.mode_label === 'string' && src.mode_label.trim())
+    ? src.mode_label.trim()
+    : null;
+  const displayLabel = getAppModeDisplayLabel(currentAppMode, availableAppModes, explicitLabel);
+  if (modeCurrentLabel) {
+    modeCurrentLabel.textContent = displayLabel;
+    modeCurrentLabel.dataset.mode = currentAppMode;
+    const classSuffix = currentAppMode.replace(/[^a-z0-9_-]/g, '');
+    modeCurrentLabel.className = classSuffix ? ('mode-current-pill is-' + classSuffix) : 'mode-current-pill';
+    modeCurrentLabel.title = '現在の動作モード: ' + displayLabel + ' (' + currentAppMode + ')';
+  }
+  const disableArrows = appModeUpdating || availableAppModes.length <= 1;
+  if (modePrevBtn) modePrevBtn.disabled = disableArrows;
+  if (modeNextBtn) modeNextBtn.disabled = disableArrows;
+  if (modeStatusLabel) {
+    if (appModeUpdating) {
+      modeStatusLabel.textContent = '切替中...';
+    } else if (!connected) {
+      modeStatusLabel.textContent = '(未接続)';
+    } else {
+      modeStatusLabel.textContent = '';
+    }
+  }
+}
+
+function computeCycledAppMode(step) {
+  const list = availableAppModes.length > 0 ? availableAppModes : DEFAULT_APP_MODES;
+  const idx = list.findIndex((item) => item && item.mode === currentAppMode);
+  const baseIdx = idx >= 0 ? idx : 0;
+  const delta = Number.isFinite(step) ? Math.trunc(step) : 1;
+  const nextIdx = ((baseIdx + delta) % list.length + list.length) % list.length;
+  return list[nextIdx].mode;
+}
+
+async function submitAppModeCycle(step) {
+  if (appModeUpdating || availableAppModes.length <= 1) return;
+  appModeUpdating = true;
+  // 進行中の先行refresh結果で切替直後のUI表示が上書きされるのを防ぐ
+  ++refreshSeq;
+  const prevMode = currentAppMode;
+  const nextMode = computeCycledAppMode(step);
+  const direction = step < 0 ? 'prev' : 'next';
+  currentAppMode = nextMode;
+  updateAppModeControls(popupConnected, { current_mode: nextMode });
+  // 即時永続化前に変更前状態を退避し、ブリッジエラー時のロールバックを正確に保つ
+  const prevStored = await readStoredAppModeState();
+  await writeStoredAppMode(nextMode, true);
+  const res = await sendRuntimeMessage({
+    type: 'AISKEL_SET_APP_MODE',
+    mode: nextMode,
+    direction,
+    step: step < 0 ? -1 : 1,
+    prev_stored: prevStored,
+  });
+  appModeUpdating = false;
+  let hadError = false;
+  if (res && res.connected) {
+    const data = res.data && typeof res.data === 'object' ? res.data : {};
+    if (Array.isArray(data.modes) || Array.isArray(data.supported_modes)) {
+      availableAppModes = normalizeAppModeList(data.modes, data.supported_modes);
+    }
+    const confirmed = normalizeAppModeValue(data.current_mode || data.mode || res.mode, availableAppModes) || nextMode;
+    currentAppMode = confirmed;
+    await writeStoredAppMode(confirmed, false);
+    updateAppModeControls(true, Object.assign({}, data, { current_mode: confirmed }));
+  } else if (res && res.reachable && !res.connected) {
+    hadError = true;
+    await restoreStoredAppModeState(prevStored);
+    const restoredMode = await readStoredAppMode();
+    const rollbackMode = normalizeAppModeValue(restoredMode, availableAppModes) || prevMode;
+    currentAppMode = rollbackMode;
+    updateAppModeControls(false, {}, rollbackMode);
+    errorBox.hidden = false;
+    errorBox.textContent = (res && res.error) ? String(res.error) : '動作モードの切替に失敗しました';
+  } else {
+    updateAppModeControls(false, {}, nextMode);
+  }
+  await refresh({ preserveError: hadError });
+}
+
 function updateCommandControls(connected, binding) {
   popupConnected = Boolean(connected);
   const cwd = popupConnected ? String((binding && (binding.command_cwd || binding.project_root)) || '') : '';
@@ -271,10 +368,17 @@ async function refresh(options) {
   const mySeq = ++refreshSeq;
   refreshBtn.disabled = true;
   const storedAllowReorg = await readStoredAllowReorganize();
+  const initialStoredAppModeState = await readStoredAppModeState();
+  const initialStoredAppMode = initialStoredAppModeState.hasStored ? initialStoredAppModeState.value : undefined;
   if (!popupConnected && mySeq === refreshSeq && typeof storedAllowReorg === 'boolean' && !allowReorganizeUpdating) {
     updateAllowReorganizeControls(popupConnected, {}, storedAllowReorg);
   }
+  if (!popupConnected && mySeq === refreshSeq && initialStoredAppMode && !appModeUpdating) {
+    updateAppModeControls(popupConnected, {}, initialStoredAppMode);
+  }
   const res = await sendRuntimeMessage({ type: 'AISKEL_LIST_TABS' });
+  if (mySeq !== refreshSeq) return;
+  const latestStoredAppModeState = await readStoredAppModeState();
   if (mySeq !== refreshSeq) return;
   refreshBtn.disabled = false;
   const reachable = Boolean(res && res.reachable);
@@ -283,6 +387,35 @@ async function refresh(options) {
   const binding = (res && res.binding) || {};
   renderExecutionState((res && res.execution) || binding.execution || { running: false });
   updateMaxTabsControls(connected, binding);
+  if (!appModeUpdating) {
+    const modeSource = (res && res.mode_status && typeof res.mode_status === 'object')
+      ? res.mode_status
+      : binding;
+    if (modeSource && (Array.isArray(modeSource.modes) || Array.isArray(modeSource.supported_modes))) {
+      availableAppModes = normalizeAppModeList(modeSource.modes, modeSource.supported_modes);
+    }
+    const bridgeMode = normalizeAppModeValue(
+      (modeSource && (modeSource.current_mode || modeSource.mode)) || (res && (res.current_mode || res.mode)),
+      availableAppModes
+    );
+    const storedAppMode = latestStoredAppModeState.hasStored ? latestStoredAppModeState.value : undefined;
+    if (connected && bridgeMode) {
+      // 未同期(dirty)のローカル変更がサーバー値と異なる場合はUI表示をローカル保持値のまま維持する
+      if (latestStoredAppModeState.dirty && storedAppMode && storedAppMode !== bridgeMode) {
+        updateAppModeControls(true, Object.assign({}, modeSource || {}, { current_mode: storedAppMode }));
+      } else {
+        updateAppModeControls(true, Object.assign({}, modeSource || {}, { current_mode: bridgeMode }));
+        if (latestStoredAppModeState.dirty || !latestStoredAppModeState.hasStored || storedAppMode !== bridgeMode) {
+          writeStoredAppMode(bridgeMode, false);
+        }
+      }
+    } else if (connected) {
+      updateAppModeControls(true, modeSource || {}, storedAppMode || currentAppMode);
+    } else {
+      const offlineMode = normalizeAppModeValue(res && res.stored_app_mode, availableAppModes) || storedAppMode;
+      updateAppModeControls(false, modeSource || {}, offlineMode);
+    }
+  }
   if (!allowReorganizeUpdating) {
     if (connected && typeof binding.allow_reorganize === 'boolean') {
       updateAllowReorganizeControls(true, binding);
@@ -330,6 +463,8 @@ maxTabsDecBtn.addEventListener('click', () => submitMaxAutoTabs(currentMaxAutoTa
 maxTabsIncBtn.addEventListener('click', () => submitMaxAutoTabs(currentMaxAutoTabs + 1));
 maxTabsInput.addEventListener('change', () => submitMaxAutoTabs(maxTabsInput.value));
 allowReorganizeCheckbox.addEventListener('change', () => submitAllowReorganize(allowReorganizeCheckbox.checked));
+if (modePrevBtn) modePrevBtn.addEventListener('click', () => submitAppModeCycle(-1));
+if (modeNextBtn) modeNextBtn.addEventListener('click', () => submitAppModeCycle(1));
 maxTabsInput.addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) {
     ev.preventDefault();
@@ -374,8 +509,21 @@ try {
       if (typeof msg.binding.allow_reorganize === 'boolean' && !allowReorganizeUpdating) {
         updateAllowReorganizeControls(true, msg.binding);
       }
+      if ((msg.binding.current_mode || msg.binding.mode) && !appModeUpdating) {
+        updateAppModeControls(true, msg.binding);
+      }
       if (!autoOrganizeRunning) {
         updateAutoOrganizeControls(true);
+      }
+    } else if (msg.type === 'AISKEL_MODE_UPDATED' && !appModeUpdating) {
+      const modePayload = (msg.mode_status && typeof msg.mode_status === 'object') ? msg.mode_status : msg;
+      if (Array.isArray(modePayload.modes) || Array.isArray(modePayload.supported_modes)) {
+        availableAppModes = normalizeAppModeList(modePayload.modes, modePayload.supported_modes);
+      }
+      const updatedMode = normalizeAppModeValue(modePayload.current_mode || modePayload.mode, availableAppModes);
+      const nextConnected = typeof msg.connected === 'boolean' ? msg.connected : popupConnected;
+      if (updatedMode) {
+        updateAppModeControls(nextConnected, Object.assign({}, modePayload, { current_mode: updatedMode }));
       }
     }
   });
@@ -383,10 +531,18 @@ try {
 try {
   if (chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName !== 'local' || !changes || !changes[ALLOW_REORGANIZE_STORAGE_KEY]) return;
-      const nextVal = changes[ALLOW_REORGANIZE_STORAGE_KEY].newValue;
-      if (typeof nextVal === 'boolean' && !allowReorganizeUpdating) {
-        updateAllowReorganizeControls(popupConnected, {}, nextVal);
+      if (areaName !== 'local' || !changes) return;
+      if (changes[ALLOW_REORGANIZE_STORAGE_KEY]) {
+        const nextVal = changes[ALLOW_REORGANIZE_STORAGE_KEY].newValue;
+        if (typeof nextVal === 'boolean' && !allowReorganizeUpdating) {
+          updateAllowReorganizeControls(popupConnected, {}, nextVal);
+        }
+      }
+      if (changes[APP_MODE_STORAGE_KEY]) {
+        const nextMode = normalizeAppModeValue(changes[APP_MODE_STORAGE_KEY].newValue, availableAppModes);
+        if (nextMode && !appModeUpdating) {
+          updateAppModeControls(popupConnected, {}, nextMode);
+        }
       }
     });
   }

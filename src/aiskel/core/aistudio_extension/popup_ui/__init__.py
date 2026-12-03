@@ -5,6 +5,8 @@ from .html import build_popup_html
 from .state_script import (
     ALLOW_REORGANIZE_DIRTY_KEY,
     ALLOW_REORGANIZE_STORAGE_KEY,
+    APP_MODE_DIRTY_KEY,
+    APP_MODE_STORAGE_KEY,
     build_popup_state_js,
 )
 from .tabs_script import build_popup_tabs_js
@@ -20,6 +22,8 @@ def build_popup_js() -> str:
 __all__ = [
     "ALLOW_REORGANIZE_DIRTY_KEY",
     "ALLOW_REORGANIZE_STORAGE_KEY",
+    "APP_MODE_DIRTY_KEY",
+    "APP_MODE_STORAGE_KEY",
     "build_popup_html",
     "build_popup_js",
     "build_popup_state_js",

@@ -2,6 +2,10 @@
 
 const ALLOW_REORGANIZE_STORAGE_KEY = __ALLOW_REORGANIZE_STORAGE_KEY__;
 const ALLOW_REORGANIZE_DIRTY_KEY = __ALLOW_REORGANIZE_DIRTY_KEY__;
+const APP_MODE_STORAGE_KEY = __APP_MODE_STORAGE_KEY__;
+const APP_MODE_DIRTY_KEY = __APP_MODE_DIRTY_KEY__;
+const DEFAULT_APP_MODE = __DEFAULT_APP_MODE__;
+const DEFAULT_APP_MODES = __DEFAULT_APP_MODES__;
 const execBadge = document.getElementById('exec-badge');
 const connBadge = document.getElementById('conn-badge');
 const execBanner = document.getElementById('exec-banner');
@@ -12,6 +16,10 @@ const projectInfo = document.getElementById('project-info');
 const errorBox = document.getElementById('error-box');
 const tabList = document.getElementById('tab-list');
 const refreshBtn = document.getElementById('refresh-btn');
+const modePrevBtn = document.getElementById('mode-prev-btn');
+const modeCurrentLabel = document.getElementById('mode-current-label');
+const modeNextBtn = document.getElementById('mode-next-btn');
+const modeStatusLabel = document.getElementById('mode-status-label');
 const remainTabsLabel = document.getElementById('remain-tabs-label');
 const maxTabsDecBtn = document.getElementById('max-tabs-dec');
 const maxTabsInput = document.getElementById('max-tabs-input');
@@ -35,6 +43,9 @@ let currentMaxAutoTabs = 1;
 let maxTabsUpdating = false;
 let currentAllowReorganize = false;
 let allowReorganizeUpdating = false;
+let currentAppMode = DEFAULT_APP_MODE;
+let availableAppModes = DEFAULT_APP_MODES.slice();
+let appModeUpdating = false;
 let refreshSeq = 0;
 let cmdRunning = false;
 let autoOrganizeRunning = false;
@@ -189,6 +200,152 @@ function writeStoredAllowReorganize(value, dirty) {
         payload[ALLOW_REORGANIZE_DIRTY_KEY] = dirty;
       }
       chrome.storage.local.set(payload, () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+function normalizeAppModeList(rawModes, supportedModes) {
+  const defaultLabels = new Map();
+  for (const item of DEFAULT_APP_MODES) {
+    if (item && typeof item.mode === 'string') {
+      defaultLabels.set(item.mode, String(item.label || item.mode));
+    }
+  }
+  const normalized = [];
+  const seen = new Set();
+  if (Array.isArray(rawModes)) {
+    for (const entry of rawModes) {
+      if (entry && typeof entry === 'object' && typeof entry.mode === 'string') {
+        const modeId = entry.mode.trim().toLowerCase();
+        if (!modeId || seen.has(modeId)) continue;
+        seen.add(modeId);
+        const label = typeof entry.label === 'string' && entry.label.trim()
+          ? entry.label.trim()
+          : (defaultLabels.get(modeId) || modeId);
+        normalized.push({ mode: modeId, label });
+      } else if (typeof entry === 'string') {
+        const modeId = entry.trim().toLowerCase();
+        if (!modeId || seen.has(modeId)) continue;
+        seen.add(modeId);
+        normalized.push({ mode: modeId, label: defaultLabels.get(modeId) || modeId });
+      }
+    }
+  }
+  if (normalized.length === 0 && Array.isArray(supportedModes)) {
+    for (const rawId of supportedModes) {
+      if (typeof rawId !== 'string') continue;
+      const modeId = rawId.trim().toLowerCase();
+      if (!modeId || seen.has(modeId)) continue;
+      seen.add(modeId);
+      normalized.push({ mode: modeId, label: defaultLabels.get(modeId) || modeId });
+    }
+  }
+  return normalized.length > 0 ? normalized : DEFAULT_APP_MODES.slice();
+}
+
+function normalizeAppModeValue(rawMode, modes) {
+  if (typeof rawMode !== 'string') return null;
+  const candidate = rawMode.trim().toLowerCase();
+  if (!candidate) return null;
+  const list = Array.isArray(modes) && modes.length > 0 ? modes : DEFAULT_APP_MODES;
+  for (const item of list) {
+    if (item && item.mode === candidate) {
+      return candidate;
+    }
+  }
+  for (const item of DEFAULT_APP_MODES) {
+    if (item && item.mode === candidate) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function getAppModeDisplayLabel(mode, modes, explicitLabel) {
+  const list = Array.isArray(modes) && modes.length > 0 ? modes : DEFAULT_APP_MODES;
+  for (const item of list) {
+    if (item && item.mode === mode && typeof item.label === 'string' && item.label.trim()) {
+      return item.label.trim();
+    }
+  }
+  if (typeof explicitLabel === 'string' && explicitLabel.trim()) {
+    return explicitLabel.trim();
+  }
+  for (const item of DEFAULT_APP_MODES) {
+    if (item && item.mode === mode && typeof item.label === 'string' && item.label.trim()) {
+      return item.label.trim();
+    }
+  }
+  return String(mode || DEFAULT_APP_MODE);
+}
+
+function readStoredAppModeState() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve({ hasStored: false, value: DEFAULT_APP_MODE, dirty: false });
+        return;
+      }
+      chrome.storage.local.get([APP_MODE_STORAGE_KEY, APP_MODE_DIRTY_KEY], (items) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve({ hasStored: false, value: DEFAULT_APP_MODE, dirty: false });
+          return;
+        }
+        const normalized = normalizeAppModeValue(items && items[APP_MODE_STORAGE_KEY], availableAppModes);
+        const hasStored = normalized !== null;
+        resolve({
+          hasStored,
+          value: hasStored ? normalized : DEFAULT_APP_MODE,
+          dirty: hasStored ? Boolean(items && items[APP_MODE_DIRTY_KEY]) : false,
+        });
+      });
+    } catch (_err) {
+      resolve({ hasStored: false, value: DEFAULT_APP_MODE, dirty: false });
+    }
+  });
+}
+
+function readStoredAppMode() {
+  return readStoredAppModeState().then((state) => (state.hasStored ? state.value : undefined));
+}
+
+function writeStoredAppMode(mode, dirty) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      const normalized = normalizeAppModeValue(mode, availableAppModes) || DEFAULT_APP_MODE;
+      const payload = {};
+      payload[APP_MODE_STORAGE_KEY] = normalized;
+      if (typeof dirty === 'boolean') {
+        payload[APP_MODE_DIRTY_KEY] = dirty;
+      }
+      chrome.storage.local.set(payload, () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+function restoreStoredAppModeState(prevState) {
+  if (prevState && prevState.hasStored) {
+    return writeStoredAppMode(prevState.value, Boolean(prevState.dirty));
+  }
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      chrome.storage.local.remove([APP_MODE_STORAGE_KEY, APP_MODE_DIRTY_KEY], () => {
         resolve(!(chrome.runtime && chrome.runtime.lastError));
       });
     } catch (_err) {
