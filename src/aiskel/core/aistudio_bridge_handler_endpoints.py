@@ -4,19 +4,25 @@ from http import HTTPStatus
 from typing import Any, Dict
 from urllib.parse import parse_qs, urlsplit
 
+from ..mode_config import APP_MODE_LABELS, DEFAULT_APP_MODE, is_supported_app_mode, list_app_modes, validate_app_mode
 from .aistudio_bridge_handler_routes import (
     BRIDGE_LANDING_HTML,
     JSON_POST_ROUTES,
     build_landing_info_payload,
     get_bridge_execution_status,
+    get_bridge_mode_status,
     get_bridge_recovery_status,
 )
 from .aistudio_bridge_state import sanitize_console_text
 from .aistudio_bridge_types import (
+    build_mode_switch_response,
     extract_allow_reorganize_option,
+    extract_app_mode_option,
+    parse_optional_app_mode_query_param,
     parse_optional_bool_query_param,
     parse_optional_organize_options_query_params,
     resolve_bridge_allow_reorganize,
+    resolve_bridge_mode,
 )
 
 def _handle_get_root(handler: Any) -> None:
@@ -29,6 +35,7 @@ def _handle_get_root(handler: Any) -> None:
 def _handle_get_status(handler: Any, bridge: Any) -> None:
     exec_status = get_bridge_execution_status(bridge)
     recovery_status = get_bridge_recovery_status(bridge)
+    mode_status = get_bridge_mode_status(bridge)
     handler.send_json(
         int(HTTPStatus.OK),
         {
@@ -38,8 +45,37 @@ def _handle_get_status(handler: Any, bridge: Any) -> None:
             "running_command": exec_status,
             "recovery_stopped": bool(recovery_status.get("stopped")),
             "recovery": recovery_status,
+            "mode": mode_status["mode"],
+            "current_mode": mode_status["current_mode"],
+            "mode_label": mode_status["mode_label"],
+            "supported_modes": mode_status["supported_modes"],
+            "modes": mode_status["modes"],
         },
     )
+
+def _handle_get_mode(handler: Any, bridge: Any, raw_query: str) -> None:
+    query = parse_qs(raw_query)
+    raw_include = (query.get("include_prompt") or [None])[0]
+    include_prompt, inc_err = parse_optional_bool_query_param(raw_include, name="include_prompt")
+    if inc_err is not None:
+        handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": inc_err})
+        return
+    mode_status = get_bridge_mode_status(bridge)
+    if include_prompt is True:
+        pattern = (query.get("pattern") or ["default"])[0]
+        try:
+            status_code, body = build_mode_switch_response(
+                bridge,
+                mode_status,
+                include_prompt=True,
+                pattern=pattern,
+            )
+            handler.send_json(status_code, body)
+        except Exception as e:
+            print(f"✖ モードプロンプト取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+            handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
+        return
+    handler.send_json(int(HTTPStatus.OK), mode_status)
 
 def _handle_get_recovery(handler: Any, bridge: Any, raw_query: str) -> None:
     query = parse_qs(raw_query)
@@ -54,7 +90,23 @@ def _handle_get_recovery(handler: Any, bridge: Any, raw_query: str) -> None:
 def _handle_get_prompt(handler: Any, bridge: Any, raw_query: str) -> None:
     query = parse_qs(raw_query)
     pattern = (query.get("pattern") or ["default"])[0]
-    raw_mode = (query.get("mode") or [None])[0]
+    raw_mode = next(
+        (
+            val
+            for key in ("mode", "app_mode")
+            for val in (query.get(key) or ())
+            if isinstance(val, str) and val.strip()
+        ),
+        None,
+    )
+    parsed_mode, mode_err = parse_optional_app_mode_query_param(raw_mode, name="mode")
+    if mode_err is not None:
+        handler.send_json(
+            int(HTTPStatus.BAD_REQUEST),
+            {"ok": False, "message": mode_err, "supported_modes": list(list_app_modes())},
+        )
+        return
+    effective_mode = parsed_mode if parsed_mode is not None else resolve_bridge_mode(bridge)
     raw_allow = (query.get("allow_reorganize") or [None])[0]
     allow_reorganize, allow_err = parse_optional_bool_query_param(raw_allow, name="allow_reorganize")
     if allow_err is not None:
@@ -78,12 +130,23 @@ def _handle_get_prompt(handler: Any, bridge: Any, raw_query: str) -> None:
             prompt_kwargs["organize_options"] = organize_options
         if allow_reorganize is not None:
             prompt_kwargs["allow_reorganize"] = allow_reorganize
-        if raw_mode is not None:
-            prompt_kwargs["mode"] = raw_mode
-        if prompt_kwargs:
-            status_code, body = bridge.get_prompt_payload(pattern, **prompt_kwargs)
-        else:
-            status_code, body = bridge.get_prompt_payload(pattern)
+        if parsed_mode is not None or effective_mode != DEFAULT_APP_MODE:
+            prompt_kwargs["mode"] = effective_mode
+        try:
+            if prompt_kwargs:
+                status_code, body = bridge.get_prompt_payload(pattern, **prompt_kwargs)
+            else:
+                status_code, body = bridge.get_prompt_payload(pattern)
+        except TypeError:
+            # 旧シグネチャのテストダブルがmode未対応の場合、明示指定がない時のみmodeを外してフォールバックする
+            if parsed_mode is None and "mode" in prompt_kwargs:
+                prompt_kwargs.pop("mode", None)
+                if prompt_kwargs:
+                    status_code, body = bridge.get_prompt_payload(pattern, **prompt_kwargs)
+                else:
+                    status_code, body = bridge.get_prompt_payload(pattern)
+            else:
+                raise
         handler.send_json(status_code, body)
     except Exception as e:
         print(f"✖ プロンプト取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
@@ -95,6 +158,14 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
     exec_status = embedded_status if isinstance(embedded_status, dict) else get_bridge_execution_status(bridge)
     embedded_recovery = binding_info.get("recovery") if isinstance(binding_info, dict) else None
     recovery_status = embedded_recovery if isinstance(embedded_recovery, dict) else get_bridge_recovery_status(bridge)
+    mode_status = get_bridge_mode_status(bridge)
+    embedded_mode = binding_info.get("current_mode") if isinstance(binding_info, dict) else None
+    has_direct_mode = callable(getattr(bridge, "get_mode_status", None)) or callable(getattr(bridge, "get_current_mode", None))
+    if not has_direct_mode and isinstance(embedded_mode, str) and is_supported_app_mode(embedded_mode):
+        resolved_mode = validate_app_mode(embedded_mode)
+        mode_status["mode"] = resolved_mode
+        mode_status["current_mode"] = resolved_mode
+        mode_status["mode_label"] = APP_MODE_LABELS.get(resolved_mode, resolved_mode)
     handler.send_json(
         int(HTTPStatus.OK),
         {
@@ -106,6 +177,10 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
             "running_command": exec_status,
             "recovery_stopped": bool(recovery_status.get("stopped")),
             "recovery": recovery_status,
+            "mode": mode_status["mode"],
+            "current_mode": mode_status["current_mode"],
+            "mode_label": mode_status["mode_label"],
+            "supported_modes": mode_status["supported_modes"],
             "binding": binding_info,
         },
     )
@@ -147,7 +222,12 @@ def handle_bridge_get_request(handler: Any, bridge: Any, raw_path: str) -> None:
             },
         )
         return
-    if req_path == "/api/prompt":
+    if req_path == "/api/mode":
+        if not handler.verify_access():
+            return
+        _handle_get_mode(handler, bridge, parsed.query)
+        return
+    if req_path in ("/api/prompt", "/api/mode/prompt"):
         if not handler.verify_access():
             return
         _handle_get_prompt(handler, bridge, parsed.query)
@@ -182,6 +262,13 @@ def _handle_post_bind(handler: Any, bridge: Any) -> None:
     if reorg_err is not None:
         handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": reorg_err})
         return
+    opt_mode, mode_err = extract_app_mode_option(payload, required=False)
+    if mode_err is not None:
+        handler.send_json(
+            int(HTTPStatus.BAD_REQUEST),
+            {"ok": False, "message": mode_err, "supported_modes": list(list_app_modes())},
+        )
+        return
     only_if_unbound = raw_only_if_unbound
     newly_bound = True
     bind_kwargs: Dict[str, object] = {
@@ -193,24 +280,44 @@ def _handle_post_bind(handler: Any, bridge: Any) -> None:
         bind_kwargs["handoff_id"] = handoff_id
     if opt_reorg.provided:
         bind_kwargs["allow_reorganize"] = opt_reorg.allow_reorganize
+    if opt_mode is not None:
+        bind_kwargs["current_mode"] = opt_mode
     try:
         if only_if_unbound:
             newly_bound, info = bridge.bind_tab_if_unbound(**bind_kwargs)
         else:
             info = bridge.bind_tab(**bind_kwargs)
     except TypeError:
-        # 旧シグネチャのテストダブル等でallow_reorganize引数未対応時の後方互換フォールバック
-        bind_kwargs.pop("allow_reorganize", None)
+        # 旧シグネチャのテストダブル等でcurrent_mode/allow_reorganize引数未対応時の段階的後方互換フォールバック
+        applied_mode_via_setter = False
+        applied_reorg_via_setter = False
+        fallback_kwargs = dict(bind_kwargs)
+        if "current_mode" in fallback_kwargs:
+            fallback_kwargs.pop("current_mode", None)
+            applied_mode_via_setter = True
         try:
             if only_if_unbound:
-                newly_bound, info = bridge.bind_tab_if_unbound(**bind_kwargs)
+                newly_bound, info = bridge.bind_tab_if_unbound(**fallback_kwargs)
             else:
-                info = bridge.bind_tab(**bind_kwargs)
+                info = bridge.bind_tab(**fallback_kwargs)
+        except TypeError:
+            fallback_kwargs.pop("allow_reorganize", None)
+            applied_reorg_via_setter = True
+            try:
+                if only_if_unbound:
+                    newly_bound, info = bridge.bind_tab_if_unbound(**fallback_kwargs)
+                else:
+                    info = bridge.bind_tab(**fallback_kwargs)
+            except ValueError as e:
+                handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
+                return
         except ValueError as e:
             handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
             return
-        if opt_reorg.provided and newly_bound and hasattr(bridge, "set_allow_reorganize"):
+        if applied_reorg_via_setter and opt_reorg.provided and newly_bound and hasattr(bridge, "set_allow_reorganize"):
             info = bridge.set_allow_reorganize(opt_reorg.allow_reorganize)
+        if applied_mode_via_setter and opt_mode is not None and newly_bound and hasattr(bridge, "set_current_mode"):
+            info = bridge.set_current_mode(opt_mode)
     except ValueError as e:
         handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
         return

@@ -1,6 +1,8 @@
 """Module: @role: ローカルブリッジHTTPサーバーのルート定義・案内HTMLおよび実行・復旧状態取得補助を提供する。"""
 from typing import Any, Dict, Tuple
 
+from .aistudio_bridge_payloads import resolve_bridge_mode_status
+
 # (allow_empty, use_handoff_max_bytes, bridge_method_name, error_prefix)
 JSON_POST_ROUTES: Dict[str, Tuple[bool, bool, str, str]] = {
     "/api/handoff": (False, True, "_dispatch_handoff_payload", "パッチ引き継ぎ処理中にエラーが発生しました"),
@@ -9,6 +11,10 @@ JSON_POST_ROUTES: Dict[str, Tuple[bool, bool, str, str]] = {
     "/api/reorganize": (False, False, "handle_reorganize_option_payload", "階層構造・ファイル名変更許可設定の更新中にエラーが発生しました"),
     "/api/handoff/max_tabs": (False, False, "handle_handoff_max_tabs_payload", "自動新タブ上限更新中にエラーが発生しました"),
     "/api/trigger_run": (True, False, "_dispatch_trigger_run_payload", "自動Run送信処理中にエラーが発生しました"),
+    "/api/mode": (False, False, "_dispatch_set_mode_payload", "動作モードの更新中にエラーが発生しました"),
+    "/api/mode/cycle": (True, False, "_dispatch_cycle_mode_payload", "動作モードの切替中にエラーが発生しました"),
+    "/api/mode/prompt": (True, False, "_dispatch_mode_prompt_payload", "モード別プロンプト取得中にエラーが発生しました"),
+    "/api/slide/prompt": (True, False, "_dispatch_slide_prompt_payload", "スライド作成プロンプト取得中にエラーが発生しました"),
     "/api/summary_prompt": (True, False, "_dispatch_summary_prompt_payload", "要約・プロンプト取得中にエラーが発生しました"),
     "/api/auto_organize/prompt": (True, False, "_dispatch_auto_organize_prompt_payload", "自動整理プロンプト取得中にエラーが発生しました"),
     "/api/bloat/targets": (True, False, "_dispatch_bloat_targets_payload", "自動分割対象取得中にエラーが発生しました"),
@@ -56,6 +62,10 @@ def build_landing_info_payload() -> Dict[str, object]:
             "binding": "/api/binding",
             "bind": "/api/bind",
             "unbind": "/api/unbind",
+            "mode": "/api/mode",
+            "mode_cycle": "/api/mode/cycle",
+            "mode_prompt": "/api/mode/prompt",
+            "slide_prompt": "/api/slide/prompt",
             "prompt": "/api/prompt",
             "summary_prompt": "/api/summary_prompt",
             "auto_organize_prompt": "/api/auto_organize/prompt",
@@ -115,3 +125,7 @@ def get_bridge_recovery_status(bridge: Any) -> Dict[str, object]:
         if isinstance(status, dict):
             return status
     return {"stopped": False}
+
+def get_bridge_mode_status(bridge: Any) -> Dict[str, object]:
+    """ブリッジから現在の動作モードおよび利用可能モード一覧を取得する。"""
+    return resolve_bridge_mode_status(bridge)

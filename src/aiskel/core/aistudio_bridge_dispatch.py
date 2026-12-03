@@ -119,6 +119,11 @@ class BridgeServerDispatchMixin:
             resolved_allow = allow_reorganize
         else:
             raise ValueError("allow_reorganize を真偽値で指定してください")
+        resolved_mode: Union[AppMode, str] = (
+            self.get_current_mode()
+            if (mode is None or (isinstance(mode, str) and not mode.strip()))
+            else mode
+        )
         prompt_kwargs: Dict[str, Any] = {
             "output_dir": self.output_dir,
             "allow_reorganize": resolved_allow,
@@ -126,9 +131,16 @@ class BridgeServerDispatchMixin:
             "allow_split": allow_split,
             "allow_rename": allow_rename,
             "allow_move": allow_move,
+            "mode": resolved_mode,
         }
-        if mode is not None:
-            prompt_kwargs["mode"] = mode
+        exec_lock = getattr(self, "_exec_lock", None)
+        if exec_lock is not None:
+            with exec_lock:
+                return get_prompt_response(
+                    self.project_root,
+                    pattern,
+                    **prompt_kwargs,
+                )
         return get_prompt_response(
             self.project_root,
             pattern,
@@ -259,6 +271,7 @@ class BridgeServerDispatchMixin:
         handoff_id: Optional[str] = None,
         *,
         allow_reorganize: Optional[bool] = None,
+        current_mode: Optional[Union[AppMode, str]] = None,
     ) -> Dict[str, object]:
         """指定されたブラウザタブをこのブリッジへ紐づける。"""
         raw_info = self._binding_manager.bind(
@@ -266,6 +279,7 @@ class BridgeServerDispatchMixin:
             tab_title=tab_title,
             tab_url=tab_url,
             allow_reorganize=allow_reorganize,
+            current_mode=current_mode,
         )
         # assign_tabで自動生成タブの残り回数を確定させてからbinding情報を拡張する
         if handoff_id:
@@ -280,6 +294,7 @@ class BridgeServerDispatchMixin:
         handoff_id: Optional[str] = None,
         *,
         allow_reorganize: Optional[bool] = None,
+        current_mode: Optional[Union[AppMode, str]] = None,
     ) -> Tuple[bool, Dict[str, object]]:
         """未紐づけの場合のみブラウザタブを紐づけ、(今回新規紐づけしたか, 紐づけ情報) を返す。"""
         newly_bound, raw_info = self._binding_manager.bind_if_unbound(
@@ -287,6 +302,7 @@ class BridgeServerDispatchMixin:
             tab_title=tab_title,
             tab_url=tab_url,
             allow_reorganize=allow_reorganize,
+            current_mode=current_mode,
         )
         if newly_bound and handoff_id:
             self._handoff_manager.assign_tab(handoff_id, str(raw_info.get("tab_id") or tab_id))
@@ -382,6 +398,12 @@ class BridgeServerDispatchMixin:
 
     def _dispatch_slide_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         return self._dispatch_job(payload, action="slide_prompt")
+
+    def _dispatch_set_mode_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="set_mode")
+
+    def _dispatch_cycle_mode_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="cycle_mode")
 
     def _dispatch_auto_organize_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         return self._dispatch_job(payload, action="auto_organize_prompt")

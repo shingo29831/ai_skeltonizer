@@ -1,26 +1,24 @@
 """Module: @role: ブリッジ経由のプロンプト取得・要約統合・設定推論処理および分割・整理プロンプト公開ファサードを提供する。"""
 from datetime import datetime
 from http import HTTPStatus
-from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple
 
-from ..config import load_two_stage_config_from_meta
-from ..mode_config import (
-    APP_MODE_LABELS,
-    DEFAULT_APP_MODE,
-    SUPPORTED_APP_MODES,
-    AppMode,
-    is_supported_app_mode,
-    list_app_modes,
-    load_default_mode_from_meta,
-    validate_app_mode,
-)
 from ..prompt_constraints import (
     OrganizeOptions,
     extract_organize_options_from_mapping,
     resolve_organize_options,
 )
 from .aistudio_auto_organize import build_auto_organize_combined_text
+from .aistudio_bridge_mode_prompts import (
+    _reset_tab_recovery_for_new_prompt,
+    _sync_tab_organize_options,
+    get_prompt_response,
+    handle_cycle_mode,
+    handle_mode_prompt,
+    handle_set_mode,
+    handle_slide_prompt,
+    handle_summary_prompt,
+)
 from .aistudio_bridge_task_prompts import (
     handle_bloat_targets,
     handle_organize_handoff,
@@ -30,7 +28,6 @@ from .aistudio_bridge_task_prompts import (
     handle_split_prompt,
 )
 from .aistudio_bridge_types import (
-    DEFAULT_ALLOW_REORGANIZE,
     DEFAULT_NEW_CHAT_URL,
     extract_allow_reorganize_option,
     normalize_new_chat_url,
@@ -42,14 +39,7 @@ from .aistudio_config_infer import (
 )
 from .aistudio_handoff import (
     HandoffKind,
-    format_summary_prompt_text,
     load_project_summary_text,
-)
-from .aistudio_prompts import (
-    SLIDE_PROMPT_KEY,
-    PromptPattern,
-    list_prompt_patterns,
-    load_prompt_for_pattern,
 )
 from .aistudio_recovery_prompts import (
     CodeBlockStopAnalysis,
@@ -58,9 +48,6 @@ from .aistudio_recovery_prompts import (
     build_execute_recovery_prompt,
     build_no_patch_recovery_prompt,
 )
-from .scope_builder import build_directory_index_text
-from .slide_prompt_context import build_slide_combined_prompt
-from .token_counter import estimate_tokens
 
 __all__ = [
     "CodeBlockStopAnalysis",
