@@ -1,11 +1,11 @@
 {
   "version": 1,
   "meta": {
-    "title": "ai_skeltonizer - かんたん紹介",
-    "subtitle": "さまざまな作業をいつものブラウザ版AIチャットで簡単にこなせるよう支援するツール（現在はコーディング・スライド作成に対応）",
+    "title": "GAgenG - かんたん紹介",
+    "subtitle": "いつものブラウザ版AIチャットで、さまざまな作業を自動化するツール（コーディング・スライド作成対応）",
     "author": "",
     "aspectRatio": "16:9",
-    "updatedAt": ""
+    "updatedAt": "2026-12-04T06:53:00.000Z"
   },
   "theme": {
     "primaryColor": "#2563eb",
@@ -21,7 +21,7 @@
       "bgColor": "#f8fafc",
       "bgGradient": "",
       "bgSvg": "<svg viewBox=\"0 0 1280 720\" xmlns=\"http://www.w3.org/2000/svg\"><defs><linearGradient id=\"covGrad\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"#eff6ff\"/><stop offset=\"100%\" stop-color=\"#f8fafc\"/></linearGradient></defs><rect width=\"1280\" height=\"720\" fill=\"url(#covGrad)\"/><circle cx=\"1120\" cy=\"130\" r=\"240\" fill=\"#dbeafe\" opacity=\"0.6\"/><circle cx=\"180\" cy=\"650\" r=\"190\" fill=\"#e0f2fe\" opacity=\"0.7\"/><rect x=\"865\" y=\"210\" width=\"330\" height=\"240\" rx=\"24\" fill=\"#ffffff\" stroke=\"#bfdbfe\" stroke-width=\"2\" opacity=\"0.9\"/><circle cx=\"915\" cy=\"262\" r=\"14\" fill=\"#2563eb\"/><rect x=\"945\" y=\"252\" width=\"190\" height=\"20\" rx=\"8\" fill=\"#dbeafe\"/><rect x=\"900\" y=\"305\" width=\"260\" height=\"16\" rx=\"8\" fill=\"#e2e8f0\"/><rect x=\"900\" y=\"337\" width=\"220\" height=\"16\" rx=\"8\" fill=\"#e2e8f0\"/><rect x=\"900\" y=\"385\" width=\"120\" height=\"34\" rx=\"17\" fill=\"#2563eb\"/><rect x=\"1035\" y=\"385\" width=\"120\" height=\"34\" rx=\"17\" fill=\"#0ea5e9\"/></svg>",
-      "notes": "普段使っているブラウザ版AIチャットを、もっと簡単・気軽に活用するためのツール ai_skeltonizer (aiskel) の紹介です。",
+      "notes": "普段のブラウザ版AIチャットを気軽に自動化できるツール GAgenG (aiskel) の紹介です。",
       "elements": [
         {
           "id": "el-cover-badge",
@@ -43,7 +43,7 @@
           "y": 27,
           "w": 56,
           "h": 16,
-          "content": "[b]ai_skeltonizer[/b] [size:28px][color:#64748b](aiskel)[/color][/size]",
+          "content": "[b]GAgenG[/b] [size:28px][color:#64748b](aiskel)[/color][/size]",
           "style": {
             "fontSize": "54px",
             "color": "#0f172a"
@@ -56,9 +56,9 @@
           "y": 47,
           "w": 56,
           "h": 21,
-          "content": "[b]さまざまな作業をブラウザのAIチャットで簡単にできるように支援する[/b]ことを目指すツールです",
+          "content": "[b]いつものブラウザAIチャット[/b]で、さまざまな作業をかんたん自動化。",
           "style": {
-            "fontSize": "22px",
+            "fontSize": "24px",
             "color": "#0f172a"
           }
         },
@@ -69,7 +69,7 @@
           "y": 72,
           "w": 56,
           "h": 12,
-          "content": "現在の対応作業（2種類）: [b][color:#2563eb]コーディング[/color][/b] ／ [b][color:#0ea5e9]スライド作成[/color][/b]",
+          "content": "対応作業: [b][color:#2563eb]コーディング[/color][/b] ／ [b][color:#0ea5e9]スライド作成[/color][/b]",
           "style": {
             "fontSize": "20px",
             "color": "#334155"
@@ -84,7 +84,7 @@
       "bgColor": "#ffffff",
       "bgGradient": "",
       "bgSvg": "<svg viewBox=\"0 0 1280 720\" xmlns=\"http://www.w3.org/2000/svg\"><circle cx=\"1200\" cy=\"680\" r=\"160\" fill=\"#f1f5f9\"/></svg>",
-      "notes": "APIキーや難しい設定なしで、いつものブラウザ版AIチャット画面をそのまま自動アシスタントとして使える仕組みを説明します。",
+      "notes": "APIキーや難しい設定なしで、いつものブラウザAIを自動アシスタントとして使う流れを説明します。",
       "elements": [
         {
           "id": "el-vision-head",
@@ -93,7 +93,7 @@
           "y": 5,
           "w": 88,
           "h": 11,
-          "content": "[b]目標：さまざまな作業をブラウザのAIチャットで簡単に[/b]",
+          "content": "[b]いつものブラウザAIで、作業をかんたん自動化[/b]",
           "style": {
             "fontSize": "34px",
             "color": "#0f172a"
@@ -106,7 +106,7 @@
           "y": 19,
           "w": 88,
           "h": 45,
-          "svgContent": "<svg viewBox=\"0 0 1120 320\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"20\" y=\"30\" width=\"310\" height=\"260\" rx=\"18\" fill=\"#eff6ff\" stroke=\"#93c5fd\" stroke-width=\"2\"/><text x=\"175\" y=\"76\" text-anchor=\"middle\" font-size=\"22\" font-weight=\"700\" fill=\"#1e3a8a\">1. 準備はおまかせ</text><rect x=\"44\" y=\"100\" width=\"262\" height=\"44\" rx=\"10\" fill=\"#ffffff\" stroke=\"#bfdbfe\"/><text x=\"175\" y=\"128\" text-anchor=\"middle\" font-size=\"17\" font-weight=\"600\" fill=\"#2563eb\">面倒なコピペ不要</text><text x=\"175\" y=\"178\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">手元のフォルダやファイルを整理</text><text x=\"175\" y=\"206\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">AIに伝える指示文を自動作成</text><text x=\"175\" y=\"234\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">開いている空チャットに自動入力</text><path d=\"M338 160 L396 160\" stroke=\"#2563eb\" stroke-width=\"4\" stroke-linecap=\"round\"/><polygon points=\"392,150 408,160 392,170\" fill=\"#2563eb\"/><rect x=\"410\" y=\"30\" width=\"300\" height=\"260\" rx=\"18\" fill=\"#f0f9ff\" stroke=\"#7dd3fc\" stroke-width=\"2\"/><text x=\"560\" y=\"76\" text-anchor=\"middle\" font-size=\"22\" font-weight=\"700\" fill=\"#0c4a6e\">2. いつものAI画面で実行</text><rect x=\"426\" y=\"100\" width=\"268\" height=\"44\" rx=\"10\" fill=\"#ffffff\" stroke=\"#bae6fd\"/><text x=\"560\" y=\"127\" text-anchor=\"middle\" font-size=\"15\" font-weight=\"600\" fill=\"#0284c7\">AI Studio / Gemini / ChatGPT等</text><text x=\"560\" y=\"178\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">APIキーや追加料金なしで使える</text><text x=\"560\" y=\"206\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">拡張機能がAIの返答完了を見守り</text><text x=\"560\" y=\"234\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">そのまま会話で微調整も可能</text><path d=\"M718 160 L776 160\" stroke=\"#0ea5e9\" stroke-width=\"4\" stroke-linecap=\"round\"/><polygon points=\"772,150 788,160 772,170\" fill=\"#0ea5e9\"/><rect x=\"790\" y=\"30\" width=\"310\" height=\"260\" rx=\"18\" fill=\"#ecfdf5\" stroke=\"#6ee7b7\" stroke-width=\"2\"/><text x=\"945\" y=\"76\" text-anchor=\"middle\" font-size=\"22\" font-weight=\"700\" fill=\"#065f46\">3. 結果を自動で反映</text><rect x=\"818\" y=\"100\" width=\"254\" height=\"44\" rx=\"10\" fill=\"#ffffff\" stroke=\"#a7f3d0\"/><text x=\"945\" y=\"128\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"600\" fill=\"#059669\">コード修正・スライド作成</text><text x=\"945\" y=\"178\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">AIの提案を手元ファイルへ自動保存</text><text x=\"945\" y=\"206\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">エラーがないか自動チェックも実施</text><text x=\"945\" y=\"234\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">続きの作業を次タブへ自動引継ぎ</text></svg>",
+          "svgContent": "<svg viewBox=\"0 0 1120 320\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"20\" y=\"30\" width=\"310\" height=\"260\" rx=\"18\" fill=\"#eff6ff\" stroke=\"#93c5fd\" stroke-width=\"2\"/><text x=\"175\" y=\"76\" text-anchor=\"middle\" font-size=\"22\" font-weight=\"700\" fill=\"#1e3a8a\">1. 準備はおまかせ</text><rect x=\"44\" y=\"100\" width=\"262\" height=\"44\" rx=\"10\" fill=\"#ffffff\" stroke=\"#bfdbfe\"/><text x=\"175\" y=\"128\" text-anchor=\"middle\" font-size=\"17\" font-weight=\"600\" fill=\"#2563eb\">面倒なコピペ不要</text><text x=\"175\" y=\"178\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">手元のファイルを自動で整理</text><text x=\"175\" y=\"206\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">AIへの指示文を自動作成</text><text x=\"175\" y=\"234\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">空チャット欄へ自動で入力</text><path d=\"M338 160 L396 160\" stroke=\"#2563eb\" stroke-width=\"4\" stroke-linecap=\"round\"/><polygon points=\"392,150 408,160 392,170\" fill=\"#2563eb\"/><rect x=\"410\" y=\"30\" width=\"300\" height=\"260\" rx=\"18\" fill=\"#f0f9ff\" stroke=\"#7dd3fc\" stroke-width=\"2\"/><text x=\"560\" y=\"76\" text-anchor=\"middle\" font-size=\"22\" font-weight=\"700\" fill=\"#0c4a6e\">2. いつもの画面で実行</text><rect x=\"426\" y=\"100\" width=\"268\" height=\"44\" rx=\"10\" fill=\"#ffffff\" stroke=\"#bae6fd\"/><text x=\"560\" y=\"127\" text-anchor=\"middle\" font-size=\"15\" font-weight=\"600\" fill=\"#0284c7\">AI Studio / Gemini / ChatGPT等</text><text x=\"560\" y=\"178\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">APIキー・追加料金なし</text><text x=\"560\" y=\"206\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">拡張機能が返答完了を検知</text><text x=\"560\" y=\"234\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">チャットでそのまま微調整</text><path d=\"M718 160 L776 160\" stroke=\"#0ea5e9\" stroke-width=\"4\" stroke-linecap=\"round\"/><polygon points=\"772,150 788,160 772,170\" fill=\"#0ea5e9\"/><rect x=\"790\" y=\"30\" width=\"310\" height=\"260\" rx=\"18\" fill=\"#ecfdf5\" stroke=\"#6ee7b7\" stroke-width=\"2\"/><text x=\"945\" y=\"76\" text-anchor=\"middle\" font-size=\"22\" font-weight=\"700\" fill=\"#065f46\">3. 結果を自動反映</text><rect x=\"818\" y=\"100\" width=\"254\" height=\"44\" rx=\"10\" fill=\"#ffffff\" stroke=\"#a7f3d0\"/><text x=\"945\" y=\"128\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"600\" fill=\"#059669\">コード修正・スライド作成</text><text x=\"945\" y=\"178\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">AIの提案を自動でファイル保存</text><text x=\"945\" y=\"206\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">保存前にエラーを自動チェック</text><text x=\"945\" y=\"234\" text-anchor=\"middle\" font-size=\"16\" fill=\"#334155\">続きの作業を次タブへ引継ぎ</text></svg>",
           "style": {}
         },
         {
@@ -117,12 +117,12 @@
           "w": 88,
           "h": 26,
           "items": [
-            "[b]目指すゴール[/b]: API設定など難しい準備なしで、普段のブラウザ版AIチャットから様々な作業を簡単にこなせるようにします",
-            "[b]面倒なコピペを自動化[/b]: 「手元の情報を整理 → チャットへ送信 → AIの結果をファイルへ保存」の往復をサポートします",
-            "[b]現在の対応範囲[/b]: 現在は「コーディング」と「スライド作成」の2つのみ対応しており、今後さらに作業を増やせる設計です"
+            "[b]準備いらず[/b]: APIキー不要。普段のブラウザAIをそのまま使えます",
+            "[b]コピペ自動化[/b]: 情報の整理・送信・ファイル保存の往復を自動化します",
+            "[b]広がる対応作業[/b]: 現在はコーディングとスライド作成に対応。今後も拡大予定です"
           ],
           "style": {
-            "fontSize": "19px"
+            "fontSize": "20px"
           }
         }
       ]
@@ -134,7 +134,7 @@
       "bgColor": "#ffffff",
       "bgGradient": "",
       "bgSvg": "",
-      "notes": "現在対応している2つの作業モード（コーディング・スライド作成）と、今後の拡張性をわかりやすく紹介します。",
+      "notes": "現在使える2つの作業モードと、今後の拡張性を紹介します。",
       "elements": [
         {
           "id": "el-feat-head",
@@ -143,7 +143,7 @@
           "y": 5,
           "w": 88,
           "h": 11,
-          "content": "[b]現在できる作業と、これからの広がり[/b]",
+          "content": "[b]いまできること・これから[/b]",
           "style": {
             "fontSize": "34px",
             "color": "#0f172a"
@@ -157,10 +157,10 @@
           "w": 43,
           "h": 70,
           "items": [
-            "[b]現在は2つの作業に対応[/b]: まずは「コーディング」と「スライド作成」の2つから実用化しています",
-            "[b]① コーディング ([code]coding[/code])[/b]: コードの要約から修正の反映・テスト確認・ファイル整理まで一括サポート",
-            "[b]② スライド作成 ([code]slide[/code])[/b]: アプリの特徴をAIに伝えて、ブラウザでそのまま見られるスライド資料を生成",
-            "[b]これからの広がり[/b]: ブラウザAIと連携する共通の仕組みを活かし、文書作成や調査など様々な作業へ拡大予定です"
+            "[b]2つの作業に対応[/b]: 現在はコーディングとスライド作成が使えます",
+            "[b]① コーディング ([code]coding[/code])[/b]: 要約・修正反映・テスト・整理を一括サポート",
+            "[b]② スライド作成 ([code]slide[/code])[/b]: アプリの特徴を伝え、ブラウザで見られる資料を作成",
+            "[b]今後の広がり[/b]: 文書作成や調査など、さらに多様な作業へ拡大予定です"
           ],
           "style": {
             "fontSize": "20px"
@@ -173,7 +173,7 @@
           "y": 20,
           "w": 42,
           "h": 70,
-          "svgContent": "<svg viewBox=\"0 0 540 480\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"10\" y=\"10\" width=\"520\" height=\"460\" rx=\"20\" fill=\"#f8fafc\" stroke=\"#e2e8f0\" stroke-width=\"2\"/><text x=\"270\" y=\"48\" text-anchor=\"middle\" font-size=\"20\" font-weight=\"700\" fill=\"#0f172a\">選べる作業モード</text><rect x=\"34\" y=\"74\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#eff6ff\" stroke=\"#2563eb\" stroke-width=\"2\"/><rect x=\"50\" y=\"92\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#2563eb\"/><text x=\"96\" y=\"110\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">利用可能</text><text x=\"158\" y=\"112\" font-size=\"20\" font-weight=\"700\" fill=\"#1e3a8a\">coding（コーディング）</text><text x=\"50\" y=\"144\" font-size=\"15\" fill=\"#334155\">• ファイルの中身をスッキリ要約してAIへ共有</text><text x=\"50\" y=\"168\" font-size=\"15\" fill=\"#334155\">• AIの修正案を安全チェックして自動保存</text><rect x=\"34\" y=\"204\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#f0f9ff\" stroke=\"#0ea5e9\" stroke-width=\"2\"/><rect x=\"50\" y=\"222\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#0ea5e9\"/><text x=\"96\" y=\"240\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">利用可能</text><text x=\"158\" y=\"242\" font-size=\"20\" font-weight=\"700\" fill=\"#0c4a6e\">slide（スライド作成）</text><text x=\"50\" y=\"274\" font-size=\"15\" fill=\"#334155\">• アプリの特徴を自動でAIへ伝えて資料化</text><text x=\"50\" y=\"298\" font-size=\"15\" fill=\"#334155\">• 専用ページですぐに閲覧・手直し・保存が可能</text><rect x=\"34\" y=\"334\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#ffffff\" stroke=\"#94a3b8\" stroke-width=\"2\" stroke-dasharray=\"8 6\"/><rect x=\"50\" y=\"352\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#64748b\"/><text x=\"96\" y=\"370\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">今後拡大</text><text x=\"158\" y=\"372\" font-size=\"20\" font-weight=\"700\" fill=\"#475569\">さらに多様な作業モードへ</text><text x=\"50\" y=\"404\" font-size=\"15\" fill=\"#64748b\">• ドキュメント作成・コードレビュー・調査 など</text><text x=\"50\" y=\"428\" font-size=\"15\" fill=\"#64748b\">• ブラウザAIを自動で動かす共通土台を活用</text></svg>",
+          "svgContent": "<svg viewBox=\"0 0 540 480\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"10\" y=\"10\" width=\"520\" height=\"460\" rx=\"20\" fill=\"#f8fafc\" stroke=\"#e2e8f0\" stroke-width=\"2\"/><text x=\"270\" y=\"48\" text-anchor=\"middle\" font-size=\"20\" font-weight=\"700\" fill=\"#0f172a\">選べる作業モード</text><rect x=\"34\" y=\"74\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#eff6ff\" stroke=\"#2563eb\" stroke-width=\"2\"/><rect x=\"50\" y=\"92\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#2563eb\"/><text x=\"96\" y=\"110\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">利用可能</text><text x=\"158\" y=\"112\" font-size=\"20\" font-weight=\"700\" fill=\"#1e3a8a\">coding（コーディング）</text><text x=\"50\" y=\"144\" font-size=\"15\" fill=\"#334155\">• コードをスッキリ要約してAIへ共有</text><text x=\"50\" y=\"168\" font-size=\"15\" fill=\"#334155\">• 修正案を安全チェックして自動保存</text><rect x=\"34\" y=\"204\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#f0f9ff\" stroke=\"#0ea5e9\" stroke-width=\"2\"/><rect x=\"50\" y=\"222\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#0ea5e9\"/><text x=\"96\" y=\"240\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">利用可能</text><text x=\"158\" y=\"242\" font-size=\"20\" font-weight=\"700\" fill=\"#0c4a6e\">slide（スライド作成）</text><text x=\"50\" y=\"274\" font-size=\"15\" fill=\"#334155\">• アプリの特徴を自動でAIへ伝えて資料化</text><text x=\"50\" y=\"298\" font-size=\"15\" fill=\"#334155\">• 専用ページですぐ閲覧・編集・保存</text><rect x=\"34\" y=\"334\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#ffffff\" stroke=\"#94a3b8\" stroke-width=\"2\" stroke-dasharray=\"8 6\"/><rect x=\"50\" y=\"352\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#64748b\"/><text x=\"96\" y=\"370\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">今後拡大</text><text x=\"158\" y=\"372\" font-size=\"20\" font-weight=\"700\" fill=\"#475569\">さらに多様な作業モードへ</text><text x=\"50\" y=\"404\" font-size=\"15\" fill=\"#64748b\">• 文書作成・コードレビュー・調査 など</text><text x=\"50\" y=\"428\" font-size=\"15\" fill=\"#64748b\">• ブラウザAIを自動で動かす共通土台を活用</text></svg>",
           "style": {}
         }
       ]
@@ -185,7 +185,7 @@
       "bgColor": "#ffffff",
       "bgGradient": "",
       "bgSvg": "",
-      "notes": "パソコン側のアプリ・つなぎ役・ブラウザの拡張機能がどのように連携して自動化しているかを簡単に図解します。",
+      "notes": "PC側アプリ・つなぎ役・ブラウザ拡張機能の3つが連携して自動化する流れを図解します。",
       "elements": [
         {
           "id": "el-arch-head",
@@ -194,7 +194,7 @@
           "y": 5,
           "w": 88,
           "h": 11,
-          "content": "[b]仕組み：パソコンとブラウザが自動で連携する流れ[/b]",
+          "content": "[b]動く仕組み：PCとブラウザの自動連携[/b]",
           "style": {
             "fontSize": "34px",
             "color": "#0f172a"
@@ -207,7 +207,7 @@
           "y": 19,
           "w": 88,
           "h": 47,
-          "svgContent": "<svg viewBox=\"0 0 1120 340\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"18\" y=\"24\" width=\"312\" height=\"292\" rx=\"16\" fill=\"#f8fafc\" stroke=\"#94a3b8\" stroke-width=\"2\"/><text x=\"174\" y=\"60\" text-anchor=\"middle\" font-size=\"19\" font-weight=\"700\" fill=\"#0f172a\">1. パソコン側の整理・保存役</text><rect x=\"30\" y=\"82\" width=\"288\" height=\"58\" rx=\"10\" fill=\"#ffffff\" stroke=\"#cbd5e1\"/><text x=\"174\" y=\"107\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#2563eb\">ファイル要約・地図作り</text><text x=\"174\" y=\"129\" text-anchor=\"middle\" font-size=\"13\" fill=\"#475569\">長いコードを短く整理してAIに伝達</text><rect x=\"30\" y=\"154\" width=\"288\" height=\"58\" rx=\"10\" fill=\"#ffffff\" stroke=\"#cbd5e1\"/><text x=\"174\" y=\"179\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#2563eb\">安全チェック・自動反映</text><text x=\"174\" y=\"201\" text-anchor=\"middle\" font-size=\"13\" fill=\"#475569\">文法エラーやテストを確認して保存</text><rect x=\"30\" y=\"226\" width=\"288\" height=\"58\" rx=\"10\" fill=\"#ffffff\" stroke=\"#cbd5e1\"/><text x=\"174\" y=\"251\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#2563eb\">スライド用ファイル作成</text><text x=\"174\" y=\"273\" text-anchor=\"middle\" font-size=\"13\" fill=\"#475569\">スライドのデータと表示用HTMLを生成</text><rect x=\"398\" y=\"24\" width=\"324\" height=\"292\" rx=\"16\" fill=\"#eff6ff\" stroke=\"#2563eb\" stroke-width=\"2\"/><text x=\"560\" y=\"60\" text-anchor=\"middle\" font-size=\"19\" font-weight=\"700\" fill=\"#1e3a8a\">2. つなぎ役（ブリッジ）</text><rect x=\"410\" y=\"82\" width=\"300\" height=\"68\" rx=\"10\" fill=\"#ffffff\" stroke=\"#93c5fd\"/><text x=\"560\" y=\"110\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#1d4ed8\">安全なデータ受け渡し</text><text x=\"560\" y=\"134\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">認証キー付きでブラウザとやり取り</text><rect x=\"410\" y=\"164\" width=\"300\" height=\"68\" rx=\"10\" fill=\"#ffffff\" stroke=\"#93c5fd\"/><text x=\"560\" y=\"192\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#1d4ed8\">OSの操作サポート</text><text x=\"560\" y=\"216\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">Win / Mac / Linux で空タブに自動貼付</text><rect x=\"410\" y=\"246\" width=\"300\" height=\"50\" rx=\"10\" fill=\"#dbeafe\"/><text x=\"560\" y=\"277\" text-anchor=\"middle\" font-size=\"15\" font-weight=\"700\" fill=\"#1e40af\">次の作業への自動バトン渡し</text><rect x=\"790\" y=\"24\" width=\"312\" height=\"292\" rx=\"16\" fill=\"#f0f9ff\" stroke=\"#0ea5e9\" stroke-width=\"2\"/><text x=\"946\" y=\"60\" text-anchor=\"middle\" font-size=\"19\" font-weight=\"700\" fill=\"#0c4a6e\">3. ブラウザ側の見守り役</text><rect x=\"802\" y=\"82\" width=\"288\" height=\"68\" rx=\"10\" fill=\"#ffffff\" stroke=\"#7dd3fc\"/><text x=\"946\" y=\"110\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#0284c7\">AIの返答完了を自動検知</text><text x=\"946\" y=\"134\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">完了したら自動で修正や確認を実行</text><rect x=\"802\" y=\"164\" width=\"288\" height=\"68\" rx=\"10\" fill=\"#ffffff\" stroke=\"#7dd3fc\"/><text x=\"946\" y=\"192\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#0284c7\">画面上の操作パネル</text><text x=\"946\" y=\"216\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">モード切替・復旧をワンクリック操作</text><rect x=\"802\" y=\"246\" width=\"288\" height=\"50\" rx=\"10\" fill=\"#e0f2fe\"/><text x=\"946\" y=\"277\" text-anchor=\"middle\" font-size=\"15\" font-weight=\"700\" fill=\"#0369a1\">新しいタブを開いて自動貼り付け</text><path d=\"M334 128 L392 128\" stroke=\"#2563eb\" stroke-width=\"3\"/><polygon points=\"388,120 400,128 388,136\" fill=\"#2563eb\"/><path d=\"M396 200 L338 200\" stroke=\"#059669\" stroke-width=\"3\"/><polygon points=\"342,192 330,200 342,208\" fill=\"#059669\"/><path d=\"M726 128 L784 128\" stroke=\"#0ea5e9\" stroke-width=\"3\"/><polygon points=\"780,120 792,128 780,136\" fill=\"#0ea5e9\"/><path d=\"M788 200 L730 200\" stroke=\"#059669\" stroke-width=\"3\"/><polygon points=\"734,192 722,200 734,208\" fill=\"#059669\"/></svg>",
+          "svgContent": "<svg viewBox=\"0 0 1120 340\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"18\" y=\"24\" width=\"312\" height=\"292\" rx=\"16\" fill=\"#f8fafc\" stroke=\"#94a3b8\" stroke-width=\"2\"/><text x=\"174\" y=\"60\" text-anchor=\"middle\" font-size=\"19\" font-weight=\"700\" fill=\"#0f172a\">1. PC側の整理・保存役</text><rect x=\"30\" y=\"82\" width=\"288\" height=\"58\" rx=\"10\" fill=\"#ffffff\" stroke=\"#cbd5e1\"/><text x=\"174\" y=\"107\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#2563eb\">ファイル要約・地図作り</text><text x=\"174\" y=\"129\" text-anchor=\"middle\" font-size=\"13\" fill=\"#475569\">長いコードを短く整理して伝達</text><rect x=\"30\" y=\"154\" width=\"288\" height=\"58\" rx=\"10\" fill=\"#ffffff\" stroke=\"#cbd5e1\"/><text x=\"174\" y=\"179\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#2563eb\">安全チェック・自動反映</text><text x=\"174\" y=\"201\" text-anchor=\"middle\" font-size=\"13\" fill=\"#475569\">文法エラーとテストを確認して保存</text><rect x=\"30\" y=\"226\" width=\"288\" height=\"58\" rx=\"10\" fill=\"#ffffff\" stroke=\"#cbd5e1\"/><text x=\"174\" y=\"251\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#2563eb\">スライド用ファイル作成</text><text x=\"174\" y=\"273\" text-anchor=\"middle\" font-size=\"13\" fill=\"#475569\">スライドデータと表示HTMLを生成</text><rect x=\"398\" y=\"24\" width=\"324\" height=\"292\" rx=\"16\" fill=\"#eff6ff\" stroke=\"#2563eb\" stroke-width=\"2\"/><text x=\"560\" y=\"60\" text-anchor=\"middle\" font-size=\"19\" font-weight=\"700\" fill=\"#1e3a8a\">2. つなぎ役（ブリッジ）</text><rect x=\"410\" y=\"82\" width=\"300\" height=\"68\" rx=\"10\" fill=\"#ffffff\" stroke=\"#93c5fd\"/><text x=\"560\" y=\"110\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#1d4ed8\">安全なデータ受け渡し</text><text x=\"560\" y=\"134\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">認証キー付きでブラウザと通信</text><rect x=\"410\" y=\"164\" width=\"300\" height=\"68\" rx=\"10\" fill=\"#ffffff\" stroke=\"#93c5fd\"/><text x=\"560\" y=\"192\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#1d4ed8\">OSの操作サポート</text><text x=\"560\" y=\"216\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">Win / Mac / Linux で自動貼付</text><rect x=\"410\" y=\"246\" width=\"300\" height=\"50\" rx=\"10\" fill=\"#dbeafe\"/><text x=\"560\" y=\"277\" text-anchor=\"middle\" font-size=\"15\" font-weight=\"700\" fill=\"#1e40af\">次の作業への自動バトン渡し</text><rect x=\"790\" y=\"24\" width=\"312\" height=\"292\" rx=\"16\" fill=\"#f0f9ff\" stroke=\"#0ea5e9\" stroke-width=\"2\"/><text x=\"946\" y=\"60\" text-anchor=\"middle\" font-size=\"19\" font-weight=\"700\" fill=\"#0c4a6e\">3. ブラウザ側の見守り役</text><rect x=\"802\" y=\"82\" width=\"288\" height=\"68\" rx=\"10\" fill=\"#ffffff\" stroke=\"#7dd3fc\"/><text x=\"946\" y=\"110\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#0284c7\">AIの返答完了を自動検知</text><text x=\"946\" y=\"134\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">完了と同時に修正や確認を実行</text><rect x=\"802\" y=\"164\" width=\"288\" height=\"68\" rx=\"10\" fill=\"#ffffff\" stroke=\"#7dd3fc\"/><text x=\"946\" y=\"192\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#0284c7\">画面上の操作パネル</text><text x=\"946\" y=\"216\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">モード切替・復旧をワンクリック</text><rect x=\"802\" y=\"246\" width=\"288\" height=\"50\" rx=\"10\" fill=\"#e0f2fe\"/><text x=\"946\" y=\"277\" text-anchor=\"middle\" font-size=\"15\" font-weight=\"700\" fill=\"#0369a1\">新タブを開いて自動貼り付け</text><path d=\"M334 128 L392 128\" stroke=\"#2563eb\" stroke-width=\"3\"/><polygon points=\"388,120 400,128 388,136\" fill=\"#2563eb\"/><path d=\"M396 200 L338 200\" stroke=\"#059669\" stroke-width=\"3\"/><polygon points=\"342,192 330,200 342,208\" fill=\"#059669\"/><path d=\"M726 128 L784 128\" stroke=\"#0ea5e9\" stroke-width=\"3\"/><polygon points=\"780,120 792,128 780,136\" fill=\"#0ea5e9\"/><path d=\"M788 200 L730 200\" stroke=\"#059669\" stroke-width=\"3\"/><polygon points=\"734,192 722,200 734,208\" fill=\"#059669\"/></svg>",
           "style": {}
         },
         {
@@ -218,12 +218,12 @@
           "w": 88,
           "h": 24,
           "items": [
-            "[b]OSを問わず使える[/b]: Windows・Mac・Linux に対応し、開いているAIチャットタブを見つけて自動で貼り付けます",
-            "[b]ブラウザ拡張機能で快適[/b]: Chrome・Edge・Firefox の拡張機能（またはスクリプト）がAI画面の操作を自動化します",
-            "[b]止まっても安心のリカバリー[/b]: AIの返答が途中で止まったり失敗しても、画面上のパネルからボタン1つで再挑戦できます"
+            "[b]全OS対応[/b]: Windows・Mac・Linuxで空チャットを見つけ、自動貼り付け",
+            "[b]拡張機能で自動化[/b]: Chrome・Edge・Firefox上でAI画面を自動操作",
+            "[b]安心のリカバリー[/b]: 途中で止まっても、画面のボタン1つで再実行"
           ],
           "style": {
-            "fontSize": "18px"
+            "fontSize": "19px"
           }
         }
       ]
@@ -235,7 +235,7 @@
       "bgColor": "#ffffff",
       "bgGradient": "",
       "bgSvg": "",
-      "notes": "コーディングモードで、どうやってAIに賢くコードを理解させ、安全にファイルを書き換えているかを説明します。",
+      "notes": "コーディングモードでのコード共有・安全な自動反映・自動整理の仕組みを説明します。",
       "elements": [
         {
           "id": "el-coding-head",
@@ -244,7 +244,7 @@
           "y": 5,
           "w": 88,
           "h": 11,
-          "content": "[b]作業モード①：コーディング ([color:#2563eb]coding[/color])[/b]",
+          "content": "[b]機能①：コーディング ([color:#2563eb]coding[/color])[/b]",
           "style": {
             "fontSize": "34px",
             "color": "#0f172a"
@@ -258,10 +258,10 @@
           "w": 43,
           "h": 70,
           "items": [
-            "[b]必要な情報だけをスマートに共有[/b]: プログラムの全体図だけを抜き出して伝えるため、大きな開発でもAIが把握しやすい",
-            "[b]AIが自分で必要な箇所を読みに行く[/b]: 足りないファイルがあれば、AIからの要求を自動実行して詳細コードを送ります",
-            "[b]壊さない安全な自動保存[/b]: 保存前にエラーやテストを自動チェックし、問題があれば自動で元に戻します",
-            "[b]コードのお片付けも自動化[/b]: 長くなりすぎたファイルの分割や、増えすぎたフォルダの整理もお任せ"
+            "[b]全体像をスッキリ共有[/b]: 構造だけを要約して伝え、大規模開発でもAIが把握しやすい",
+            "[b]必要なコードを自動取得[/b]: AIの要求に応じ、足りないファイルの詳細を自動送信",
+            "[b]壊さない自動保存[/b]: 保存前にエラーとテストを確認。問題時は自動で元に戻します",
+            "[b]コード整理も自動化[/b]: 長すぎるファイルの分割やフォルダ整理もお任せ"
           ],
           "style": {
             "fontSize": "20px"
@@ -274,7 +274,7 @@
           "y": 20,
           "w": 42,
           "h": 70,
-          "svgContent": "<svg viewBox=\"0 0 540 480\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"10\" y=\"10\" width=\"520\" height=\"460\" rx=\"20\" fill=\"#f8fafc\" stroke=\"#cbd5e1\" stroke-width=\"2\"/><text x=\"270\" y=\"46\" text-anchor=\"middle\" font-size=\"19\" font-weight=\"700\" fill=\"#1e3a8a\">主な対応言語と自動サイクル</text><rect x=\"30\" y=\"64\" width=\"110\" height=\"34\" rx=\"8\" fill=\"#dbeafe\"/><text x=\"85\" y=\"85\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#1e40af\">Python</text><rect x=\"152\" y=\"64\" width=\"112\" height=\"34\" rx=\"8\" fill=\"#dbeafe\"/><text x=\"208\" y=\"85\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#1e40af\">JS / TS</text><rect x=\"276\" y=\"64\" width=\"112\" height=\"34\" rx=\"8\" fill=\"#dbeafe\"/><text x=\"332\" y=\"85\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#1e40af\">C / C++ / C#</text><rect x=\"400\" y=\"64\" width=\"110\" height=\"34\" rx=\"8\" fill=\"#dbeafe\"/><text x=\"455\" y=\"85\" text-anchor=\"middle\" font-size=\"12\" font-weight=\"700\" fill=\"#1e40af\">Java/Dart/Swift</text><rect x=\"30\" y=\"122\" width=\"480\" height=\"92\" rx=\"14\" fill=\"#ffffff\" stroke=\"#93c5fd\" stroke-width=\"2\"/><text x=\"270\" y=\"152\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"700\" fill=\"#0f172a\">AIとの自動やり取り</text><rect x=\"50\" y=\"168\" width=\"190\" height=\"32\" rx=\"8\" fill=\"#eff6ff\"/><text x=\"145\" y=\"189\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"600\" fill=\"#2563eb\">必要なコードを自動送信</text><text x=\"270\" y=\"189\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"700\" fill=\"#64748b\">⇄</text><rect x=\"300\" y=\"168\" width=\"190\" height=\"32\" rx=\"8\" fill=\"#f0f9ff\"/><text x=\"395\" y=\"189\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"600\" fill=\"#0284c7\">別タブで品質チェック</text><path d=\"M270 218 L270 248\" stroke=\"#2563eb\" stroke-width=\"3\"/><polygon points=\"262,244 270,256 278,244\" fill=\"#2563eb\"/><rect x=\"30\" y=\"258\" width=\"480\" height=\"190\" rx=\"14\" fill=\"#ecfdf5\" stroke=\"#10b981\" stroke-width=\"2\"/><text x=\"270\" y=\"290\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"700\" fill=\"#065f46\">安心の安全ガード機能</text><rect x=\"52\" y=\"308\" width=\"205\" height=\"52\" rx=\"8\" fill=\"#ffffff\" stroke=\"#a7f3d0\"/><text x=\"154\" y=\"331\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" fill=\"#047857\">変更OKな場所だけ許可</text><text x=\"154\" y=\"350\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">大事な設定ファイル等を保護</text><rect x=\"283\" y=\"308\" width=\"205\" height=\"52\" rx=\"8\" fill=\"#ffffff\" stroke=\"#a7f3d0\"/><text x=\"385\" y=\"331\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" fill=\"#047857\">文法エラーを事前検査</text><text x=\"385\" y=\"350\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">おかしい時は即キャンセル</text><rect x=\"52\" y=\"376\" width=\"205\" height=\"52\" rx=\"8\" fill=\"#ffffff\" stroke=\"#a7f3d0\"/><text x=\"154\" y=\"399\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" fill=\"#047857\">自動テストで動作確認</text><text x=\"154\" y=\"418\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">失敗したら原因をAIへ共有</text><rect x=\"283\" y=\"376\" width=\"205\" height=\"52\" rx=\"8\" fill=\"#ffffff\" stroke=\"#a7f3d0\"/><text x=\"385\" y=\"399\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" fill=\"#047857\">ファイル分割・整理</text><text x=\"385\" y=\"418\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">大きすぎるコードを自動分割</text></svg>",
+          "svgContent": "<svg viewBox=\"0 0 540 480\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"10\" y=\"10\" width=\"520\" height=\"460\" rx=\"20\" fill=\"#f8fafc\" stroke=\"#cbd5e1\" stroke-width=\"2\"/><text x=\"270\" y=\"46\" text-anchor=\"middle\" font-size=\"19\" font-weight=\"700\" fill=\"#1e3a8a\">対応言語と自動サイクル</text><rect x=\"30\" y=\"64\" width=\"110\" height=\"34\" rx=\"8\" fill=\"#dbeafe\"/><text x=\"85\" y=\"85\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#1e40af\">Python</text><rect x=\"152\" y=\"64\" width=\"112\" height=\"34\" rx=\"8\" fill=\"#dbeafe\"/><text x=\"208\" y=\"85\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#1e40af\">JS / TS</text><rect x=\"276\" y=\"64\" width=\"112\" height=\"34\" rx=\"8\" fill=\"#dbeafe\"/><text x=\"332\" y=\"85\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#1e40af\">C / C++ / C#</text><rect x=\"400\" y=\"64\" width=\"110\" height=\"34\" rx=\"8\" fill=\"#dbeafe\"/><text x=\"455\" y=\"85\" text-anchor=\"middle\" font-size=\"12\" font-weight=\"700\" fill=\"#1e40af\">Java/Dart/Swift</text><rect x=\"30\" y=\"122\" width=\"480\" height=\"92\" rx=\"14\" fill=\"#ffffff\" stroke=\"#93c5fd\" stroke-width=\"2\"/><text x=\"270\" y=\"152\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"700\" fill=\"#0f172a\">AIとの自動やり取り</text><rect x=\"50\" y=\"168\" width=\"190\" height=\"32\" rx=\"8\" fill=\"#eff6ff\"/><text x=\"145\" y=\"189\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"600\" fill=\"#2563eb\">必要なコードを自動送信</text><text x=\"270\" y=\"189\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"700\" fill=\"#64748b\">⇄</text><rect x=\"300\" y=\"168\" width=\"190\" height=\"32\" rx=\"8\" fill=\"#f0f9ff\"/><text x=\"395\" y=\"189\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"600\" fill=\"#0284c7\">別タブで品質チェック</text><path d=\"M270 218 L270 248\" stroke=\"#2563eb\" stroke-width=\"3\"/><polygon points=\"262,244 270,256 278,244\" fill=\"#2563eb\"/><rect x=\"30\" y=\"258\" width=\"480\" height=\"190\" rx=\"14\" fill=\"#ecfdf5\" stroke=\"#10b981\" stroke-width=\"2\"/><text x=\"270\" y=\"290\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"700\" fill=\"#065f46\">安心の安全ガード</text><rect x=\"52\" y=\"308\" width=\"205\" height=\"52\" rx=\"8\" fill=\"#ffffff\" stroke=\"#a7f3d0\"/><text x=\"154\" y=\"331\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" fill=\"#047857\">変更OKな場所だけ許可</text><text x=\"154\" y=\"350\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">大事な設定ファイルを保護</text><rect x=\"283\" y=\"308\" width=\"205\" height=\"52\" rx=\"8\" fill=\"#ffffff\" stroke=\"#a7f3d0\"/><text x=\"385\" y=\"331\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" fill=\"#047857\">文法エラーを事前検査</text><text x=\"385\" y=\"350\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">異常時は即キャンセル</text><rect x=\"52\" y=\"376\" width=\"205\" height=\"52\" rx=\"8\" fill=\"#ffffff\" stroke=\"#a7f3d0\"/><text x=\"154\" y=\"399\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" fill=\"#047857\">自動テストで動作確認</text><text x=\"154\" y=\"418\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">失敗時は原因をAIへ共有</text><rect x=\"283\" y=\"376\" width=\"205\" height=\"52\" rx=\"8\" fill=\"#ffffff\" stroke=\"#a7f3d0\"/><text x=\"385\" y=\"399\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" fill=\"#047857\">ファイル分割・整理</text><text x=\"385\" y=\"418\" text-anchor=\"middle\" font-size=\"13\" fill=\"#334155\">大きすぎるコードを自動分割</text></svg>",
           "style": {}
         }
       ]
@@ -286,7 +286,7 @@
       "bgColor": "#ffffff",
       "bgGradient": "",
       "bgSvg": "",
-      "notes": "スライド作成モードの流れと、プログラミングやスライドにとどまらない今後の可能性を紹介します。",
+      "notes": "スライド作成モードの流れと、今後の広がりを紹介します。",
       "elements": [
         {
           "id": "el-slide-head",
@@ -295,7 +295,7 @@
           "y": 5,
           "w": 88,
           "h": 11,
-          "content": "[b]作業モード②：スライド作成 ([color:#0ea5e9]slide[/color]) と今後[/b]",
+          "content": "[b]機能②：スライド作成 ([color:#0ea5e9]slide[/color]) と今後[/b]",
           "style": {
             "fontSize": "34px",
             "color": "#0f172a"
@@ -309,10 +309,10 @@
           "w": 43,
           "h": 70,
           "items": [
-            "[b]アプリの中身を自動で理解[/b]: どんなプログラムか自動で読み取って整理し、AIにスライド作成を依頼します",
-            "[b]図解入りスライドを自動生成[/b]: テキストや箇条書きだけでなく、分かりやすい図解付きで [code]slides.json[/code] に保存します",
-            "[b]そのまま閲覧＆かんたん編集[/b]: 専用ページを開けば、全画面発表やドラッグ移動での微調整・再保存ができます",
-            "[b]これからの広がり[/b]: コーディングとスライド作成に続き、ブラウザAIで様々な作業を気軽にこなせる未来を目指します"
+            "[b]アプリ内容を自動要約[/b]: 構成を読み取って整理し、AIに資料作成を依頼",
+            "[b]図解つきで自動生成[/b]: 箇条書きや図解を [code]slides.json[/code] に自動保存",
+            "[b]そのまま閲覧＆編集[/b]: 専用ページで全画面発表やドラッグ微調整が可能",
+            "[b]これからの広がり[/b]: ブラウザAIで様々な作業をこなせる未来を目指します"
           ],
           "style": {
             "fontSize": "20px"
@@ -325,7 +325,7 @@
           "y": 20,
           "w": 42,
           "h": 70,
-          "svgContent": "<svg viewBox=\"0 0 540 480\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"10\" y=\"10\" width=\"520\" height=\"460\" rx=\"20\" fill=\"#f0f9ff\" stroke=\"#bae6fd\" stroke-width=\"2\"/><text x=\"270\" y=\"46\" text-anchor=\"middle\" font-size=\"19\" font-weight=\"700\" fill=\"#0c4a6e\">スライドができるまでの4ステップ</text><rect x=\"44\" y=\"72\" width=\"452\" height=\"66\" rx=\"12\" fill=\"#ffffff\" stroke=\"#7dd3fc\" stroke-width=\"2\"/><text x=\"270\" y=\"100\" text-anchor=\"middle\" font-size=\"17\" font-weight=\"700\" fill=\"#0369a1\">1. アプリの情報を自動で収集</text><text x=\"270\" y=\"124\" text-anchor=\"middle\" font-size=\"14\" fill=\"#475569\">フォルダ構成や役割をわかりやすく整理</text><path d=\"M270 142 L270 166\" stroke=\"#0ea5e9\" stroke-width=\"3\"/><polygon points=\"262,162 270,174 278,162\" fill=\"#0ea5e9\"/><rect x=\"44\" y=\"176\" width=\"452\" height=\"66\" rx=\"12\" fill=\"#ffffff\" stroke=\"#7dd3fc\" stroke-width=\"2\"/><text x=\"270\" y=\"204\" text-anchor=\"middle\" font-size=\"17\" font-weight=\"700\" fill=\"#0369a1\">2. ブラウザのAIチャットへ自動送信</text><text x=\"270\" y=\"228\" text-anchor=\"middle\" font-size=\"14\" fill=\"#475569\">スライド作成ルールと一緒にAIへ依頼</text><path d=\"M270 246 L270 270\" stroke=\"#0ea5e9\" stroke-width=\"3\"/><polygon points=\"262,266 270,278 278,266\" fill=\"#0ea5e9\"/><rect x=\"44\" y=\"280\" width=\"452\" height=\"66\" rx=\"12\" fill=\"#ffffff\" stroke=\"#2563eb\" stroke-width=\"2\"/><text x=\"270\" y=\"308\" text-anchor=\"middle\" font-size=\"17\" font-weight=\"700\" fill=\"#1d4ed8\">3. スライドデータ (slides.json) を更新</text><text x=\"270\" y=\"332\" text-anchor=\"middle\" font-size=\"14\" fill=\"#475569\">箇条書きや図解イラストを自動反映</text><path d=\"M270 350 L270 374\" stroke=\"#2563eb\" stroke-width=\"3\"/><polygon points=\"262,370 270,382 278,370\" fill=\"#2563eb\"/><rect x=\"44\" y=\"384\" width=\"452\" height=\"66\" rx=\"12\" fill=\"#2563eb\"/><text x=\"270\" y=\"412\" text-anchor=\"middle\" font-size=\"17\" font-weight=\"700\" fill=\"#ffffff\">4. 専用ビューアですぐ確認・発表</text><text x=\"270\" y=\"436\" text-anchor=\"middle\" font-size=\"14\" fill=\"#dbeafe\">ブラウザで開いて微調整や保存が可能</text></svg>",
+          "svgContent": "<svg viewBox=\"0 0 540 480\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"10\" y=\"10\" width=\"520\" height=\"460\" rx=\"20\" fill=\"#f0f9ff\" stroke=\"#bae6fd\" stroke-width=\"2\"/><text x=\"270\" y=\"46\" text-anchor=\"middle\" font-size=\"19\" font-weight=\"700\" fill=\"#0c4a6e\">スライドができるまでの4ステップ</text><rect x=\"44\" y=\"72\" width=\"452\" height=\"66\" rx=\"12\" fill=\"#ffffff\" stroke=\"#7dd3fc\" stroke-width=\"2\"/><text x=\"270\" y=\"100\" text-anchor=\"middle\" font-size=\"17\" font-weight=\"700\" fill=\"#0369a1\">1. アプリ情報を自動収集</text><text x=\"270\" y=\"124\" text-anchor=\"middle\" font-size=\"14\" fill=\"#475569\">フォルダ構成や役割を自動で整理</text><path d=\"M270 142 L270 166\" stroke=\"#0ea5e9\" stroke-width=\"3\"/><polygon points=\"262,162 270,174 278,162\" fill=\"#0ea5e9\"/><rect x=\"44\" y=\"176\" width=\"452\" height=\"66\" rx=\"12\" fill=\"#ffffff\" stroke=\"#7dd3fc\" stroke-width=\"2\"/><text x=\"270\" y=\"204\" text-anchor=\"middle\" font-size=\"17\" font-weight=\"700\" fill=\"#0369a1\">2. ブラウザAIへ自動送信</text><text x=\"270\" y=\"228\" text-anchor=\"middle\" font-size=\"14\" fill=\"#475569\">作成ルールと一緒にAIへ依頼</text><path d=\"M270 246 L270 270\" stroke=\"#0ea5e9\" stroke-width=\"3\"/><polygon points=\"262,266 270,278 278,266\" fill=\"#0ea5e9\"/><rect x=\"44\" y=\"280\" width=\"452\" height=\"66\" rx=\"12\" fill=\"#ffffff\" stroke=\"#2563eb\" stroke-width=\"2\"/><text x=\"270\" y=\"308\" text-anchor=\"middle\" font-size=\"17\" font-weight=\"700\" fill=\"#1d4ed8\">3. スライドデータを自動更新</text><text x=\"270\" y=\"332\" text-anchor=\"middle\" font-size=\"14\" fill=\"#475569\">箇条書きや図解を slides.json へ反映</text><path d=\"M270 350 L270 374\" stroke=\"#2563eb\" stroke-width=\"3\"/><polygon points=\"262,370 270,382 278,370\" fill=\"#2563eb\"/><rect x=\"44\" y=\"384\" width=\"452\" height=\"66\" rx=\"12\" fill=\"#2563eb\"/><text x=\"270\" y=\"412\" text-anchor=\"middle\" font-size=\"17\" font-weight=\"700\" fill=\"#ffffff\">4. 専用ビューアで確認・発表</text><text x=\"270\" y=\"436\" text-anchor=\"middle\" font-size=\"14\" fill=\"#dbeafe\">ブラウザで開いて微調整や保存が可能</text></svg>",
           "style": {}
         }
       ]
