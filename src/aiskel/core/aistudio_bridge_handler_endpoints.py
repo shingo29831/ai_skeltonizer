@@ -54,6 +54,7 @@ def _handle_get_recovery(handler: Any, bridge: Any, raw_query: str) -> None:
 def _handle_get_prompt(handler: Any, bridge: Any, raw_query: str) -> None:
     query = parse_qs(raw_query)
     pattern = (query.get("pattern") or ["default"])[0]
+    raw_mode = (query.get("mode") or [None])[0]
     raw_allow = (query.get("allow_reorganize") or [None])[0]
     allow_reorganize, allow_err = parse_optional_bool_query_param(raw_allow, name="allow_reorganize")
     if allow_err is not None:
@@ -72,15 +73,17 @@ def _handle_get_prompt(handler: Any, bridge: Any, raw_query: str) -> None:
         handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": org_err})
         return
     try:
+        prompt_kwargs: Dict[str, object] = {}
         if organize_options is not None:
-            prompt_kwargs: Dict[str, object] = {"organize_options": organize_options}
-            if allow_reorganize is not None:
-                prompt_kwargs["allow_reorganize"] = allow_reorganize
+            prompt_kwargs["organize_options"] = organize_options
+        if allow_reorganize is not None:
+            prompt_kwargs["allow_reorganize"] = allow_reorganize
+        if raw_mode is not None:
+            prompt_kwargs["mode"] = raw_mode
+        if prompt_kwargs:
             status_code, body = bridge.get_prompt_payload(pattern, **prompt_kwargs)
-        elif allow_reorganize is None:
-            status_code, body = bridge.get_prompt_payload(pattern)
         else:
-            status_code, body = bridge.get_prompt_payload(pattern, allow_reorganize=allow_reorganize)
+            status_code, body = bridge.get_prompt_payload(pattern)
         handler.send_json(status_code, body)
     except Exception as e:
         print(f"✖ プロンプト取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)

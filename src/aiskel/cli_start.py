@@ -48,6 +48,7 @@ from .core.browser_tab_reuse import focus_existing_empty_chat_tab
 from .core.browser_tab_reuse.types import is_new_chat_target_url
 from .core.clipboard import set_clipboard_text
 from .core.token_counter import estimate_tokens
+from .mode_config import AppMode, load_default_mode_from_meta
 
 _ORIG_FOCUS_DEFAULT_BROWSER = focus_default_browser
 _ORIG_FOCUS_DEFAULT_BROWSER_TARGET = focus_default_browser_target
@@ -154,6 +155,12 @@ def handle_start_command(
 
     copied_bundle = False
     two_stage_override = getattr(parsed_args, "two_stage", None)
+    mode_arg = getattr(parsed_args, "mode", None)
+    is_slide_mode = (
+        str(mode_arg).strip().lower() == AppMode.SLIDE.value
+        if mode_arg is not None
+        else load_default_mode_from_meta(project_root, output_dir) == AppMode.SLIDE.value
+    )
     if not no_clipboard:
         writer = clipboard_writer or set_clipboard_text
         has_manual_scope = bool(
@@ -161,25 +168,30 @@ def handle_start_command(
             or getattr(parsed_args, "git_diff", False)
             or getattr(parsed_args, "only_nodes", [])
         )
-        # テスト等でクリップボード関数が差し替えられていない場合のみ2段階自動判定を通す
+        # テスト等でクリップボード関数が差し替えられていない場合のみ2段階・モード別判定を通す
         if (
             _copy_bundle_to_clipboard is _ORIG_COPY_BUNDLE_TO_CLIPBOARD
             and copy_bundle_to_clipboard is _ORIG_COPY_BUNDLE_IMPORTED
-            and two_stage_override is not False
+            and (two_stage_override is not False or is_slide_mode)
         ):
             policy_arg = getattr(parsed_args, "policy", None)
+            copy_kwargs: Dict[str, Any] = {
+                "two_stage_override": two_stage_override,
+                "has_manual_scope": has_manual_scope,
+                "no_sync": no_sync,
+                "no_bundle": no_bundle,
+                "bundle_format": getattr(parsed_args, "format", "txt"),
+                "policy_path": policy_arg.resolve() if policy_arg else None,
+                "token_estimator": estimate_tokens,
+            }
+            if mode_arg is not None:
+                copy_kwargs["mode"] = mode_arg
             copied_bundle = copy_start_bundle_or_discovery_index(
                 bundle_path,
                 project_root,
                 output_dir,
                 writer,
-                two_stage_override=two_stage_override,
-                has_manual_scope=has_manual_scope,
-                no_sync=no_sync,
-                no_bundle=no_bundle,
-                bundle_format=getattr(parsed_args, "format", "txt"),
-                policy_path=policy_arg.resolve() if policy_arg else None,
-                token_estimator=estimate_tokens,
+                **copy_kwargs,
             )
         else:
             copied_bundle = _copy_bundle_to_clipboard(
@@ -280,6 +292,8 @@ def handle_start_command(
             bridge_kwargs["command_cwd"] = launch_cwd
         if two_stage_override is not None and ("two_stage" in sig.parameters or has_var_kw):
             bridge_kwargs["two_stage"] = two_stage_override
+        if mode_arg is not None and ("current_mode" in sig.parameters or has_var_kw):
+            bridge_kwargs["current_mode"] = mode_arg
     except (TypeError, ValueError):
         pass
 

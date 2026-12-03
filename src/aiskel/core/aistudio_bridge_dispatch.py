@@ -24,9 +24,13 @@ from .aistudio_bridge_prompts import (
     handle_bloat_targets,
     handle_config_handoff,
     handle_config_prompt,
+    handle_cycle_mode,
+    handle_mode_prompt,
     handle_organize_handoff,
     handle_organize_prompt,
     handle_organize_targets,
+    handle_set_mode,
+    handle_slide_prompt,
     handle_split_handoff,
     handle_split_prompt,
     handle_summary_prompt,
@@ -106,28 +110,50 @@ class BridgeServerDispatchMixin:
         allow_split: Optional[bool] = None,
         allow_rename: Optional[bool] = None,
         allow_move: Optional[bool] = None,
+        mode: Optional[Union[AppMode, str]] = None,
     ) -> Tuple[int, Dict[str, object]]:
-        """指定パターンに対応する自動貼り付け用プロンプト文字列を返す。"""
+        """指定パターンまたは動作モードに対応する自動貼り付け用プロンプト文字列を返す。"""
         if allow_reorganize is None:
             resolved_allow = self.get_allow_reorganize()
         elif isinstance(allow_reorganize, bool):
             resolved_allow = allow_reorganize
         else:
             raise ValueError("allow_reorganize を真偽値で指定してください")
+        prompt_kwargs: Dict[str, Any] = {
+            "output_dir": self.output_dir,
+            "allow_reorganize": resolved_allow,
+            "organize_options": organize_options,
+            "allow_split": allow_split,
+            "allow_rename": allow_rename,
+            "allow_move": allow_move,
+        }
+        if mode is not None:
+            prompt_kwargs["mode"] = mode
         return get_prompt_response(
             self.project_root,
             pattern,
-            output_dir=self.output_dir,
-            allow_reorganize=resolved_allow,
-            organize_options=organize_options,
-            allow_split=allow_split,
-            allow_rename=allow_rename,
-            allow_move=allow_move,
+            **prompt_kwargs,
         )
 
     def handle_summary_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """最新のプロジェクト要約バンドルと指定パターンのプロンプトを取得し統合テキストを返す。"""
         return handle_summary_prompt(self, payload)
+
+    def handle_mode_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """指定または現在の動作モードに応じた統合プロンプトを構築して返す。"""
+        return handle_mode_prompt(self, payload)
+
+    def handle_slide_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """スライド作成モード固定でプロジェクト概要付きスライドプロンプトを返す。"""
+        return handle_slide_prompt(self, payload)
+
+    def handle_set_mode_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """動作モード変更リクエストを検証・反映する。"""
+        return handle_set_mode(self, payload)
+
+    def handle_cycle_mode_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """動作モード循環切替リクエストを検証・反映する。"""
+        return handle_cycle_mode(self, payload)
 
     def handle_auto_organize_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """選択された自動整理オプションに応じた自動整理プロンプトと最新要約バンドルの統合テキストを返す。"""
@@ -350,6 +376,12 @@ class BridgeServerDispatchMixin:
 
     def _dispatch_summary_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         return self._dispatch_job(payload, action="summary_prompt")
+
+    def _dispatch_mode_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="mode_prompt")
+
+    def _dispatch_slide_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="slide_prompt")
 
     def _dispatch_auto_organize_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         return self._dispatch_job(payload, action="auto_organize_prompt")

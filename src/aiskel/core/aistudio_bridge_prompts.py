@@ -2,9 +2,19 @@
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, Union
 
 from ..config import load_two_stage_config_from_meta
+from ..mode_config import (
+    APP_MODE_LABELS,
+    DEFAULT_APP_MODE,
+    SUPPORTED_APP_MODES,
+    AppMode,
+    is_supported_app_mode,
+    list_app_modes,
+    load_default_mode_from_meta,
+    validate_app_mode,
+)
 from ..prompt_constraints import (
     OrganizeOptions,
     extract_organize_options_from_mapping,
@@ -36,6 +46,7 @@ from .aistudio_handoff import (
     load_project_summary_text,
 )
 from .aistudio_prompts import (
+    SLIDE_PROMPT_KEY,
     PromptPattern,
     list_prompt_patterns,
     load_prompt_for_pattern,
@@ -48,6 +59,7 @@ from .aistudio_recovery_prompts import (
     build_no_patch_recovery_prompt,
 )
 from .scope_builder import build_directory_index_text
+from .slide_prompt_context import build_slide_combined_prompt
 from .token_counter import estimate_tokens
 
 __all__ = [
@@ -62,9 +74,13 @@ __all__ = [
     "handle_bloat_targets",
     "handle_config_handoff",
     "handle_config_prompt",
+    "handle_cycle_mode",
+    "handle_mode_prompt",
     "handle_organize_handoff",
     "handle_organize_prompt",
     "handle_organize_targets",
+    "handle_set_mode",
+    "handle_slide_prompt",
     "handle_split_handoff",
     "handle_split_prompt",
     "handle_summary_prompt",
@@ -122,12 +138,42 @@ def get_prompt_response(
     allow_split: Optional[bool] = None,
     allow_rename: Optional[bool] = None,
     allow_move: Optional[bool] = None,
+    mode: Optional[Union[AppMode, str]] = None,
 ) -> Tuple[int, Dict[str, object]]:
-    """指定パターンに対応する自動貼り付け用プロンプト文字列を返す。"""
+    """指定パターンまたは動作モードに対応する自動貼り付け用プロンプト文字列を返す。"""
     if not isinstance(allow_reorganize, bool):
         return int(HTTPStatus.BAD_REQUEST), {
             "ok": False,
             "message": "allow_reorganize を真偽値で指定してください",
+        }
+    resolved_mode = AppMode.CODING.value
+    if mode is not None and not (isinstance(mode, str) and not mode.strip()):
+        try:
+            resolved_mode = validate_app_mode(mode)
+        except ValueError as e:
+            return int(HTTPStatus.BAD_REQUEST), {
+                "ok": False,
+                "message": str(e),
+                "supported_modes": list(list_app_modes()),
+            }
+    if resolved_mode == AppMode.SLIDE.value:
+        slide_res = build_slide_combined_prompt(
+            project_root,
+            output_dir=output_dir,
+            summary_text=None,
+            ensure_files=True,
+        )
+        return int(HTTPStatus.OK), {
+            "ok": True,
+            "mode": AppMode.SLIDE.value,
+            "mode_label": APP_MODE_LABELS[AppMode.SLIDE.value],
+            "pattern": SLIDE_PROMPT_KEY,
+            "allow_reorganize": allow_reorganize,
+            "prompt": slide_res.combined_text,
+            "slides_json_path": slide_res.slides_json_rel_path,
+            "slides_html_path": slide_res.slides_html_rel_path,
+            "available_patterns": list(list_prompt_patterns()),
+            "supported_modes": list(list_app_modes()),
         }
     resolved_options: Optional[OrganizeOptions] = None
     if (
@@ -166,10 +212,13 @@ def get_prompt_response(
     normalized = (pattern or "").strip().lower() or PromptPattern.DEFAULT.value
     result: Dict[str, object] = {
         "ok": True,
+        "mode": AppMode.CODING.value,
+        "mode_label": APP_MODE_LABELS[AppMode.CODING.value],
         "pattern": normalized,
         "allow_reorganize": allow_reorganize,
         "prompt": prompt_text,
         "available_patterns": list(list_prompt_patterns()),
+        "supported_modes": list(list_app_modes()),
     }
     if resolved_options is not None:
         result["organize_options"] = resolved_options.to_dict()
@@ -188,8 +237,86 @@ def _normalize_two_stage_param(raw_val: object) -> object:
             return False
     return "auto"
 
+def _resolve_bridge_prompt_mode(bridge: Any, payload: Dict[str, object]) -> Tuple[Optional[str], Optional[str]]:
+    raw_mode = payload.get("mode")
+    if raw_mode is None or (isinstance(raw_mode, str) and not raw_mode.strip()):
+        raw_mode = payload.get("app_mode")
+    if raw_mode is not None and not (isinstance(raw_mode, str) and not raw_mode.strip()):
+        try:
+            return validate_app_mode(raw_mode), None  # type: ignore[arg-type]
+        except ValueError as e:
+            return None, str(e)
+
+    getter = getattr(bridge, "get_current_mode", None)
+    if callable(getter):
+        candidate = getter()
+        if isinstance(candidate, (AppMode, str)) and is_supported_app_mode(candidate):
+            return validate_app_mode(candidate), None
+
+    project_root = getattr(bridge, "project_root", None)
+    output_dir = getattr(bridge, "output_dir", None)
+    if isinstance(project_root, Path):
+        return load_default_mode_from_meta(project_root, output_dir), None
+    return DEFAULT_APP_MODE, None
+
+def _handle_slide_summary_prompt(
+    bridge: Any,
+    payload: Dict[str, object],
+    *,
+    allow_reorganize: bool,
+    organize_options: Optional[OrganizeOptions],
+) -> Tuple[int, Dict[str, object]]:
+    bridge_output_dir = getattr(bridge, "output_dir", None)
+    with bridge._exec_lock:
+        try:
+            full_summary_text = load_project_summary_text(bridge.project_root)
+            slide_res = build_slide_combined_prompt(
+                bridge.project_root,
+                output_dir=bridge_output_dir,
+                summary_text=full_summary_text,
+                ensure_files=True,
+            )
+        except (OSError, ValueError, RuntimeError) as e:
+            return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
+                "ok": False,
+                "message": f"スライド作成プロンプトの生成に失敗しました: {e}",
+            }
+
+    _reset_tab_recovery_for_new_prompt(bridge, payload)
+    _sync_tab_organize_options(bridge, payload, organize_options)
+    full_tokens = estimate_tokens(full_summary_text)
+    overview_tokens = estimate_tokens(slide_res.overview_text)
+    res: Dict[str, object] = {
+        "ok": True,
+        "mode": AppMode.SLIDE.value,
+        "mode_label": APP_MODE_LABELS[AppMode.SLIDE.value],
+        "pattern": SLIDE_PROMPT_KEY,
+        "two_stage_used": False,
+        "allow_reorganize": allow_reorganize,
+        "full_tokens": full_tokens,
+        "index_tokens": overview_tokens,
+        "prompt": slide_res.base_prompt_text,
+        "summary": slide_res.overview_text,
+        "combined_text": slide_res.combined_text,
+        "slides_json_path": slide_res.slides_json_rel_path,
+        "slides_html_path": slide_res.slides_html_rel_path,
+        "available_patterns": list(list_prompt_patterns()),
+        "supported_modes": list(SUPPORTED_APP_MODES),
+    }
+    if organize_options is not None:
+        res["organize_options"] = organize_options.to_dict()
+    return int(HTTPStatus.OK), res
+
 def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
-    """最新のプロジェクト要約バンドル(または2段階探索インデックス)と指定パターンのプロンプトを取得し統合テキストを返す。"""
+    """現在モードおよび指定パターンに応じたプロジェクト概要・プロンプトの統合テキストを返す。"""
+    resolved_mode, mode_err = _resolve_bridge_prompt_mode(bridge, payload)
+    if mode_err is not None or resolved_mode is None:
+        return int(HTTPStatus.BAD_REQUEST), {
+            "ok": False,
+            "message": mode_err or "動作モードが不正です",
+            "supported_modes": list(list_app_modes()),
+        }
+
     reorg_opt, reorg_err = extract_allow_reorganize_option(
         payload,
         default=resolve_bridge_allow_reorganize(bridge),
@@ -205,6 +332,14 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
     )
     if org_err is not None:
         return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": org_err}
+
+    if resolved_mode == AppMode.SLIDE.value:
+        return _handle_slide_summary_prompt(
+            bridge,
+            payload,
+            allow_reorganize=allow_reorganize,
+            organize_options=organize_options,
+        )
 
     raw_pattern = payload.get("pattern")
     pattern = (
@@ -285,6 +420,8 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             _sync_tab_organize_options(bridge, payload, organize_options)
             two_stage_res: Dict[str, object] = {
                 "ok": True,
+                "mode": AppMode.CODING.value,
+                "mode_label": APP_MODE_LABELS[AppMode.CODING.value],
                 "pattern": PromptPattern.DISCOVERY.value,
                 "two_stage_used": True,
                 "allow_reorganize": allow_reorganize,
@@ -294,6 +431,7 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 "summary": index_text,
                 "combined_text": combined_text,
                 "available_patterns": list(list_prompt_patterns()),
+                "supported_modes": list(SUPPORTED_APP_MODES),
             }
             if organize_options is not None:
                 two_stage_res["organize_options"] = organize_options.to_dict()
@@ -304,6 +442,8 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
     combined_text = format_summary_prompt_text(requested_prompt_text, full_summary_text)
     res: Dict[str, object] = {
         "ok": True,
+        "mode": AppMode.CODING.value,
+        "mode_label": APP_MODE_LABELS[AppMode.CODING.value],
         "pattern": pattern.lower(),
         "two_stage_used": False,
         "allow_reorganize": allow_reorganize,
@@ -313,10 +453,69 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         "summary": full_summary_text,
         "combined_text": combined_text,
         "available_patterns": list(list_prompt_patterns()),
+        "supported_modes": list(SUPPORTED_APP_MODES),
     }
     if organize_options is not None:
         res["organize_options"] = organize_options.to_dict()
     return int(HTTPStatus.OK), res
+
+def handle_mode_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+    """指定または現在の動作モードに応じた統合プロンプトを構築して返す。"""
+    return handle_summary_prompt(bridge, payload)
+
+def handle_slide_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+    """スライド作成モード固定でプロジェクト概要付きスライドプロンプトとai_metaファイルを生成して返す。"""
+    slide_payload = dict(payload)
+    slide_payload["mode"] = AppMode.SLIDE.value
+    return handle_summary_prompt(bridge, slide_payload)
+
+def handle_set_mode(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+    """リクエストで指定された動作モードを検証・設定し、最新状態を返す。"""
+    raw_mode = payload.get("mode")
+    if raw_mode is None:
+        raw_mode = payload.get("current_mode")
+    if raw_mode is None:
+        raw_mode = payload.get("app_mode")
+    try:
+        valid_mode = validate_app_mode(raw_mode)  # type: ignore[arg-type]
+    except ValueError as e:
+        return int(HTTPStatus.BAD_REQUEST), {
+            "ok": False,
+            "message": str(e),
+            "supported_modes": list(list_app_modes()),
+        }
+    setter = getattr(bridge, "set_current_mode", None)
+    if callable(setter):
+        return int(HTTPStatus.OK), setter(valid_mode)
+    bm = getattr(bridge, "_binding_manager", None)
+    bm_setter = getattr(bm, "set_current_mode", None)
+    if callable(bm_setter):
+        return int(HTTPStatus.OK), bm_setter(valid_mode)
+    return int(HTTPStatus.NOT_IMPLEMENTED), {
+        "ok": False,
+        "message": "動作モード変更に対応していないブリッジです",
+    }
+
+def handle_cycle_mode(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+    """現在設定されている動作モードをstep分だけ循環切替し、最新状態を返す。"""
+    step = payload.get("step", 1)
+    if not isinstance(step, int) or isinstance(step, bool):
+        return int(HTTPStatus.BAD_REQUEST), {
+            "ok": False,
+            "message": "step は整数で指定してください",
+            "supported_modes": list(list_app_modes()),
+        }
+    cycler = getattr(bridge, "cycle_mode", None)
+    if callable(cycler):
+        return int(HTTPStatus.OK), cycler(step=step)
+    bm = getattr(bridge, "_binding_manager", None)
+    bm_cycler = getattr(bm, "cycle_mode", None)
+    if callable(bm_cycler):
+        return int(HTTPStatus.OK), bm_cycler(step=step)
+    return int(HTTPStatus.NOT_IMPLEMENTED), {
+        "ok": False,
+        "message": "動作モード切替に対応していないブリッジです",
+    }
 
 def handle_auto_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
     """選択された自動整理オプションに応じた自動整理プロンプトと最新要約バンドルの統合テキストを返す。"""

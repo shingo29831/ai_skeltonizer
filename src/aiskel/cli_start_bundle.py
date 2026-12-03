@@ -2,14 +2,16 @@
 import argparse
 import sys
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple, Union
 
 from .cli_parser import process_comma_separated_args
 from .config import SkeletonConfig, load_bundle_filename_from_meta, load_two_stage_config_from_meta
 from .core.aistudio_handoff.text import format_summary_prompt_text
 from .core.aistudio_prompts import PromptPattern, load_prompt_for_pattern
 from .core.scope_builder import build_directory_index_file
+from .core.slide_prompt_context import build_slide_combined_prompt
 from .core.token_counter import estimate_tokens
+from .mode_config import AppMode, load_default_mode_from_meta, validate_app_mode
 
 DEFAULT_BUNDLE_FILENAMES: Tuple[str, ...] = (
     "architecture_bundle.txt",
@@ -188,6 +190,34 @@ def copy_bundle_to_clipboard(
         print(f"⚠ クリップボードへのコピーに失敗しました: {e}", file=sys.stderr)
         return False
 
+def build_start_slide_prompt_text(
+    bundle_path: Optional[Path],
+    project_root: Path,
+    output_dir: Path,
+    *,
+    bundle_format: str = "txt",
+    policy_path: Optional[Path] = None,
+) -> str:
+    """開始フロー向けにai_metaのHTML/JSON生成を担保しつつプロジェクト概要付きスライドプロンプトを組み立てる。"""
+    summary_text: Optional[str] = None
+    if bundle_path is not None and bundle_path.is_file():
+        try:
+            content = bundle_path.read_text(encoding="utf-8")
+            if content.strip():
+                summary_text = content
+        except OSError:
+            summary_text = None
+    result = build_slide_combined_prompt(
+        project_root,
+        output_dir=output_dir,
+        summary_text=summary_text,
+        ensure_files=True,
+        include_files=True,
+        bundle_format=bundle_format,
+        policy_path=policy_path,
+    )
+    return result.combined_text
+
 def copy_start_bundle_or_discovery_index(
     bundle_path: Optional[Path],
     project_root: Path,
@@ -201,11 +231,42 @@ def copy_start_bundle_or_discovery_index(
     bundle_format: str = "txt",
     policy_path: Optional[Path] = None,
     token_estimator: Callable[[str], int] = estimate_tokens,
+    mode: Optional[Union[AppMode, str]] = None,
 ) -> bool:
-    """規模設定に応じて2段階探索用インデックス+プロンプトまたは従来バンドルをクリップボードへコピーする。"""
+    """規模設定・動作モードに応じてスライド用プロンプト、2段階探索インデックス、または通常バンドルをクリップボードへコピーする。"""
     if no_bundle:
         print("ℹ --no-bundle が指定されているためバンドルのクリップボードコピーをスキップしました。")
         return False
+
+    resolved_mode = (
+        validate_app_mode(mode)
+        if mode is not None
+        else load_default_mode_from_meta(project_root, output_dir)
+    )
+    if resolved_mode == AppMode.SLIDE.value:
+        slide_combined: Optional[str] = None
+        try:
+            slide_combined = build_start_slide_prompt_text(
+                bundle_path,
+                project_root,
+                output_dir,
+                bundle_format=bundle_format,
+                policy_path=policy_path,
+            )
+        except Exception as e:
+            print(f"⚠ スライド作成プロンプトの生成に失敗したため通常処理へフォールバックします: {e}", file=sys.stderr)
+        if slide_combined is not None:
+            try:
+                clipboard_writer(slide_combined)
+                est_tokens = token_estimator(slide_combined)
+                print(
+                    "\n📋 スライド作成モード (プロジェクト概要+スライドプロンプト) をクリップボードにコピーしました "
+                    f"(文字数: {len(slide_combined):,} 文字, 推定約 {est_tokens:,} tokens)"
+                )
+                return True
+            except Exception as e:
+                print(f"⚠ クリップボードへのコピーに失敗しました: {e}", file=sys.stderr)
+                return False
 
     two_stage_cfg = load_two_stage_config_from_meta(project_root, output_dir)
     full_tokens = 0

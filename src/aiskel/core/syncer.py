@@ -11,6 +11,7 @@ from ..config import (
     WRITE_PATHS_SAMPLE_FILENAME,
     SkeletonConfig,
 )
+from ..meta_config import load_slide_paths_from_meta
 from .aistudio_prompt_loader import get_meta_prompt_relative_paths
 from .bundle_builder import TokenStats, build_bundle_file
 from .token_counter import estimate_tokens
@@ -65,11 +66,35 @@ class ProjectSyncer:
             "run.sh",
             PENDING_COMMIT_FILENAME,
             WRITE_PATHS_SAMPLE_FILENAME,
+            "slides.json",
+            "slides.html",
+            "presentation.html",
             *META_CANDIDATE_CONFIG_FILES,
             *ALLOWED_WRITE_PATH_TXT_FILES,
             *DENIED_WRITE_PATH_TXT_FILES,
         }
         protected_rel_paths: Set[str] = set(get_meta_prompt_relative_paths())
+
+        # なぜ必要か: カスタム配置のスライドJSON/HTMLが同期時に誤削除されるのを防ぐため
+        try:
+            slide_json_rel, slide_html_rel = load_slide_paths_from_meta(self.project_root, self.output_dir)
+            resolved_out = self.output_dir.resolve()
+            resolved_root = self.project_root.resolve()
+            for raw_rel in (slide_json_rel, slide_html_rel):
+                parts = [p for p in raw_rel.replace("\\", "/").split("/") if p and p != "."]
+                if not parts or any(p == ".." for p in parts):
+                    continue
+                if len(parts) > 1 and parts[0] in ("ai_meta", ".ai_meta"):
+                    protected_rel_paths.add("/".join(parts[1:]))
+                else:
+                    protected_rel_paths.add("/".join(parts))
+                    candidate = resolved_root.joinpath(*parts).resolve()
+                    try:
+                        protected_rel_paths.add(candidate.relative_to(resolved_out).as_posix())
+                    except ValueError:
+                        pass
+        except (OSError, ValueError):
+            pass
 
         if self.config.bundle_filename and self.config.bundle_filename.strip():
             bundle_rel = Path(self.config.bundle_filename.strip().replace("\\", "/")).as_posix().lstrip("./")

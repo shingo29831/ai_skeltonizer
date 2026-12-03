@@ -35,6 +35,34 @@ def execute_bridge_action(bridge: Any, action: str, payload: Dict[str, object]) 
         return bridge.handle_trigger_run_payload(payload)
     if action == "summary_prompt":
         return bridge.handle_summary_prompt_payload(payload)
+    if action == "mode_prompt":
+        handler = getattr(bridge, "handle_mode_prompt_payload", None)
+        if callable(handler):
+            return handler(payload)
+        from .aistudio_bridge_prompts import handle_mode_prompt
+
+        return handle_mode_prompt(bridge, payload)
+    if action == "slide_prompt":
+        handler = getattr(bridge, "handle_slide_prompt_payload", None)
+        if callable(handler):
+            return handler(payload)
+        from .aistudio_bridge_prompts import handle_slide_prompt
+
+        return handle_slide_prompt(bridge, payload)
+    if action == "set_mode":
+        handler = getattr(bridge, "handle_set_mode_payload", None)
+        if callable(handler):
+            return handler(payload)
+        from .aistudio_bridge_prompts import handle_set_mode
+
+        return handle_set_mode(bridge, payload)
+    if action == "cycle_mode":
+        handler = getattr(bridge, "handle_cycle_mode_payload", None)
+        if callable(handler):
+            return handler(payload)
+        from .aistudio_bridge_prompts import handle_cycle_mode
+
+        return handle_cycle_mode(bridge, payload)
     if action == "auto_organize_prompt":
         return bridge.handle_auto_organize_prompt_payload(payload)
     if action == "bloat_targets":

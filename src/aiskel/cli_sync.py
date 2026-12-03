@@ -19,6 +19,7 @@ from .core.bloat_detector import (
 from .core.git_diff_analyzer import get_staged_or_modified_files, parse_direct_dependencies
 from .core.layer_filter import filter_logic_files
 from .core.scanner import generate_tree_text, get_target_files
+from .core.slide_studio import SlideStudioFilesResult, ensure_slide_studio_files
 from .core.syncer import ProjectSyncer
 from .core.token_counter import estimate_tokens
 
@@ -115,6 +116,18 @@ def run_sync(
     deleted_count = syncer.clean_deleted_files(target_files)
     updated_count, skipped_count, bundle_path = syncer.sync_files(target_files, tree_text=tree_text, force_rebuild=force)
 
+    slide_result: Optional[SlideStudioFilesResult] = None
+    try:
+        slide_result = ensure_slide_studio_files(project_root, output_dir)
+    except (OSError, ValueError) as e:
+        print(f"⚠ スライドスタジオファイルの自動生成に失敗しました: {e}", file=sys.stderr)
+
+    if slide_result is not None and not quiet:
+        if slide_result.json_created:
+            print(f"✨ スライドデータJSONを自動作成しました: {slide_result.json_rel_path}")
+        if slide_result.html_created:
+            print(f"✨ スライド閲覧・編集HTMLを自動作成しました: {slide_result.html_rel_path}")
+
     if not quiet:
         stats = syncer.token_stats
         print("\n=== 同期およびコンテキスト最適化完了 ===")
@@ -140,6 +153,11 @@ def run_sync(
             except ValueError:
                 rel_sample = sample_file
             print(f"  - 書き込み制御見本  : {rel_sample} (許可/禁止パスの書き方サンプル)")
+        if slide_result is not None:
+            if slide_result.html_path.exists():
+                print(f"  - スライドビューア  : {slide_result.html_rel_path} (ブラウザ閲覧・編集用HTML)")
+            if slide_result.json_path.exists():
+                print(f"  - スライドデータ    : {slide_result.json_rel_path} (スライド構成JSON)")
 
         print("\n--- トークン・予算削減アナライザー ---")
         print(f"  - 元のフルコード総量 : 約 {stats.raw_tokens:,} tokens")
