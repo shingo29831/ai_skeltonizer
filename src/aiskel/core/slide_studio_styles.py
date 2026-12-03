@@ -447,4 +447,109 @@ html, body {
   font-family: ui-monospace, monospace;
   font-size: 12px;
 }
+/* 未対応疑似クラス混在によるセレクタ全体破棄を防ぐため独立定義する */
+.ss-app.is-fullscreen .ss-topbar,
+.ss-app.is-fullscreen .ss-footer-nav,
+.ss-app.is-fullscreen .ss-banner,
+.ss-app.is-fullscreen .ss-notes-drawer,
+.ss-app.is-fullscreen .ss-sidebar-left,
+.ss-app.is-fullscreen .ss-sidebar-right {
+  display: none !important;
+}
+.ss-app.is-fullscreen .ss-stage-area {
+  background: #000000;
+}
+.ss-app.is-fullscreen .ss-stage-viewport {
+  padding: 0;
+}
+.ss-app.is-fullscreen .ss-slide-canvas {
+  border-radius: 0;
+  box-shadow: none;
+}
+.ss-app.is-fullscreen .ss-el,
+.ss-app.is-fullscreen .ss-el:hover,
+.ss-app.is-fullscreen .ss-el.selected {
+  cursor: default;
+  outline: none;
+  box-shadow: none;
+}
+.ss-app.is-fullscreen .ss-resize-handle {
+  display: none !important;
+}
+.ss-app:fullscreen .ss-topbar,
+.ss-app:fullscreen .ss-footer-nav,
+.ss-app:fullscreen .ss-banner,
+.ss-app:fullscreen .ss-notes-drawer,
+.ss-app:fullscreen .ss-sidebar-left,
+.ss-app:fullscreen .ss-sidebar-right {
+  display: none !important;
+}
+.ss-app:fullscreen .ss-stage-area {
+  background: #000000;
+}
+.ss-app:fullscreen .ss-stage-viewport {
+  padding: 0;
+}
+.ss-app:fullscreen .ss-slide-canvas {
+  border-radius: 0;
+  box-shadow: none;
+}
+.ss-app:fullscreen .ss-el,
+.ss-app:fullscreen .ss-el:hover,
+.ss-app:fullscreen .ss-el.selected {
+  cursor: default;
+  outline: none;
+  box-shadow: none;
+}
+.ss-app:fullscreen .ss-resize-handle {
+  display: none !important;
+}
+.ss-app:-webkit-full-screen .ss-topbar,
+.ss-app:-webkit-full-screen .ss-footer-nav,
+.ss-app:-webkit-full-screen .ss-banner,
+.ss-app:-webkit-full-screen .ss-notes-drawer,
+.ss-app:-webkit-full-screen .ss-sidebar-left,
+.ss-app:-webkit-full-screen .ss-sidebar-right {
+  display: none !important;
+}
+.ss-app:-webkit-full-screen .ss-stage-area {
+  background: #000000;
+}
+.ss-app:-webkit-full-screen .ss-stage-viewport {
+  padding: 0;
+}
+.ss-app:-webkit-full-screen .ss-slide-canvas {
+  border-radius: 0;
+  box-shadow: none;
+}
+.ss-app:-webkit-full-screen .ss-el,
+.ss-app:-webkit-full-screen .ss-el:hover,
+.ss-app:-webkit-full-screen .ss-el.selected {
+  cursor: default;
+  outline: none;
+  box-shadow: none;
+}
+.ss-app:-webkit-full-screen .ss-resize-handle {
+  display: none !important;
+}
+@media (display-mode: fullscreen) {
+  .ss-app.mode-present .ss-topbar,
+  .ss-app.mode-present .ss-footer-nav,
+  .ss-app.mode-present .ss-banner,
+  .ss-app.mode-present .ss-notes-drawer,
+  .ss-app.mode-present .ss-sidebar-left,
+  .ss-app.mode-present .ss-sidebar-right {
+    display: none !important;
+  }
+  .ss-app.mode-present .ss-stage-area {
+    background: #000000;
+  }
+  .ss-app.mode-present .ss-stage-viewport {
+    padding: 0;
+  }
+  .ss-app.mode-present .ss-slide-canvas {
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
 """

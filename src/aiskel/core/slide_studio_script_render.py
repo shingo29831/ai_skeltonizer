@@ -339,9 +339,22 @@ function renderElementContent(node, el) {
   }
 }
 
+function isFullscreenActive() {
+  return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+}
+
+function isPresentationFullscreen() {
+  if (isFullscreenActive()) return true;
+  return Boolean(
+    state.mode === "present" &&
+    window.matchMedia &&
+    window.matchMedia("(display-mode: fullscreen)").matches
+  );
+}
+
 function fitCanvas() {
   const rect = dom.viewport.getBoundingClientRect();
-  const pad = 24;
+  const pad = isPresentationFullscreen() ? 0 : 24;
   const availW = Math.max(200, rect.width - pad);
   const availH = Math.max(150, rect.height - pad);
   const scale = Math.min(availW / CANVAS_W, availH / CANVAS_H);
@@ -393,7 +406,7 @@ function renderSlideList() {
 
 function updateTopbar() {
   dom.deckTitle.textContent = state.data.meta.title || "Presentation";
-  dom.app.className = "ss-app " + (state.mode === "edit" ? "mode-edit" : "mode-present");
+  dom.app.className = "ss-app " + (state.mode === "edit" ? "mode-edit" : "mode-present") + (isFullscreenActive() ? " is-fullscreen" : "");
   dom.sidebarLeft.classList.toggle("drawer-open", state.drawerOpen);
   dom.notesDrawer.classList.toggle("visible", state.notesOpen);
   dom.btnModeToggle.textContent = state.mode === "edit" ? "閲覧モードへ" : "編集モードへ";
@@ -409,5 +422,25 @@ function renderAll() {
   renderSlideList();
   renderStage();
   if (typeof renderInspector === "function") renderInspector();
+}
+
+function handleFullscreenChange() {
+  updateTopbar();
+  fitCanvas();
+  // 全画面遷移直後のレイアウト確定後に再計算してフィット崩れを防ぐ
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(fitCanvas);
+  }
+}
+
+document.addEventListener("fullscreenchange", handleFullscreenChange);
+document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+if (window.matchMedia) {
+  const fsMediaQuery = window.matchMedia("(display-mode: fullscreen)");
+  if (typeof fsMediaQuery.addEventListener === "function") {
+    fsMediaQuery.addEventListener("change", handleFullscreenChange);
+  } else if (typeof fsMediaQuery.addListener === "function") {
+    fsMediaQuery.addListener(handleFullscreenChange);
+  }
 }
 """
