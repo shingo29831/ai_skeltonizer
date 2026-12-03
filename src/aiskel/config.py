@@ -1,7 +1,10 @@
 """Module: @role: フルコード保存対象、関数の保護リスト、およびバンドル出力に関する設定ファサードを提供する。"""
 from dataclasses import dataclass, field
+import json
 from pathlib import Path
-from typing import Set
+import re
+import sys
+from typing import List, Optional, Set, Tuple, Union
 
 from .bloat_config import load_bloat_config_from_meta
 from .command_config import (
