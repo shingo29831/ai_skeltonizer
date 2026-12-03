@@ -62,6 +62,38 @@
 
     const ctrlBox = document.createElement('div');
     ctrlBox.className = 'ctrl-box btn-hidden';
+    const appModeRow = document.createElement('div');
+    appModeRow.className = 'ctrl-row btn-hidden';
+    appModeRow.title = '動作モード（コーディング / スライド作成）を切り替えます';
+    const appModeLabelWrap = document.createElement('div');
+    appModeLabelWrap.className = 'ctrl-label-wrap';
+    const appModeLabel = document.createElement('span');
+    appModeLabel.className = 'ctrl-label';
+    appModeLabel.textContent = '動作モード';
+    appModeLabelWrap.appendChild(appModeLabel);
+    const appModeCtrl = document.createElement('div');
+    appModeCtrl.className = 'mode-ctrl';
+    const appModePrevBtn = document.createElement('button');
+    appModePrevBtn.type = 'button';
+    appModePrevBtn.className = 'auto-tab-step mode-step';
+    appModePrevBtn.textContent = '◀';
+    appModePrevBtn.title = '前のモードへ切り替え';
+    appModePrevBtn.setAttribute('aria-label', '前のモードへ切り替え');
+    const appModePill = document.createElement('span');
+    appModePill.className = 'mode-pill is-coding';
+    appModePill.textContent = 'コーディング';
+    const appModeNextBtn = document.createElement('button');
+    appModeNextBtn.type = 'button';
+    appModeNextBtn.className = 'auto-tab-step mode-step';
+    appModeNextBtn.textContent = '▶';
+    appModeNextBtn.title = '次のモードへ切り替え';
+    appModeNextBtn.setAttribute('aria-label', '次のモードへ切り替え');
+    appModeCtrl.appendChild(appModePrevBtn);
+    appModeCtrl.appendChild(appModePill);
+    appModeCtrl.appendChild(appModeNextBtn);
+    appModeRow.appendChild(appModeLabelWrap);
+    appModeRow.appendChild(appModeCtrl);
+
     const autoRunRow = document.createElement('div');
     autoRunRow.className = 'ctrl-row btn-hidden';
     const autoRunLabelWrap = document.createElement('div');
@@ -127,6 +159,7 @@
     twoStageRow.appendChild(twoStageLabelWrap);
     twoStageRow.appendChild(twoStageBtn);
 
+    ctrlBox.appendChild(appModeRow);
     ctrlBox.appendChild(autoRunRow);
     ctrlBox.appendChild(twoStageRow);
     ctrlBox.appendChild(autoTabRow);

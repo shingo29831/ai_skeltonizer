@@ -76,6 +76,19 @@
       }
     });
     autoTabInput.addEventListener('input', (ev) => ev.stopPropagation());
+    function submitCycleAppMode(step) {
+      if (actionPending || modePending || !currentState || !currentState.connected) return;
+      if (typeof actions.onCycleAppMode !== 'function') return;
+      modePending = true;
+      render(currentState);
+      actions.onCycleAppMode(step, () => {
+        modePending = false;
+        if (currentState) render(currentState);
+      });
+    }
+
+    appModePrevBtn.addEventListener('click', () => submitCycleAppMode(-1));
+    appModeNextBtn.addEventListener('click', () => submitCycleAppMode(1));
     autoRunBtn.addEventListener('click', () => {
       if (!currentState || !currentState.isCurrentTabBound || !currentState.autoRunAllowed) return;
       if (typeof actions.onToggleAutoRun === 'function') actions.onToggleAutoRun();

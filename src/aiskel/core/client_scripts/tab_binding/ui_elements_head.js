@@ -10,6 +10,7 @@
     let reverifyPending = false;
     let organizeMenuOpen = false;
     let maxTabsPending = false;
+    let modePending = false;
     let cmdPending = false;
     let cmdPendingStartedAt = 0;
     let execTimer = null;

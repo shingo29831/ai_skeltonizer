@@ -97,6 +97,30 @@
       splitBox.className = showSplitBox ? 'split-box' : 'split-box btn-hidden';
       meta.className = (showSub || showSplitBox) ? 'meta' : 'meta btn-hidden';
 
+      const showAppMode = Boolean(state.connected && typeof actions.onCycleAppMode === 'function');
+      if (showAppMode) {
+        const modeId = (typeof state.currentMode === 'string' && state.currentMode.trim())
+          ? state.currentMode.trim().toLowerCase()
+          : 'coding';
+        const fallbackModeLabel = modeId === 'slide' ? 'スライド作成' : (modeId === 'coding' ? 'コーディング' : modeId);
+        const modeText = (typeof state.modeLabel === 'string' && state.modeLabel.trim())
+          ? state.modeLabel.trim()
+          : fallbackModeLabel;
+        const supportedCount = Array.isArray(state.supportedModes) && state.supportedModes.length
+          ? state.supportedModes.length
+          : 2;
+        const suffix = modeId.replace(/[^a-z0-9_-]/g, '');
+        appModeRow.className = 'ctrl-row';
+        appModePill.textContent = modePending ? '切替中...' : modeText;
+        appModePill.className = suffix ? ('mode-pill is-' + suffix) : 'mode-pill';
+        appModePill.title = '現在の動作モード: ' + modeText + ' (' + modeId + ')';
+        const modeDisabled = actionPending || modePending || supportedCount <= 1;
+        appModePrevBtn.disabled = modeDisabled;
+        appModeNextBtn.disabled = modeDisabled;
+      } else {
+        appModeRow.className = 'ctrl-row btn-hidden';
+      }
+
       const showAutoRun = Boolean(state.connected && state.isCurrentTabBound);
       if (showAutoRun) {
         autoRunRow.className = 'ctrl-row';
