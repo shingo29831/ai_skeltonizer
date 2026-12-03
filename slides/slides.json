@@ -2,7 +2,7 @@
   "version": 1,
   "meta": {
     "title": "ai_skeltonizer - かんたん紹介",
-    "subtitle": "いつものブラウザ版AIチャットで、いろんな作業を簡単・気軽に自動化するツール",
+    "subtitle": "さまざまな作業をいつものブラウザ版AIチャットで簡単にこなせるよう支援するツール（現在はコーディング・スライド作成に対応）",
     "author": "",
     "aspectRatio": "16:9",
     "updatedAt": ""
@@ -56,7 +56,7 @@
           "y": 47,
           "w": 56,
           "h": 21,
-          "content": "普段使っているブラウザ版AIチャットを使って、プログラミングや資料作りなどの作業を[b]簡単・気軽に[/b]自動化できる支援ツール",
+          "content": "[b]さまざまな作業をブラウザのAIチャットで簡単にできるように支援する[/b]ことを目指すツールです",
           "style": {
             "fontSize": "22px",
             "color": "#0f172a"
@@ -69,7 +69,7 @@
           "y": 72,
           "w": 56,
           "h": 12,
-          "content": "現在の対応作業: [b][color:#2563eb]プログラミング支援[/color][/b] ／ [b][color:#0ea5e9]スライド作成[/color][/b]",
+          "content": "現在の対応作業（2種類）: [b][color:#2563eb]コーディング[/color][/b] ／ [b][color:#0ea5e9]スライド作成[/color][/b]",
           "style": {
             "fontSize": "20px",
             "color": "#334155"
@@ -93,7 +93,7 @@
           "y": 5,
           "w": 88,
           "h": 11,
-          "content": "[b]コンセプト：いつものAIチャットを「自動アシスタント」に[/b]",
+          "content": "[b]目標：さまざまな作業をブラウザのAIチャットで簡単に[/b]",
           "style": {
             "fontSize": "34px",
             "color": "#0f172a"
@@ -117,9 +117,9 @@
           "w": 88,
           "h": 26,
           "items": [
-            "[b]追加コストなしで気軽[/b]: ブラウザで普段使っているAIチャット（無料枠や定額プラン）をそのまま活用できます",
-            "[b]手作業の往復をカット[/b]: 「情報をまとめる → 貼り付けて送信 → 結果を保存」という面倒な流れを自動化します",
-            "[b]いろいろな作業に広がる[/b]: 現在は「プログラミング」と「スライド作成」に対応し、今後も対応作業を増やせる仕組みです"
+            "[b]目指すゴール[/b]: API設定など難しい準備なしで、普段のブラウザ版AIチャットから様々な作業を簡単にこなせるようにします",
+            "[b]面倒なコピペを自動化[/b]: 「手元の情報を整理 → チャットへ送信 → AIの結果をファイルへ保存」の往復をサポートします",
+            "[b]現在の対応範囲[/b]: 現在は「コーディング」と「スライド作成」の2つのみ対応しており、今後さらに作業を増やせる設計です"
           ],
           "style": {
             "fontSize": "19px"
@@ -134,7 +134,7 @@
       "bgColor": "#ffffff",
       "bgGradient": "",
       "bgSvg": "",
-      "notes": "現在対応している2つの作業モード（プログラミング支援・スライド作成）と、今後の拡張性をわかりやすく紹介します。",
+      "notes": "現在対応している2つの作業モード（コーディング・スライド作成）と、今後の拡張性をわかりやすく紹介します。",
       "elements": [
         {
           "id": "el-feat-head",
@@ -157,10 +157,10 @@
           "w": 43,
           "h": 70,
           "items": [
-            "[b]① プログラミング支援 ([code]coding[/code])[/b]: コードの要約から修正の反映・テスト確認・ファイル整理まで一括サポート",
+            "[b]現在は2つの作業に対応[/b]: まずは「コーディング」と「スライド作成」の2つから実用化しています",
+            "[b]① コーディング ([code]coding[/code])[/b]: コードの要約から修正の反映・テスト確認・ファイル整理まで一括サポート",
             "[b]② スライド作成 ([code]slide[/code])[/b]: アプリの特徴をAIに伝えて、ブラウザでそのまま見られるスライド資料を生成",
-            "[b]ボタン1つで切替[/b]: ブラウザ上のメニューから、やりたい作業に合わせてAIへの指示モードを切り替え可能",
-            "[b]今後の拡張性[/b]: 同じ自動連携の仕組みを使って、文書作成や設計レビューなど様々な作業へ広げられます"
+            "[b]これからの広がり[/b]: ブラウザAIと連携する共通の仕組みを活かし、文書作成や調査など様々な作業へ拡大予定です"
           ],
           "style": {
             "fontSize": "20px"
@@ -173,7 +173,7 @@
           "y": 20,
           "w": 42,
           "h": 70,
-          "svgContent": "<svg viewBox=\"0 0 540 480\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"10\" y=\"10\" width=\"520\" height=\"460\" rx=\"20\" fill=\"#f8fafc\" stroke=\"#e2e8f0\" stroke-width=\"2\"/><text x=\"270\" y=\"48\" text-anchor=\"middle\" font-size=\"20\" font-weight=\"700\" fill=\"#0f172a\">選べる作業モード</text><rect x=\"34\" y=\"74\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#eff6ff\" stroke=\"#2563eb\" stroke-width=\"2\"/><rect x=\"50\" y=\"92\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#2563eb\"/><text x=\"96\" y=\"110\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">利用可能</text><text x=\"158\" y=\"112\" font-size=\"20\" font-weight=\"700\" fill=\"#1e3a8a\">coding（プログラミング支援）</text><text x=\"50\" y=\"144\" font-size=\"15\" fill=\"#334155\">• ファイルの中身をスッキリ要約してAIへ共有</text><text x=\"50\" y=\"168\" font-size=\"15\" fill=\"#334155\">• AIの修正案を安全チェックして自動保存</text><rect x=\"34\" y=\"204\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#f0f9ff\" stroke=\"#0ea5e9\" stroke-width=\"2\"/><rect x=\"50\" y=\"222\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#0ea5e9\"/><text x=\"96\" y=\"240\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">利用可能</text><text x=\"158\" y=\"242\" font-size=\"20\" font-weight=\"700\" fill=\"#0c4a6e\">slide（スライド作成）</text><text x=\"50\" y=\"274\" font-size=\"15\" fill=\"#334155\">• アプリの特徴を自動でAIへ伝えて資料化</text><text x=\"50\" y=\"298\" font-size=\"15\" fill=\"#334155\">• 専用ページですぐに閲覧・手直し・保存が可能</text><rect x=\"34\" y=\"334\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#ffffff\" stroke=\"#94a3b8\" stroke-width=\"2\" stroke-dasharray=\"8 6\"/><rect x=\"50\" y=\"352\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#64748b\"/><text x=\"96\" y=\"370\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">今後拡大</text><text x=\"158\" y=\"372\" font-size=\"20\" font-weight=\"700\" fill=\"#475569\">さらに多様な作業モードへ</text><text x=\"50\" y=\"404\" font-size=\"15\" fill=\"#64748b\">• ドキュメント作成・コードレビュー・調査 など</text><text x=\"50\" y=\"428\" font-size=\"15\" fill=\"#64748b\">• ブラウザAIを自動で動かす共通土台を活用</text></svg>",
+          "svgContent": "<svg viewBox=\"0 0 540 480\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"10\" y=\"10\" width=\"520\" height=\"460\" rx=\"20\" fill=\"#f8fafc\" stroke=\"#e2e8f0\" stroke-width=\"2\"/><text x=\"270\" y=\"48\" text-anchor=\"middle\" font-size=\"20\" font-weight=\"700\" fill=\"#0f172a\">選べる作業モード</text><rect x=\"34\" y=\"74\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#eff6ff\" stroke=\"#2563eb\" stroke-width=\"2\"/><rect x=\"50\" y=\"92\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#2563eb\"/><text x=\"96\" y=\"110\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">利用可能</text><text x=\"158\" y=\"112\" font-size=\"20\" font-weight=\"700\" fill=\"#1e3a8a\">coding（コーディング）</text><text x=\"50\" y=\"144\" font-size=\"15\" fill=\"#334155\">• ファイルの中身をスッキリ要約してAIへ共有</text><text x=\"50\" y=\"168\" font-size=\"15\" fill=\"#334155\">• AIの修正案を安全チェックして自動保存</text><rect x=\"34\" y=\"204\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#f0f9ff\" stroke=\"#0ea5e9\" stroke-width=\"2\"/><rect x=\"50\" y=\"222\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#0ea5e9\"/><text x=\"96\" y=\"240\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">利用可能</text><text x=\"158\" y=\"242\" font-size=\"20\" font-weight=\"700\" fill=\"#0c4a6e\">slide（スライド作成）</text><text x=\"50\" y=\"274\" font-size=\"15\" fill=\"#334155\">• アプリの特徴を自動でAIへ伝えて資料化</text><text x=\"50\" y=\"298\" font-size=\"15\" fill=\"#334155\">• 専用ページですぐに閲覧・手直し・保存が可能</text><rect x=\"34\" y=\"334\" width=\"472\" height=\"112\" rx=\"14\" fill=\"#ffffff\" stroke=\"#94a3b8\" stroke-width=\"2\" stroke-dasharray=\"8 6\"/><rect x=\"50\" y=\"352\" width=\"92\" height=\"26\" rx=\"13\" fill=\"#64748b\"/><text x=\"96\" y=\"370\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"#ffffff\">今後拡大</text><text x=\"158\" y=\"372\" font-size=\"20\" font-weight=\"700\" fill=\"#475569\">さらに多様な作業モードへ</text><text x=\"50\" y=\"404\" font-size=\"15\" fill=\"#64748b\">• ドキュメント作成・コードレビュー・調査 など</text><text x=\"50\" y=\"428\" font-size=\"15\" fill=\"#64748b\">• ブラウザAIを自動で動かす共通土台を活用</text></svg>",
           "style": {}
         }
       ]
@@ -230,12 +230,12 @@
     },
     {
       "id": "slide-coding-mode",
-      "title": "機能①：プログラミング支援",
+      "title": "機能①：コーディング",
       "layout": "two-column",
       "bgColor": "#ffffff",
       "bgGradient": "",
       "bgSvg": "",
-      "notes": "プログラミング支援モードで、どうやってAIに賢くコードを理解させ、安全にファイルを書き換えているかを説明します。",
+      "notes": "コーディングモードで、どうやってAIに賢くコードを理解させ、安全にファイルを書き換えているかを説明します。",
       "elements": [
         {
           "id": "el-coding-head",
@@ -244,7 +244,7 @@
           "y": 5,
           "w": 88,
           "h": 11,
-          "content": "[b]作業モード①：プログラミング支援 ([color:#2563eb]coding[/color])[/b]",
+          "content": "[b]作業モード①：コーディング ([color:#2563eb]coding[/color])[/b]",
           "style": {
             "fontSize": "34px",
             "color": "#0f172a"
@@ -312,7 +312,7 @@
             "[b]アプリの中身を自動で理解[/b]: どんなプログラムか自動で読み取って整理し、AIにスライド作成を依頼します",
             "[b]図解入りスライドを自動生成[/b]: テキストや箇条書きだけでなく、分かりやすい図解付きで [code]slides.json[/code] に保存します",
             "[b]そのまま閲覧＆かんたん編集[/b]: 専用ページを開けば、全画面発表やドラッグ移動での微調整・再保存ができます",
-            "[b]これからの広がり[/b]: プログラミングとスライドに続き、ブラウザAIで様々な作業を気軽にこなせる未来を目指します"
+            "[b]これからの広がり[/b]: コーディングとスライド作成に続き、ブラウザAIで様々な作業を気軽にこなせる未来を目指します"
           ],
           "style": {
             "fontSize": "20px"
