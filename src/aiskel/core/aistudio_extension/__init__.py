@@ -23,6 +23,9 @@ from .scripts import build_content_js, build_userscript_js
 from .ui import (
     build_extension_binding_transport_js,
     build_extension_handoff_transport_js,
+    build_options_css,
+    build_options_html,
+    build_options_js,
     build_popup_html,
     build_popup_js,
     build_userscript_binding_transport_js,
@@ -48,6 +51,9 @@ __all__ = [
     "build_extension_handoff_transport_js",
     "build_manifest_json",
     "build_monitor_core_js",
+    "build_options_css",
+    "build_options_html",
+    "build_options_js",
     "build_popup_html",
     "build_popup_js",
     "build_userscript_binding_transport_js",
@@ -114,10 +120,15 @@ def build_manifest_json(
         manifest["content_security_policy"] = {
             "extension_pages": "script-src 'self'; object-src 'self';"
         }
+        manifest["options_ui"] = {
+            "page": "options.html",
+            "open_in_tab": True,
+        }
         manifest["background"] = {
             "scripts": ["background.js"],
         }
     else:
+        manifest["options_page"] = "options.html"
         manifest["background"] = {
             "service_worker": "background.js",
         }
@@ -164,4 +175,7 @@ def export_browser_extension(
     changed |= _write_if_changed(resolved_dir / "content.js", build_content_js())
     changed |= _write_if_changed(resolved_dir / "popup.html", build_popup_html())
     changed |= _write_if_changed(resolved_dir / "popup.js", build_popup_js())
+    changed |= _write_if_changed(resolved_dir / "options.html", build_options_html())
+    changed |= _write_if_changed(resolved_dir / "options.css", build_options_css())
+    changed |= _write_if_changed(resolved_dir / "options.js", build_options_js())
     return resolved_dir, changed
