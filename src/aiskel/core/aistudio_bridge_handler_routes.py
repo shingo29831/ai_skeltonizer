@@ -82,6 +82,7 @@ def build_landing_info_payload() -> Dict[str, object]:
             "organize_targets": "/api/organize/targets",
             "organize_prompt": "/api/organize/prompt",
             "organize_handoff": "/api/organize/handoff",
+            "config": "/api/config",
             "config_prompt": "/api/config/prompt",
             "config_handoff": "/api/config/handoff",
             "tasks_advance": "/api/tasks/advance",

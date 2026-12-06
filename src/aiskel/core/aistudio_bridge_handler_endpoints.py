@@ -4,6 +4,7 @@ from http import HTTPStatus
 from typing import Any, Dict
 from urllib.parse import parse_qs, urlsplit
 
+from ..config import load_project_config_json, save_project_config_json
 from ..mode_config import APP_MODE_LABELS, DEFAULT_APP_MODE, is_supported_app_mode, list_app_modes, validate_app_mode
 from .aistudio_bridge_handler_routes import (
     BRIDGE_LANDING_HTML,
@@ -67,6 +68,17 @@ def _handle_get_auto_version(handler: Any, bridge: Any) -> None:
             "auto_version": auto_version_status,
         },
     )
+
+def _handle_get_config(handler: Any, bridge: Any) -> None:
+    output_dir = getattr(bridge, "output_dir", None)
+    try:
+        result = load_project_config_json(bridge.project_root, output_dir=output_dir)
+        handler.send_json(int(HTTPStatus.OK), {"ok": True, **result})
+    except ValueError as e:
+        handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
+    except Exception as e:
+        print(f"✖ config.json 取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+        handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
 
 def _handle_get_mode(handler: Any, bridge: Any, raw_query: str) -> None:
     query = parse_qs(raw_query)
@@ -249,6 +261,11 @@ def handle_bridge_get_request(handler: Any, bridge: Any, raw_path: str) -> None:
             return
         _handle_get_auto_version(handler, bridge)
         return
+    if req_path in ("/api/config", "/config"):
+        if not handler.verify_access():
+            return
+        _handle_get_config(handler, bridge)
+        return
     if req_path == "/api/mode":
         if not handler.verify_access():
             return
@@ -375,6 +392,47 @@ def _handle_post_unbind(handler: Any, bridge: Any) -> None:
         print("\n🔓 ブラウザタブの紐づけを解除しました。", flush=True)
     handler.send_json(int(HTTPStatus.OK), info)
 
+def _handle_post_config(handler: Any, bridge: Any) -> None:
+    if not handler.verify_access():
+        return
+    payload = handler.read_json_body(allow_empty=False)
+    if payload is None:
+        return
+    raw_replace = payload.get("replace", False)
+    if not isinstance(raw_replace, bool):
+        handler.send_json(
+            int(HTTPStatus.BAD_REQUEST),
+            {"ok": False, "message": "replace は真偽値で指定してください"},
+        )
+        return
+    if "config" in payload:
+        updates = payload.get("config")
+        if not isinstance(updates, dict):
+            handler.send_json(
+                int(HTTPStatus.BAD_REQUEST),
+                {"ok": False, "message": "config はJSONオブジェクトで指定してください"},
+            )
+            return
+    else:
+        updates = {k: v for k, v in payload.items() if k != "replace"}
+    output_dir = getattr(bridge, "output_dir", None)
+    try:
+        result = save_project_config_json(
+            bridge.project_root,
+            updates,
+            replace=raw_replace,
+            output_dir=output_dir,
+        )
+        handler.send_json(
+            int(HTTPStatus.OK),
+            {"ok": True, "message": "設定を保存しました", **result},
+        )
+    except ValueError as e:
+        handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
+    except Exception as e:
+        print(f"✖ config.json 更新中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+        handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
+
 def handle_bridge_post_request(
     handler: Any,
     bridge: Any,
@@ -388,6 +446,9 @@ def handle_bridge_post_request(
         return
     if req_path == "/api/unbind":
         _handle_post_unbind(handler, bridge)
+        return
+    if req_path in ("/api/config", "/config"):
+        _handle_post_config(handler, bridge)
         return
 
     route = JSON_POST_ROUTES.get(req_path)

@@ -38,6 +38,14 @@ from .mode_config import (
     normalize_app_mode,
     validate_app_mode,
 )
+from .project_config_io import (
+    DEFAULT_PROJECT_CONFIG,
+    PROJECT_CONFIG_SCHEMA,
+    WRITE_PATHS_MODE_CHOICES,
+    load_project_config_json,
+    save_project_config_json,
+    validate_project_config_updates,
+)
 from .prompt_constraints import (
     SplitTargetFile,
     SplitTargetPolicyInfo,
