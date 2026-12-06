@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang='ja'>
+<head>
+  <meta charset='utf-8'>
+  <title>aiskel Tab Binder</title>
+  <style>
+__POPUP_CSS__
+  </style>
+</head>
+<body>
+  <header>
+    <span class='brand'>aiskel AI Studio Bridge</span>
+    <div class='header-badges'>
+      <span id='exec-badge' class='badge exec' hidden>実行中</span>
+      <span id='conn-badge' class='badge'>確認中...</span>
+    </div>
+  </header>
+  <div class='project-bar'>
+    <span id='project-info' class='project-text'>接続先を確認しています...</span>
+    <button id='refresh-btn' type='button' class='btn-secondary'>更新</button>
+  </div>
+  <div class='settings-bar mode-bar'>
+    <div class='settings-label'>
+      <span>動作モード</span>
+      <span id='mode-status-label' class='settings-remain'></span>
+    </div>
+    <div class='mode-switcher' role='group' aria-label='動作モード切替'>
+      <button id='mode-prev-btn' type='button' class='step-btn mode-arrow-btn' title='前のモード' aria-label='前のモードへ切り替え'>◀</button>
+      <span id='mode-current-label' class='mode-current-pill is-coding' data-mode='coding' title='現在の動作モード'>コーディング</span>
+      <button id='mode-next-btn' type='button' class='step-btn mode-arrow-btn' title='次のモード' aria-label='次のモードへ切り替え'>▶</button>
+    </div>
+  </div>
+  <div class='settings-bar'>
+    <div class='settings-label'>
+      <span>自動新タブ回数</span>
+      <span id='remain-tabs-label' class='settings-remain'></span>
+    </div>
+    <div class='stepper'>
+      <button id='max-tabs-dec' type='button' class='step-btn' disabled>−</button>
+      <input id='max-tabs-input' type='number' class='num-input' min='0' max='999' step='1' value='1' disabled>
+      <button id='max-tabs-inc' type='button' class='step-btn' disabled>+</button>
+    </div>
+  </div>
+  <div class='settings-bar'>
+    <label class='settings-check-label' for='allow-reorganize-checkbox'>
+      <input id='allow-reorganize-checkbox' type='checkbox' class='settings-checkbox'>
+      <span>階層構造やファイル名の変更を許可する</span>
+    </label>
+    <span id='allow-reorganize-status' class='settings-remain'></span>
+  </div>
+  <div id='auto-version-section' class='settings-bar auto-version-bar'>
+    <div class='auto-version-top'>
+      <label class='settings-check-label' for='auto-version-enabled-checkbox'>
+        <input id='auto-version-enabled-checkbox' type='checkbox' class='settings-checkbox'>
+        <span>自動バージョン管理</span>
+      </label>
+      <div class='auto-version-meta'>
+        <span id='auto-version-current-label' class='version-pill' title='現在のバージョン'>v-</span>
+        <span id='auto-version-status' class='settings-remain'></span>
+      </div>
+    </div>
+    <div class='auto-version-path-row'>
+      <input id='auto-version-path-input' type='text' class='auto-version-path-input' placeholder='.aiskel/version.txt' aria-label='バージョン管理ファイルパス'>
+      <button id='auto-version-save-btn' type='button' class='btn-secondary auto-version-save-btn'>保存</button>
+    </div>
+  </div>
+  <div id='exec-banner' class='exec-banner' hidden>
+    <div class='exec-head'>
+      <span class='exec-label'>
+        <span class='exec-spinner' aria-hidden='true'></span>
+        <span id='exec-title'>コマンド実行中</span>
+      </span>
+      <span id='exec-elapsed' class='exec-elapsed'>0.0s</span>
+    </div>
+    <div id='exec-cmd' class='exec-cmd'></div>
+  </div>
+  <main>
+    <div id='error-box' class='error-note' hidden></div>
+    <div class='section-title'>コマンド実行 (aiskel 起動パス)</div>
+    <section class='cmd-section'>
+      <div id='cmd-cwd' class='cmd-cwd'>実行パス: 未接続</div>
+      <div class='cmd-row'>
+        <input id='cmd-input' type='text' class='cmd-input' placeholder='例: git status / pytest / aiskel b' disabled>
+        <button id='cmd-run-btn' type='button' class='btn-secondary' disabled>実行</button>
+      </div>
+      <div id='cmd-result' class='cmd-result' hidden>
+        <div class='cmd-result-head'>
+          <span id='cmd-status'></span>
+          <button id='cmd-copy-btn' type='button' class='cmd-copy-btn'>コピー</button>
+        </div>
+        <pre id='cmd-output' class='cmd-output'></pre>
+      </div>
+    </section>
+    <div class='section-title'>自動整理</div>
+    <section class='auto-organize-section'>
+      <div class='auto-organize-head'>
+        <button id='auto-organize-toggle-btn' type='button' class='btn-organize' aria-expanded='false' aria-controls='auto-organize-panel'>自動整理</button>
+      </div>
+      <div id='auto-organize-panel' class='auto-organize-panel' hidden>
+        <div class='auto-organize-checks'>
+          <label class='settings-check-label' for='auto-organize-split-checkbox'>
+            <input id='auto-organize-split-checkbox' type='checkbox' class='settings-checkbox'>
+            <span>コード分割</span>
+          </label>
+          <label class='settings-check-label' for='auto-organize-rename-checkbox'>
+            <input id='auto-organize-rename-checkbox' type='checkbox' class='settings-checkbox'>
+            <span>ファイル名変更</span>
+          </label>
+          <label class='settings-check-label' for='auto-organize-move-checkbox'>
+            <input id='auto-organize-move-checkbox' type='checkbox' class='settings-checkbox'>
+            <span>ファイル階層変更</span>
+          </label>
+        </div>
+        <div class='auto-organize-actions'>
+          <button id='auto-organize-run-btn' type='button' class='btn-primary' disabled>実行</button>
+        </div>
+      </div>
+    </section>
+    <div class='section-title'>監視対象タブの選択</div>
+    <div id='tab-list'></div>
+  </main>
+  <script src='popup.js'></script>
+</body>
+</html>

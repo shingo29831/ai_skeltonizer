@@ -4,6 +4,7 @@ from .popup_ui import (
     ALLOW_REORGANIZE_DIRTY_KEY,
     ALLOW_REORGANIZE_STORAGE_KEY,
     build_popup_controls_js,
+    build_popup_css,
     build_popup_html,
     build_popup_js,
     build_popup_state_js,
@@ -13,6 +14,7 @@ from .popup_ui import (
 __all__ = [
     "ALLOW_REORGANIZE_DIRTY_KEY",
     "ALLOW_REORGANIZE_STORAGE_KEY",
+    "build_popup_css",
     "build_popup_html",
     "build_popup_js",
     "build_popup_state_js",
