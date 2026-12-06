@@ -1,11 +1,147 @@
 """Module: @role: Google AI Studioのプロンプト入力テキスト・添付チップ解析・読込状態判定および入力スナップショット構築のJSヘルパー群を生成する。"""
 
+import json
+from typing import Tuple
+
+INVISIBLE_PROMPT_CHARS_JS_PATTERN: str = r"[\u00AD\u200B-\u200F\u2060\uFEFF]"
+KNOWN_GEMINI_PROMPT_PLACEHOLDERS: Tuple[str, ...] = (
+    "Gemini に相談",
+    "Geminiに相談",
+    "Ask Gemini",
+    "Gemini へのプロンプトを入力",
+    "Enter a prompt here",
+)
+
+def build_standalone_placeholder_match_js(
+    el_var: str = "el",
+    text_var: str = "rawText",
+    indent: str = "    ",
+) -> str:
+    """isPlaceholderOnlyInputText未定義時でも同等のプレースホルダ判定を行うJS本体を生成する。"""
+    known_js = json.dumps(list(KNOWN_GEMINI_PROMPT_PLACEHOLDERS), ensure_ascii=False)
+    lines = (
+        f"const _phClean = (val) => String(val || '').replace(/{INVISIBLE_PROMPT_CHARS_JS_PATTERN}/g, '');",
+        "const _phNorm = (val) => _phClean(val).replace(/[\\s\\u00A0\\u3000]+/g, ' ').trim().toLowerCase();",
+        "const _phKey = (val) => _phNorm(val)"
+        ".replace(/([^\\x00-\\x7F])\\s+([A-Za-z0-9])/g, '$1$2')"
+        ".replace(/([A-Za-z0-9])\\s+([^\\x00-\\x7F])/g, '$1$2');",
+        f"const _normText = _phNorm({text_var});",
+        "if (!_normText) return true;",
+        f"const _target = typeof resolvePromptEditableTarget === 'function' ? resolvePromptEditableTarget({el_var}) : {el_var};",
+        "const _isElemLike = (node) => Boolean(node && (node.nodeType === 1 || (node.nodeType === undefined && typeof node.getAttribute === 'function')));",
+        "if (!_isElemLike(_target)) return false;",
+        "const _isGeminiNode = (node) => Boolean(",
+        "  _isElemLike(node) && (",
+        "    (node.classList && (node.classList.contains('ql-editor') || node.classList.contains('ql-blank'))) ||",
+        "    (typeof node.matches === 'function' && node.matches('rich-textarea')) ||",
+        "    (typeof node.closest === 'function' && node.closest('rich-textarea, input-area-v2, .input-area-container, input-container'))",
+        "  )",
+        ");",
+        "const _isBlankQuill = Boolean(_target.classList && _target.classList.contains('ql-blank'));",
+        f"const _isGeminiCtx = _isGeminiNode(_target) || _isGeminiNode({el_var});",
+        "const _candidates = [];",
+        "const _pushAttr = (node, attr) => {",
+        "  if (!node || typeof node.getAttribute !== 'function') return;",
+        "  const val = node.getAttribute(attr);",
+        "  if (val) _candidates.push(val);",
+        "};",
+        "const _nodes = [_target];",
+        f"if ({el_var} && {el_var} !== _target) _nodes.push({el_var});",
+        "const _richHost = typeof _target.closest === 'function' ? _target.closest('rich-textarea') : null;",
+        "if (_richHost && !_nodes.includes(_richHost)) _nodes.push(_richHost);",
+        "for (const _node of _nodes) {",
+        "  _pushAttr(_node, 'placeholder');",
+        "  _pushAttr(_node, 'data-placeholder');",
+        "  _pushAttr(_node, 'aria-placeholder');",
+        "  if (_isBlankQuill || _isGeminiCtx) _pushAttr(_node, 'aria-label');",
+        "}",
+        "if (_isBlankQuill || _isGeminiCtx) {",
+        f"  for (const _ph of {known_js}) _candidates.push(_ph);",
+        "}",
+        "const _textKey = _phKey(_normText);",
+        "return _candidates.some((_ph) => {",
+        "  const _candNorm = _phNorm(_ph);",
+        "  if (!_candNorm) return false;",
+        "  if (_normText === _candNorm) return true;",
+        "  const _candKey = _phKey(_candNorm);",
+        "  return Boolean(_candKey && _textKey === _candKey);",
+        "});",
+    )
+    return "".join(f"{indent}{line}\n" for line in lines)
+
 def build_monitor_dom_prompt_attachments_js() -> str:
     """プロンプト入力テキスト取得・添付チップ解析・読込状態判定・入力スナップショット構築のJSヘルパー群を返す。"""
+    known_placeholders_js = json.dumps(list(KNOWN_GEMINI_PROMPT_PLACEHOLDERS), ensure_ascii=False)
     return (
-        "  const ZERO_WIDTH_PROMPT_CHARS_RE = /[\\u200B-\\u200F\\u2060\\uFEFF]/g;\n\n"
+        f"  const ZERO_WIDTH_PROMPT_CHARS_RE = /{INVISIBLE_PROMPT_CHARS_JS_PATTERN}/g;\n"
+        "  const PROMPT_WHITESPACE_RUN_RE = /[\\s\\u00A0\\u3000]+/g;\n"
+        "  const NON_ASCII_TO_ASCII_SPACE_RE = /([^\\x00-\\x7F])\\s+([A-Za-z0-9])/g;\n"
+        "  const ASCII_TO_NON_ASCII_SPACE_RE = /([A-Za-z0-9])\\s+([^\\x00-\\x7F])/g;\n"
+        f"  const KNOWN_GEMINI_PROMPT_PLACEHOLDERS = {known_placeholders_js};\n\n"
         "  function stripInvisiblePromptChars(text) {\n"
         "    return String(text || '').replace(ZERO_WIDTH_PROMPT_CHARS_RE, '').trim();\n"
+        "  }\n\n"
+        "  function normalizePromptPlaceholderText(text) {\n"
+        "    return String(text || '')\n"
+        "      .replace(ZERO_WIDTH_PROMPT_CHARS_RE, '')\n"
+        "      .replace(PROMPT_WHITESPACE_RUN_RE, ' ')\n"
+        "      .trim()\n"
+        "      .toLowerCase();\n"
+        "  }\n\n"
+        "  function normalizePromptPlaceholderKey(text) {\n"
+        "    const norm = normalizePromptPlaceholderText(text);\n"
+        "    if (!norm) return '';\n"
+        "    return norm\n"
+        "      .replace(NON_ASCII_TO_ASCII_SPACE_RE, '$1$2')\n"
+        "      .replace(ASCII_TO_NON_ASCII_SPACE_RE, '$1$2');\n"
+        "  }\n\n"
+        "  function isPromptElementLike(node) {\n"
+        "    return Boolean(\n"
+        "      node &&\n"
+        "      (node.nodeType === 1 || (node.nodeType === undefined && typeof node.getAttribute === 'function'))\n"
+        "    );\n"
+        "  }\n\n"
+        "  function isGeminiQuillPromptContext(el) {\n"
+        "    if (!isPromptElementLike(el)) return false;\n"
+        "    if (el.classList && (el.classList.contains('ql-editor') || el.classList.contains('ql-blank'))) {\n"
+        "      return true;\n"
+        "    }\n"
+        "    if (typeof el.matches === 'function' && el.matches('rich-textarea')) {\n"
+        "      return true;\n"
+        "    }\n"
+        "    return Boolean(\n"
+        "      typeof el.closest === 'function' &&\n"
+        "      el.closest('rich-textarea, input-area-v2, .input-area-container, input-container')\n"
+        "    );\n"
+        "  }\n\n"
+        "  function collectPromptPlaceholderCandidates(el, target) {\n"
+        "    const candidates = [];\n"
+        "    const pushAttr = (node, attr) => {\n"
+        "      if (!node || typeof node.getAttribute !== 'function') return;\n"
+        "      const val = node.getAttribute(attr);\n"
+        "      if (val) candidates.push(val);\n"
+        "    };\n"
+        "    const isBlankQuill = Boolean(target && target.classList && target.classList.contains('ql-blank'));\n"
+        "    const isGeminiContext = isGeminiQuillPromptContext(target) || isGeminiQuillPromptContext(el);\n"
+        "    const nodes = [target];\n"
+        "    if (el && el !== target) nodes.push(el);\n"
+        "    const richHost = target && typeof target.closest === 'function' ? target.closest('rich-textarea') : null;\n"
+        "    if (richHost && !nodes.includes(richHost)) nodes.push(richHost);\n"
+        "    for (const node of nodes) {\n"
+        "      pushAttr(node, 'placeholder');\n"
+        "      pushAttr(node, 'data-placeholder');\n"
+        "      pushAttr(node, 'aria-placeholder');\n"
+        "      if (isBlankQuill || isGeminiContext) {\n"
+        "        pushAttr(node, 'aria-label');\n"
+        "      }\n"
+        "    }\n"
+        "    // GeminiのQuill入力欄に限定して既知プレースホルダを許容しAI Studio側への影響を防ぐ\n"
+        "    if (isBlankQuill || isGeminiContext) {\n"
+        "      for (const ph of KNOWN_GEMINI_PROMPT_PLACEHOLDERS) {\n"
+        "        candidates.push(ph);\n"
+        "      }\n"
+        "    }\n"
+        "    return candidates;\n"
         "  }\n\n"
         "  function resolvePromptEditableTarget(el) {\n"
         "    if (!el || el.nodeType !== 1) return el;\n"
@@ -98,24 +234,31 @@ def build_monitor_dom_prompt_attachments_js() -> str:
         "    // .ql-editor未解決のrich-textareaは子要素から.ql-clipboardを除外して抽出\n"
         "    if (tag === 'RICH-TEXTAREA' && !target.isContentEditable) {\n"
         "      const extracted = extractBlockAwareChildrenText(target).replace(/\\n$/, '');\n"
-        "      return stripInvisiblePromptChars(extracted) ? extracted : '';\n"
+        "      if (!stripInvisiblePromptChars(extracted) || isPlaceholderOnlyInputText(el, extracted)) {\n"
+        "        return '';\n"
+        "      }\n"
+        "      return extracted;\n"
         "    }\n"
-        "    if (target.classList && target.classList.contains('ql-blank') && !stripInvisiblePromptChars(target.textContent)) {\n"
-        "      return '';\n"
-        "    }\n"
-        "    // <p><br></p>やゼロ幅文字のみの空状態・::beforeプレースホルダのinnerText混入を防ぐ\n"
-        "    if (!stripInvisiblePromptChars(target.textContent)) {\n"
+        "    const rawTextContent = target.textContent || '';\n"
+        "    // <p><br></p>・ゼロ幅文字のみ・プレースホルダのみの空状態と::before混入を防ぐ\n"
+        "    if (!stripInvisiblePromptChars(rawTextContent) || isPlaceholderOnlyInputText(el, rawTextContent)) {\n"
         "      return '';\n"
         "    }\n"
         "    // contenteditableはtextContentだと<br>/<p>改行が脱落するためinnerTextを優先\n"
         "    if (typeof target.innerText === 'string' && target.innerText) {\n"
-        "      return stripInvisiblePromptChars(target.innerText) ? target.innerText : '';\n"
+        "      if (!stripInvisiblePromptChars(target.innerText) || isPlaceholderOnlyInputText(el, target.innerText)) {\n"
+        "        return '';\n"
+        "      }\n"
+        "      return target.innerText;\n"
         "    }\n"
         "    if (target.querySelector && target.querySelector('p, div, br, li')) {\n"
         "      const extracted = extractBlockAwareChildrenText(target).replace(/\\n$/, '');\n"
-        "      return stripInvisiblePromptChars(extracted) ? extracted : '';\n"
+        "      if (!stripInvisiblePromptChars(extracted) || isPlaceholderOnlyInputText(el, extracted)) {\n"
+        "        return '';\n"
+        "      }\n"
+        "      return extracted;\n"
         "    }\n"
-        "    return target.textContent || '';\n"
+        "    return rawTextContent;\n"
         "  }\n\n"
         "  function getPromptAttachmentChips(promptBox) {\n"
         "    if (!promptBox) return [];\n"
@@ -219,36 +362,18 @@ def build_monitor_dom_prompt_attachments_js() -> str:
         "    return chips;\n"
         "  }\n\n"
         "  function isPlaceholderOnlyInputText(el, rawText) {\n"
-        "    const trimmed = stripInvisiblePromptChars(rawText);\n"
-        "    if (!trimmed) return true;\n"
+        "    const norm = normalizePromptPlaceholderText(rawText);\n"
+        "    if (!norm) return true;\n"
         "    const target = resolvePromptEditableTarget(el);\n"
-        "    if (!target || typeof target.getAttribute !== 'function') return false;\n"
-        "    const placeholders = [\n"
-        "      target.getAttribute('placeholder') || '',\n"
-        "      target.getAttribute('data-placeholder') || '',\n"
-        "      target.getAttribute('aria-placeholder') || '',\n"
-        "    ];\n"
-        "    if (target.classList && target.classList.contains('ql-blank')) {\n"
-        "      placeholders.push(target.getAttribute('aria-label') || '');\n"
-        "    }\n"
-        "    if (el && el !== target && typeof el.getAttribute === 'function') {\n"
-        "      placeholders.push(\n"
-        "        el.getAttribute('placeholder') || '',\n"
-        "        el.getAttribute('data-placeholder') || '',\n"
-        "        el.getAttribute('aria-placeholder') || '',\n"
-        "      );\n"
-        "    }\n"
-        "    const richHost = typeof target.closest === 'function' ? target.closest('rich-textarea') : null;\n"
-        "    if (richHost && richHost !== target && typeof richHost.getAttribute === 'function') {\n"
-        "      placeholders.push(\n"
-        "        richHost.getAttribute('placeholder') || '',\n"
-        "        richHost.getAttribute('data-placeholder') || '',\n"
-        "        richHost.getAttribute('aria-placeholder') || '',\n"
-        "      );\n"
-        "    }\n"
+        "    if (!isPromptElementLike(target)) return false;\n"
+        "    const key = normalizePromptPlaceholderKey(norm);\n"
+        "    const placeholders = collectPromptPlaceholderCandidates(el, target);\n"
         "    return placeholders.some((ph) => {\n"
-        "      const clean = stripInvisiblePromptChars(ph);\n"
-        "      return Boolean(clean && trimmed === clean);\n"
+        "      const phNorm = normalizePromptPlaceholderText(ph);\n"
+        "      if (!phNorm) return false;\n"
+        "      if (norm === phNorm) return true;\n"
+        "      const phKey = normalizePromptPlaceholderKey(phNorm);\n"
+        "      return Boolean(phKey && key === phKey);\n"
         "    });\n"
         "  }\n\n"
         "  function isPromptInputEmpty(el) {\n"
@@ -326,3 +451,10 @@ def build_monitor_dom_prompt_attachments_js() -> str:
         "    };\n"
         "  }\n\n"
     )
+
+__all__ = [
+    "INVISIBLE_PROMPT_CHARS_JS_PATTERN",
+    "KNOWN_GEMINI_PROMPT_PLACEHOLDERS",
+    "build_monitor_dom_prompt_attachments_js",
+    "build_standalone_placeholder_match_js",
+]

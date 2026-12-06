@@ -1,5 +1,9 @@
 """Module: @role: 自動Run送信前のタイマー解除・貼付反映確認およびスレッド整合検証のJS関数群と準備状態判定ファサードを提供する。"""
 
+from ..aistudio_monitor_dom.prompt_attachments import (
+    INVISIBLE_PROMPT_CHARS_JS_PATTERN,
+    build_standalone_placeholder_match_js,
+)
 from .checks_target import build_monitor_autorun_checks_target_js
 
 def build_monitor_autorun_checks_js() -> str:
@@ -10,7 +14,7 @@ def build_monitor_autorun_checks_js() -> str:
         "    if (typeof stripInvisiblePromptChars === 'function') {\n"
         "      return stripInvisiblePromptChars(text);\n"
         "    }\n"
-        "    return String(text || '').replace(/[\\u200B-\\u200F\\u2060\\uFEFF]/g, '').trim();\n"
+        f"    return String(text || '').replace(/{INVISIBLE_PROMPT_CHARS_JS_PATTERN}/g, '').trim();\n"
         "  }\n\n"
         "  function isAutoRunQuillEditorElement(el) {\n"
         "    if (!el || el.nodeType !== 1) return false;\n"
@@ -36,34 +40,13 @@ def build_monitor_autorun_checks_js() -> str:
         "    return stripAutoRunInvisibleChars(raw);\n"
         "  }\n\n"
         "  function isAutoRunQuillPlaceholderOnly(el, cleanText) {\n"
-        "    if (!el || el.nodeType !== 1) return !cleanText;\n"
+        "    if (!el || (el.nodeType !== undefined && el.nodeType !== 1)) return !cleanText;\n"
         "    if (!cleanText) return true;\n"
-        "    const isQlBlank = Boolean(el.classList && el.classList.contains('ql-blank'));\n"
-        "    if (!isQlBlank) return false;\n"
-        "    const candidates = [];\n"
-        "    if (el.getAttribute) {\n"
-        "      candidates.push(\n"
-        "        el.getAttribute('data-placeholder'),\n"
-        "        el.getAttribute('placeholder'),\n"
-        "        el.getAttribute('aria-placeholder'),\n"
-        "        el.getAttribute('aria-label')\n"
-        "      );\n"
+        "    if (typeof isPlaceholderOnlyInputText === 'function') {\n"
+        "      return isPlaceholderOnlyInputText(el, cleanText);\n"
         "    }\n"
-        "    const host = el.closest ? el.closest('rich-textarea') : null;\n"
-        "    if (host && host.getAttribute) {\n"
-        "      candidates.push(\n"
-        "        host.getAttribute('data-placeholder'),\n"
-        "        host.getAttribute('placeholder'),\n"
-        "        host.getAttribute('aria-placeholder'),\n"
-        "        host.getAttribute('aria-label')\n"
-        "      );\n"
-        "    }\n"
-        "    for (const cand of candidates) {\n"
-        "      const cleanCand = stripAutoRunInvisibleChars(cand);\n"
-        "      if (cleanCand && cleanText === cleanCand) return true;\n"
-        "    }\n"
-        "    return false;\n"
-        "  }\n\n"
+        + build_standalone_placeholder_match_js(el_var="el", text_var="cleanText")
+        + "  }\n\n"
         "  function getAutoRunPromptInputSnapshot(runBtn) {\n"
         "    const inputEl = typeof findAutoRunPromptInputElement === 'function'\n"
         "      ? findAutoRunPromptInputElement()\n"

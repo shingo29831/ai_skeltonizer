@@ -1,10 +1,15 @@
 """Module: @role: プロンプト貼付時のテキスト正規化照合・Quill入力補完・対象検証のクライアントJavaScriptを生成する。"""
 
+from ..aistudio_monitor_dom.prompt_attachments import (
+    INVISIBLE_PROMPT_CHARS_JS_PATTERN,
+    build_standalone_placeholder_match_js,
+)
+
 def build_handoff_paste_helpers_js() -> str:
     """テキスト照合・Quill入力補完・Gemini新UI同期判定のJSヘルパー関数群を返す。"""
     return (
         "  function stripVerifyInvisibleChars(text) {\n"
-        "    return String(text || '').replace(/[\\u200B-\\u200F\\u2060\\uFEFF]/g, '');\n"
+        f"    return String(text || '').replace(/{INVISIBLE_PROMPT_CHARS_JS_PATTERN}/g, '');\n"
         "  }\n\n"
         "  function normalizeVerifyText(text) {\n"
         "    return stripVerifyInvisibleChars(text).replace(/\\r\\n/g, '\\n').trim();\n"
@@ -65,22 +70,8 @@ def build_handoff_paste_helpers_js() -> str:
         "    if (typeof isPlaceholderOnlyInputText === 'function') {\n"
         "      return isPlaceholderOnlyInputText(el, rawText);\n"
         "    }\n"
-        "    const clean = normalizeVerifyText(rawText);\n"
-        "    if (!clean) return true;\n"
-        "    if (!el || typeof el.getAttribute !== 'function') return false;\n"
-        "    const candidates = [\n"
-        "      el.getAttribute('placeholder') || '',\n"
-        "      el.getAttribute('data-placeholder') || '',\n"
-        "      el.getAttribute('aria-placeholder') || '',\n"
-        "    ];\n"
-        "    if (el.classList && el.classList.contains('ql-blank')) {\n"
-        "      candidates.push(el.getAttribute('aria-label') || '');\n"
-        "    }\n"
-        "    return candidates.some((ph) => {\n"
-        "      const cleanPh = normalizeVerifyText(ph);\n"
-        "      return Boolean(cleanPh && clean === cleanPh);\n"
-        "    });\n"
-        "  }\n\n"
+        + build_standalone_placeholder_match_js(el_var="el", text_var="rawText")
+        + "  }\n\n"
         "  function focusEditableTargetSafely(targetEl) {\n"
         "    if (!targetEl || typeof targetEl.focus !== 'function') return;\n"
         "    try {\n"

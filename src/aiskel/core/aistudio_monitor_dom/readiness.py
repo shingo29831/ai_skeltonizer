@@ -1,5 +1,9 @@
 """Module: @role: Google AI Studio / Geminiの認証・アカウント確定・モデル選択・初期ロード・送信可否を診断するJSヘルパー群を生成する公開ファサードを提供する。"""
 
+from .prompt_attachments import (
+    INVISIBLE_PROMPT_CHARS_JS_PATTERN,
+    build_standalone_placeholder_match_js,
+)
 from .readiness_checks import build_monitor_dom_readiness_checks_js
 
 def build_monitor_dom_readiness_js() -> str:
@@ -69,22 +73,15 @@ def build_monitor_dom_readiness_js() -> str:
         "    if (!el || !el.isConnected) return false;\n"
         "    if (el.matches && (el.matches('.ql-clipboard') || el.closest('.ql-clipboard'))) return false;\n"
         "    const tag = (el.tagName || '').toUpperCase();\n"
+        "    const rawText = (tag === 'TEXTAREA' || tag === 'INPUT') ? (el.value || '') : (el.textContent || '');\n"
+        "    if (typeof isPlaceholderOnlyInputText === 'function') {\n"
+        "      return isPlaceholderOnlyInputText(el, rawText);\n"
+        "    }\n"
         "    if (tag === 'TEXTAREA' || tag === 'INPUT') {\n"
-        "      return !String(el.value || '').replace(/[\\u200B-\\u200F\\u2060\\uFEFF]/g, '').trim();\n"
+        f"      return !String(rawText).replace(/{INVISIBLE_PROMPT_CHARS_JS_PATTERN}/g, '').trim();\n"
         "    }\n"
-        "    const raw = String(el.textContent || '').replace(/[\\u200B-\\u200F\\u2060\\uFEFF]/g, '').trim();\n"
-        "    if (!raw) return true;\n"
-        "    if (el.classList && el.classList.contains('ql-blank')) {\n"
-        "      const ph = [\n"
-        "        el.getAttribute('placeholder') || '',\n"
-        "        el.getAttribute('data-placeholder') || '',\n"
-        "        el.getAttribute('aria-placeholder') || '',\n"
-        "        el.getAttribute('aria-label') || '',\n"
-        "      ].map((v) => String(v).replace(/[\\u200B-\\u200F\\u2060\\uFEFF]/g, '').trim()).filter(Boolean);\n"
-        "      if (ph.includes(raw)) return true;\n"
-        "    }\n"
-        "    return false;\n"
-        "  }\n\n"
+        + build_standalone_placeholder_match_js(el_var="el", text_var="rawText")
+        + "  }\n\n"
         "  function getPageAuthReadinessState() {\n"
         "    const reasons = [];\n"
         "    if (document.readyState === 'loading') {\n"
