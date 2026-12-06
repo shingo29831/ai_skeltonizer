@@ -7,6 +7,9 @@ from .state_script import (
     ALLOW_REORGANIZE_STORAGE_KEY,
     APP_MODE_DIRTY_KEY,
     APP_MODE_STORAGE_KEY,
+    AUTO_VERSION_DIRTY_KEY,
+    AUTO_VERSION_ENABLED_STORAGE_KEY,
+    AUTO_VERSION_PATH_STORAGE_KEY,
     build_popup_state_js,
 )
 from .tabs_script import build_popup_tabs_js
@@ -24,6 +27,9 @@ __all__ = [
     "ALLOW_REORGANIZE_STORAGE_KEY",
     "APP_MODE_DIRTY_KEY",
     "APP_MODE_STORAGE_KEY",
+    "AUTO_VERSION_DIRTY_KEY",
+    "AUTO_VERSION_ENABLED_STORAGE_KEY",
+    "AUTO_VERSION_PATH_STORAGE_KEY",
     "build_popup_html",
     "build_popup_js",
     "build_popup_state_js",

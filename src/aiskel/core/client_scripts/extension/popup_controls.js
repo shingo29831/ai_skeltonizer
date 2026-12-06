@@ -370,15 +370,20 @@ async function refresh(options) {
   const storedAllowReorg = await readStoredAllowReorganize();
   const initialStoredAppModeState = await readStoredAppModeState();
   const initialStoredAppMode = initialStoredAppModeState.hasStored ? initialStoredAppModeState.value : undefined;
+  const initialStoredAutoVersionState = await readStoredAutoVersionState();
   if (!popupConnected && mySeq === refreshSeq && typeof storedAllowReorg === 'boolean' && !allowReorganizeUpdating) {
     updateAllowReorganizeControls(popupConnected, {}, storedAllowReorg);
   }
   if (!popupConnected && mySeq === refreshSeq && initialStoredAppMode && !appModeUpdating) {
     updateAppModeControls(popupConnected, {}, initialStoredAppMode);
   }
+  if (!popupConnected && mySeq === refreshSeq && !autoVersionUpdating && typeof updateAutoVersionControls === 'function') {
+    updateAutoVersionControls(popupConnected, {}, initialStoredAutoVersionState);
+  }
   const res = await sendRuntimeMessage({ type: 'AISKEL_LIST_TABS' });
   if (mySeq !== refreshSeq) return;
   const latestStoredAppModeState = await readStoredAppModeState();
+  const latestStoredAutoVersionState = await readStoredAutoVersionState();
   if (mySeq !== refreshSeq) return;
   refreshBtn.disabled = false;
   const reachable = Boolean(res && res.reachable);
@@ -424,6 +429,19 @@ async function refresh(options) {
         ? res.stored_allow_reorganize
         : storedAllowReorg;
       updateAllowReorganizeControls(false, {}, offlineAllowReorg);
+    }
+  }
+  if (!autoVersionUpdating && typeof updateAutoVersionControls === 'function') {
+    if (connected) {
+      const avSource = (res && res.auto_version && typeof res.auto_version === 'object')
+        ? Object.assign({}, binding, res.auto_version, { auto_version: res.auto_version })
+        : binding;
+      updateAutoVersionControls(true, avSource, latestStoredAutoVersionState);
+    } else {
+      const offlineAv = (res && res.stored_auto_version && typeof res.stored_auto_version === 'object')
+        ? Object.assign({}, latestStoredAutoVersionState, res.stored_auto_version)
+        : latestStoredAutoVersionState;
+      updateAutoVersionControls(false, {}, offlineAv);
     }
   }
   updateCommandControls(connected, binding);
@@ -512,6 +530,9 @@ try {
       if ((msg.binding.current_mode || msg.binding.mode) && !appModeUpdating) {
         updateAppModeControls(true, msg.binding);
       }
+      if (!autoVersionUpdating && typeof updateAutoVersionControls === 'function' && (typeof msg.binding.auto_version_enabled === 'boolean' || (msg.binding.auto_version && typeof msg.binding.auto_version === 'object'))) {
+        updateAutoVersionControls(true, msg.binding);
+      }
       if (!autoOrganizeRunning) {
         updateAutoOrganizeControls(true);
       }
@@ -543,6 +564,19 @@ try {
         if (nextMode && !appModeUpdating) {
           updateAppModeControls(popupConnected, {}, nextMode);
         }
+      }
+      if ((changes[AUTO_VERSION_ENABLED_STORAGE_KEY] || changes[AUTO_VERSION_PATH_STORAGE_KEY]) && !autoVersionUpdating && typeof updateAutoVersionControls === 'function') {
+        const nextEnabled = changes[AUTO_VERSION_ENABLED_STORAGE_KEY] && typeof changes[AUTO_VERSION_ENABLED_STORAGE_KEY].newValue === 'boolean'
+          ? changes[AUTO_VERSION_ENABLED_STORAGE_KEY].newValue
+          : currentAutoVersionEnabled;
+        const nextPath = changes[AUTO_VERSION_PATH_STORAGE_KEY] && typeof changes[AUTO_VERSION_PATH_STORAGE_KEY].newValue === 'string'
+          ? changes[AUTO_VERSION_PATH_STORAGE_KEY].newValue
+          : currentAutoVersionPath;
+        updateAutoVersionControls(popupConnected, {}, {
+          hasStored: true,
+          enabled: nextEnabled,
+          version_file_path: nextPath,
+        });
       }
     });
   }

@@ -10,6 +10,11 @@ const APP_MODE_DIRTY_KEY = __APP_MODE_DIRTY_KEY__;
 const DEFAULT_APP_MODE = __DEFAULT_APP_MODE__;
 const SUPPORTED_APP_MODES = __SUPPORTED_APP_MODES__;
 const APP_MODE_LABELS = __APP_MODE_LABELS__;
+const AUTO_VERSION_ENABLED_STORAGE_KEY = __AUTO_VERSION_ENABLED_STORAGE_KEY__;
+const AUTO_VERSION_PATH_STORAGE_KEY = __AUTO_VERSION_PATH_STORAGE_KEY__;
+const AUTO_VERSION_DIRTY_KEY = __AUTO_VERSION_DIRTY_KEY__;
+const DEFAULT_AUTO_VERSION_ENABLED = __DEFAULT_AUTO_VERSION_ENABLED__;
+const DEFAULT_VERSION_FILE_PATH = __DEFAULT_VERSION_FILE_PATH__;
 const AISTUDIO_TAB_PATTERNS = ['https://aistudio.google.com/*', 'https://gemini.google.com/*'];
 const pendingHandoffsByTab = new Map();
 const suppressedAutoBindTabIds = new Set();
@@ -23,7 +28,10 @@ let bridgeReorganizeSynced = false;
 let reorganizeMutationSeq = 0;
 let bridgeAppModeSynced = false;
 let appModeMutationSeq = 0;
+let bridgeAutoVersionSynced = false;
+let autoVersionMutationSeq = 0;
 
+/* __BACKGROUND_AUTO_VERSION_SYNC_JS__ */
 function readStoredReorganizeState() {
   return new Promise((resolve) => {
     try {
@@ -674,15 +682,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 (() => {
   const initSyncSeq = reorganizeMutationSeq;
   const initModeSyncSeq = appModeMutationSeq;
+  const initAvSyncSeq = autoVersionMutationSeq;
   bridgeRequest('/api/binding', 'GET')
     .then(async (res) => {
       await syncReorganizeFromBridgeBinding(res, initSyncSeq);
       await syncAppModeFromBridgeBinding(res, initModeSyncSeq);
+      if (res.connected && res.data && !hasBridgeAutoVersionPayload(res.data)) {
+        const avRes = await bridgeRequest('/api/auto_version', 'GET').catch(() => null);
+        if (avRes && avRes.connected && avRes.data) {
+          await syncAutoVersionFromBridgeBinding(avRes, initAvSyncSeq);
+        }
+      } else {
+        await syncAutoVersionFromBridgeBinding(res, initAvSyncSeq);
+      }
       syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
     })
     .catch(() => {
       bridgeReorganizeSynced = false;
       bridgeAppModeSynced = false;
+      bridgeAutoVersionSynced = false;
       syncBridgeExecutionState(false, null);
     });
 })();

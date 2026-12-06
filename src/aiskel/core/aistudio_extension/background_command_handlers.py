@@ -4,4 +4,8 @@ from aiskel.core.client_scripts import load_extension_script
 
 def build_background_command_handlers_js() -> str:
     """コマンド実行・状態取得・プロンプト取得・設定変更・タブ操作中継のメッセージハンドラJSを返す。"""
-    return load_extension_script("background_command_handlers.js")
+    return (
+        load_extension_script("background_command_handlers.js")
+        + "\n"
+        + load_extension_script("background_auto_version_handlers.js")
+    )

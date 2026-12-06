@@ -1,0 +1,198 @@
+if (message.type === 'AISKEL_GET_AUTO_VERSION') {
+    const syncSeq = autoVersionMutationSeq;
+    bridgeRequest('/api/auto_version', 'GET')
+      .then(async (res) => {
+        await syncAutoVersionFromBridgeBinding(res, syncSeq);
+        if (!res.reachable || !res.connected) {
+          const storedAv = await readStoredAutoVersionState();
+          res.data = applyAutoVersionFieldsToData(res.data, storedAv.enabled, storedAv.version_file_path, res.data);
+          if (storedAv.hasStored) {
+            res.data.stored_auto_version = {
+              hasStored: true,
+              enabled: storedAv.enabled,
+              version_file_path: storedAv.version_file_path,
+            };
+          }
+        }
+        sendResponse(res);
+      })
+      .catch(async (err) => {
+        bridgeAutoVersionSynced = false;
+        const storedAv = await readStoredAutoVersionState();
+        const fallbackData = applyAutoVersionFieldsToData({ ok: false }, storedAv.enabled, storedAv.version_file_path, {});
+        if (storedAv.hasStored) {
+          fallbackData.stored_auto_version = {
+            hasStored: true,
+            enabled: storedAv.enabled,
+            version_file_path: storedAv.version_file_path,
+          };
+        }
+        sendResponse({ reachable: false, connected: false, status: 0, data: fallbackData, error: String(err) });
+      });
+    return true;
+  }
+  if (message.type === 'AISKEL_SET_AUTO_VERSION') {
+    const rawEnabled = message.auto_version_enabled !== undefined
+      ? message.auto_version_enabled
+      : (message.enabled !== undefined
+        ? message.enabled
+        : (message.payload && (message.payload.auto_version_enabled !== undefined ? message.payload.auto_version_enabled : message.payload.enabled)));
+    const rawPath = message.version_file_path !== undefined
+      ? message.version_file_path
+      : (message.payload && message.payload.version_file_path);
+
+    if (rawEnabled !== undefined && typeof rawEnabled !== 'boolean') {
+      sendResponse({
+        ok: false,
+        reachable: false,
+        connected: false,
+        status: 400,
+        data: { ok: false, message: 'auto_version_enabled を真偽値で指定してください' },
+        error: 'auto_version_enabled を真偽値で指定してください',
+      });
+      return false;
+    }
+    if (rawPath !== undefined && typeof rawPath !== 'string') {
+      sendResponse({
+        ok: false,
+        reachable: false,
+        connected: false,
+        status: 400,
+        data: { ok: false, message: 'version_file_path を文字列で指定してください' },
+        error: 'version_file_path を文字列で指定してください',
+      });
+      return false;
+    }
+    if (rawEnabled === undefined && rawPath === undefined) {
+      sendResponse({
+        ok: false,
+        reachable: false,
+        connected: false,
+        status: 400,
+        data: { ok: false, message: 'auto_version_enabled または version_file_path を指定してください' },
+        error: 'auto_version_enabled または version_file_path を指定してください',
+      });
+      return false;
+    }
+
+    const myMutationSeq = ++autoVersionMutationSeq;
+    const currentTabId = message.tabId != null ? formatTabId(message.tabId) : (getSenderTabId(sender) || '');
+    const callerPrev = message.prev_stored && typeof message.prev_stored === 'object'
+      ? {
+          hasStored: Boolean(message.prev_stored.hasStored),
+          enabled: Boolean(message.prev_stored.enabled),
+          version_file_path: normalizeAutoVersionPathValue(message.prev_stored.version_file_path)
+            || String(DEFAULT_VERSION_FILE_PATH || '.aiskel/version.txt'),
+          dirty: Boolean(message.prev_stored.dirty),
+        }
+      : null;
+
+    (callerPrev ? Promise.resolve(callerPrev) : readStoredAutoVersionState())
+      .then(async (prevStored) => {
+        const nextEnabled = typeof rawEnabled === 'boolean' ? rawEnabled : Boolean(prevStored.enabled);
+        const nextPath = typeof rawPath === 'string'
+          ? normalizeAutoVersionPathValue(rawPath)
+          : prevStored.version_file_path;
+        if (myMutationSeq === autoVersionMutationSeq) {
+          await writeStoredAutoVersionState(nextEnabled, nextPath || prevStored.version_file_path, true);
+        }
+        const body = {};
+        if (typeof rawEnabled === 'boolean') {
+          body.auto_version_enabled = rawEnabled;
+        }
+        if (typeof rawPath === 'string') {
+          body.version_file_path = nextPath;
+        }
+        if (currentTabId) {
+          body.tab_id = currentTabId;
+        }
+        return { prevStored, nextEnabled, nextPath, body };
+      })
+      .then(({ prevStored, nextEnabled, nextPath, body }) =>
+        bridgeRequest('/api/auto_version', 'POST', body).then((res) => ({ res, prevStored, nextEnabled, nextPath }))
+      )
+      .then(async ({ res, prevStored, nextEnabled, nextPath }) => {
+        syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
+        const rawData = res.data;
+        const isLatestMutation = myMutationSeq === autoVersionMutationSeq;
+        if (res.connected && rawData) {
+          const nested = rawData.auto_version && typeof rawData.auto_version === 'object' ? rawData.auto_version : {};
+          const confirmedEnabled = typeof nested.enabled === 'boolean'
+            ? nested.enabled
+            : (typeof rawData.auto_version_enabled === 'boolean' ? rawData.auto_version_enabled : nextEnabled);
+          const confirmedPath = normalizeAutoVersionPathValue(nested.version_file_path || rawData.version_file_path)
+            || nextPath
+            || prevStored.version_file_path;
+          const confirmedRaw = applyAutoVersionFieldsToData(rawData, confirmedEnabled, confirmedPath, rawData);
+          if (isLatestMutation) {
+            await writeStoredAutoVersionState(confirmedEnabled, confirmedPath, false);
+            bridgeAutoVersionSynced = true;
+            broadcastBindingUpdated(confirmedRaw);
+            sendResponse({
+              ok: true,
+              reachable: true,
+              connected: true,
+              status: res.status || 200,
+              data: enrichBindingData(confirmedRaw, currentTabId, true),
+              error: '',
+            });
+          } else {
+            const latestStored = await readStoredAutoVersionState();
+            const effectiveRaw = latestStored.hasStored
+              ? applyAutoVersionFieldsToData(confirmedRaw, latestStored.enabled, latestStored.version_file_path, confirmedRaw)
+              : confirmedRaw;
+            sendResponse({
+              ok: true,
+              reachable: true,
+              connected: true,
+              status: res.status || 200,
+              data: enrichBindingData(effectiveRaw, currentTabId, true),
+              error: '',
+            });
+          }
+          return;
+        }
+        if (!res.reachable) {
+          if (isLatestMutation) {
+            bridgeAutoVersionSynced = false;
+          }
+          sendResponse({
+            ok: false,
+            reachable: false,
+            connected: false,
+            status: 0,
+            data: Object.assign(
+              applyAutoVersionFieldsToData(rawData, nextEnabled, nextPath || prevStored.version_file_path, {}),
+              { stored: true }
+            ),
+            error: res.error || '',
+          });
+          return;
+        }
+        if (isLatestMutation) {
+          await restoreStoredAutoVersionState(prevStored);
+        }
+        sendResponse({
+          ok: false,
+          reachable: true,
+          connected: false,
+          status: res.status || 400,
+          data: enrichBindingData(rawData, currentTabId, false),
+          error: res.error || '自動バージョン設定の更新に失敗しました',
+        });
+      })
+      .catch((err) => {
+        if (myMutationSeq === autoVersionMutationSeq) {
+          bridgeAutoVersionSynced = false;
+        }
+        sendResponse({
+          ok: false,
+          reachable: false,
+          connected: false,
+          status: 0,
+          data: { stored: true },
+          error: String(err),
+        });
+      });
+    return true;
+  }

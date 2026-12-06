@@ -219,16 +219,35 @@
       const safeTabs = Array.isArray(tabs) ? tabs : [];
       const syncSeq = reorganizeMutationSeq;
       const modeSyncSeq = appModeMutationSeq;
+      const avSyncSeq = autoVersionMutationSeq;
       bridgeRequest('/api/binding', 'GET')
         .then(async (res) => {
           await syncReorganizeFromBridgeBinding(res, syncSeq);
           await syncAppModeFromBridgeBinding(res, modeSyncSeq);
-          syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
-          const execution = getMergedExecutionState();
           const connected = Boolean(res.connected);
+          if (connected && res.data && !hasBridgeAutoVersionPayload(res.data)) {
+            const avRes = await bridgeRequest('/api/auto_version', 'GET').catch(() => null);
+            if (avRes && avRes.connected && avRes.data) {
+              await syncAutoVersionFromBridgeBinding(avRes, avSyncSeq);
+              const avObj = avRes.data.auto_version && typeof avRes.data.auto_version === 'object'
+                ? avRes.data.auto_version
+                : avRes.data;
+              res.data = applyAutoVersionFieldsToData(
+                res.data,
+                avObj.enabled,
+                avObj.version_file_path,
+                avObj
+              );
+            }
+          } else {
+            await syncAutoVersionFromBridgeBinding(res, avSyncSeq);
+          }
+          syncBridgeExecutionState(res.reachable, connected ? res.data : null);
+          const execution = getMergedExecutionState();
           const binding = connected ? Object.assign({}, res.data || {}, { execution }) : {};
           const storedReorg = await readStoredReorganizeState();
           const storedMode = await readStoredAppModeState();
+          const storedAv = await readStoredAutoVersionState();
           const activeMode = connected
             ? (normalizeAppModeValue(binding.current_mode || binding.mode) || (storedMode.hasStored ? storedMode.value : DEFAULT_APP_MODE))
             : (storedMode.hasStored ? storedMode.value : undefined);
@@ -256,6 +275,9 @@
               is_bound: Boolean(connected && binding.bound && tabIdStr && binding.tab_id === tabIdStr),
             };
           });
+          const autoVersionStatus = connected && binding.auto_version && typeof binding.auto_version === 'object'
+            ? binding.auto_version
+            : undefined;
           sendResponse({
             reachable: Boolean(res.reachable),
             connected,
@@ -263,18 +285,26 @@
             error: res.error || '',
             binding,
             mode_status: modeStatus,
+            auto_version: autoVersionStatus,
             execution,
             stored_allow_reorganize: storedReorg.hasStored ? storedReorg.value : undefined,
             stored_app_mode: storedMode.hasStored ? storedMode.value : undefined,
+            stored_auto_version: storedAv.hasStored ? {
+              hasStored: true,
+              enabled: storedAv.enabled,
+              version_file_path: storedAv.version_file_path,
+            } : undefined,
             tabs: mapped,
           });
         })
         .catch(async (err) => {
           bridgeReorganizeSynced = false;
           bridgeAppModeSynced = false;
+          bridgeAutoVersionSynced = false;
           syncBridgeExecutionState(false, null);
           const storedReorg = await readStoredReorganizeState();
           const storedMode = await readStoredAppModeState();
+          const storedAv = await readStoredAutoVersionState();
           const mapped = safeTabs.map((t) => ({
             id: t.id,
             tab_id: t.id != null ? formatTabId(t.id) : '',
@@ -292,6 +322,11 @@
             execution: getMergedExecutionState(),
             stored_allow_reorganize: storedReorg.hasStored ? storedReorg.value : undefined,
             stored_app_mode: storedMode.hasStored ? storedMode.value : undefined,
+            stored_auto_version: storedAv.hasStored ? {
+              hasStored: true,
+              enabled: storedAv.enabled,
+              version_file_path: storedAv.version_file_path,
+            } : undefined,
             tabs: mapped,
           });
         });

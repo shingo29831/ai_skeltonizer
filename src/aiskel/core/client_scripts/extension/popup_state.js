@@ -6,6 +6,11 @@ const APP_MODE_STORAGE_KEY = __APP_MODE_STORAGE_KEY__;
 const APP_MODE_DIRTY_KEY = __APP_MODE_DIRTY_KEY__;
 const DEFAULT_APP_MODE = __DEFAULT_APP_MODE__;
 const DEFAULT_APP_MODES = __DEFAULT_APP_MODES__;
+const AUTO_VERSION_ENABLED_STORAGE_KEY = __AUTO_VERSION_ENABLED_STORAGE_KEY__;
+const AUTO_VERSION_PATH_STORAGE_KEY = __AUTO_VERSION_PATH_STORAGE_KEY__;
+const AUTO_VERSION_DIRTY_KEY = __AUTO_VERSION_DIRTY_KEY__;
+const DEFAULT_AUTO_VERSION_ENABLED = __DEFAULT_AUTO_VERSION_ENABLED__;
+const DEFAULT_VERSION_FILE_PATH = __DEFAULT_VERSION_FILE_PATH__;
 const execBadge = document.getElementById('exec-badge');
 const connBadge = document.getElementById('conn-badge');
 const execBanner = document.getElementById('exec-banner');
@@ -26,6 +31,11 @@ const maxTabsInput = document.getElementById('max-tabs-input');
 const maxTabsIncBtn = document.getElementById('max-tabs-inc');
 const allowReorganizeCheckbox = document.getElementById('allow-reorganize-checkbox');
 const allowReorganizeStatus = document.getElementById('allow-reorganize-status');
+const autoVersionEnabledCheckbox = document.getElementById('auto-version-enabled-checkbox');
+const autoVersionCurrentLabel = document.getElementById('auto-version-current-label');
+const autoVersionStatus = document.getElementById('auto-version-status');
+const autoVersionPathInput = document.getElementById('auto-version-path-input');
+const autoVersionSaveBtn = document.getElementById('auto-version-save-btn');
 const cmdCwdEl = document.getElementById('cmd-cwd');
 const cmdInput = document.getElementById('cmd-input');
 const cmdRunBtn = document.getElementById('cmd-run-btn');
@@ -43,6 +53,15 @@ let currentMaxAutoTabs = 1;
 let maxTabsUpdating = false;
 let currentAllowReorganize = false;
 let allowReorganizeUpdating = false;
+let currentAutoVersionEnabled = Boolean(DEFAULT_AUTO_VERSION_ENABLED);
+let currentAutoVersionPath = String(DEFAULT_VERSION_FILE_PATH || '.aiskel/version.txt');
+let defaultAutoVersionPath = String(DEFAULT_VERSION_FILE_PATH || '.aiskel/version.txt');
+let currentAutoVersionNumber = null;
+let currentAutoVersionSource = 'unknown';
+let currentAutoVersionFileExists = false;
+let autoVersionSupported = true;
+let autoVersionUpdating = false;
+let autoVersionPathDirty = false;
 let currentAppMode = DEFAULT_APP_MODE;
 let availableAppModes = DEFAULT_APP_MODES.slice();
 let appModeUpdating = false;
@@ -202,6 +221,94 @@ function writeStoredAllowReorganize(value, dirty) {
       chrome.storage.local.set(payload, () => {
         resolve(!(chrome.runtime && chrome.runtime.lastError));
       });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+function normalizeAutoVersionPathInput(rawPath) {
+  if (typeof rawPath !== 'string') return '';
+  return rawPath.trim().replace(/\\/g, '/');
+}
+
+function readStoredAutoVersionState() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve({ hasStored: false, enabled: Boolean(DEFAULT_AUTO_VERSION_ENABLED), version_file_path: defaultAutoVersionPath, dirty: false });
+        return;
+      }
+      chrome.storage.local.get(
+        [AUTO_VERSION_ENABLED_STORAGE_KEY, AUTO_VERSION_PATH_STORAGE_KEY, AUTO_VERSION_DIRTY_KEY],
+        (items) => {
+          if (chrome.runtime && chrome.runtime.lastError) {
+            resolve({ hasStored: false, enabled: Boolean(DEFAULT_AUTO_VERSION_ENABLED), version_file_path: defaultAutoVersionPath, dirty: false });
+            return;
+          }
+          const rawEnabled = items && items[AUTO_VERSION_ENABLED_STORAGE_KEY];
+          const rawPath = items && items[AUTO_VERSION_PATH_STORAGE_KEY];
+          const hasEnabled = typeof rawEnabled === 'boolean';
+          const normalizedPath = normalizeAutoVersionPathInput(rawPath);
+          const hasPath = Boolean(normalizedPath);
+          const hasStored = hasEnabled || hasPath;
+          resolve({
+            hasStored,
+            enabled: hasEnabled ? rawEnabled : Boolean(DEFAULT_AUTO_VERSION_ENABLED),
+            version_file_path: hasPath ? normalizedPath : defaultAutoVersionPath,
+            dirty: hasStored ? Boolean(items && items[AUTO_VERSION_DIRTY_KEY]) : false,
+          });
+        }
+      );
+    } catch (_err) {
+      resolve({ hasStored: false, enabled: Boolean(DEFAULT_AUTO_VERSION_ENABLED), version_file_path: defaultAutoVersionPath, dirty: false });
+    }
+  });
+}
+
+function writeStoredAutoVersionState(enabled, versionFilePath, dirty) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      const normalizedPath = normalizeAutoVersionPathInput(versionFilePath) || defaultAutoVersionPath;
+      const payload = {};
+      payload[AUTO_VERSION_ENABLED_STORAGE_KEY] = Boolean(enabled);
+      payload[AUTO_VERSION_PATH_STORAGE_KEY] = normalizedPath;
+      if (typeof dirty === 'boolean') {
+        payload[AUTO_VERSION_DIRTY_KEY] = dirty;
+      }
+      chrome.storage.local.set(payload, () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+function restoreStoredAutoVersionState(prevState) {
+  if (prevState && prevState.hasStored) {
+    return writeStoredAutoVersionState(
+      Boolean(prevState.enabled),
+      prevState.version_file_path || defaultAutoVersionPath,
+      Boolean(prevState.dirty)
+    );
+  }
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      chrome.storage.local.remove(
+        [AUTO_VERSION_ENABLED_STORAGE_KEY, AUTO_VERSION_PATH_STORAGE_KEY, AUTO_VERSION_DIRTY_KEY],
+        () => {
+          resolve(!(chrome.runtime && chrome.runtime.lastError));
+        }
+      );
     } catch (_err) {
       resolve(false);
     }
