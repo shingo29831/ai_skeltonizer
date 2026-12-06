@@ -133,7 +133,7 @@ def build_monitor_run_prompt_intercept_js() -> str:
         "          ? normalizeRunPromptInputElement(inputEl)\n"
         "          : resolveRunPromptInputElement(composerRoot, runHost);\n"
         "        const curText = readComposerTextForAppend(activeInput);\n"
-        "        const curSnap = typeof getPromptInputSnapshot === 'function' ? getPromptInputSnapshot(submitBtn) : null;\n"
+        "        const curSnap = typeof getPromptInputSnapshot === 'function' ? getPromptInputSnapshot(submitBtn || activeInput) : null;\n"
         "        if ((!curSnap || !curSnap.hasContent) && !curText.trim()) {\n"
         "          abortFlow();\n"
         "          return;\n"
