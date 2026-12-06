@@ -8,4 +8,6 @@ def build_popup_controls_js() -> str:
         load_extension_script("popup_controls.js")
         + "\n"
         + load_extension_script("popup_auto_version_controls.js")
+        + "\n"
+        + load_extension_script("popup_events.js")
     )
