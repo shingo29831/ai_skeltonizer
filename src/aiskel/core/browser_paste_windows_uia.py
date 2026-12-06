@@ -3,6 +3,11 @@ import ctypes
 import time
 from typing import Any, List, Optional, Sequence, Tuple
 
+from .browser_paste_types import (
+    is_prompt_text_empty_or_placeholder,
+    normalize_prompt_text,
+    score_prompt_candidate_texts,
+)
 from .browser_paste_windows_uia_com import (
     _CLSID_CUIAutomation,
     _CLSCTX_INPROC_SERVER,
@@ -128,20 +133,7 @@ def _collect_element_match_texts(
 
 
 def _score_candidate(texts: Sequence[str], labels_lower: Sequence[str]) -> Tuple[int, str]:
-    best_score = 0
-    matched_label = ""
-    for raw_text in texts:
-        norm = raw_text.strip().lower()
-        if not norm:
-            continue
-        for lbl in labels_lower:
-            if norm == lbl:
-                return 100, lbl
-            if lbl in norm or (len(norm) >= 4 and norm in lbl):
-                if 60 > best_score:
-                    best_score = 60
-                    matched_label = lbl
-    return best_score, matched_label
+    return score_prompt_candidate_texts(texts, labels_lower)
 
 
 def is_prompt_element_usable(el: ctypes.c_void_p, oleaut32: Any) -> bool:
@@ -167,24 +159,31 @@ def is_prompt_element_value_empty(
     matched_lbl: str = "",
 ) -> bool:
     """プロンプト入力欄の現在値が空または要素自身のプレースホルダー文字列と一致するか判定する。"""
-    existing_val = _uia_get_prop_str(el, oleaut32, _UIA_ValueValuePropertyId).strip()
-    if not existing_val:
+    existing_val = _uia_get_prop_str(el, oleaut32, _UIA_ValueValuePropertyId)
+    if not normalize_prompt_text(existing_val):
         return True
-    existing_lower = existing_val.lower()
-    labels_lower = {lbl.strip().lower() for lbl in labels if lbl and lbl.strip()}
-    if matched_lbl:
-        labels_lower.add(matched_lbl.strip().lower())
-    if existing_lower in labels_lower:
+    if is_prompt_text_empty_or_placeholder(existing_val, labels, matched_label=matched_lbl):
         return True
-    # プレースホルダー専用属性はラベル語彙非依存で完全一致を許容し、Name属性はラベル語彙を含む場合のみ許容する
-    for prop_id in (_UIA_HelpTextPropertyId, _UIA_FullDescriptionPropertyId):
-        attr_low = _uia_get_prop_str(el, oleaut32, prop_id).strip().lower()
-        if attr_low and attr_low == existing_lower:
-            return True
-    name_low = _uia_get_prop_str(el, oleaut32, _UIA_NamePropertyId).strip().lower()
-    if name_low and name_low == existing_lower and any(lbl in name_low for lbl in labels_lower):
+    # プレースホルダー専用属性はラベル語彙非依存で一致を許容し、Name属性はラベル語彙を含む場合のみ許容する
+    explicit_placeholders = [
+        _uia_get_prop_str(el, oleaut32, _UIA_HelpTextPropertyId),
+        _uia_get_prop_str(el, oleaut32, _UIA_FullDescriptionPropertyId),
+    ]
+    if is_prompt_text_empty_or_placeholder(
+        existing_val,
+        labels,
+        matched_label=matched_lbl,
+        explicit_placeholders=explicit_placeholders,
+    ):
         return True
-    return False
+    name_val = _uia_get_prop_str(el, oleaut32, _UIA_NamePropertyId)
+    return is_prompt_text_empty_or_placeholder(
+        existing_val,
+        labels,
+        matched_label=matched_lbl,
+        explicit_placeholders=explicit_placeholders,
+        name_candidates=(name_val,),
+    )
 
 def verify_element_focused(p_uia: ctypes.c_void_p, target_el: ctypes.c_void_p, oleaut32: Any) -> bool:
     """対象要素自身または真の入力子孫ノードがキーボードフォーカスを獲得したか検証する。"""

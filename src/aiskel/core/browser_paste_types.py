@@ -2,7 +2,7 @@
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional, Tuple, Union
+from typing import FrozenSet, Optional, Sequence, Set, Tuple, Union
 
 
 class PasteErrorKind(str, Enum):
@@ -115,6 +115,133 @@ LOGIN_TITLE_REGEX_PATTERN: str = "|".join(
 )
 _LOGIN_TITLE_RE = re.compile(LOGIN_TITLE_REGEX_PATTERN, re.IGNORECASE)
 
+KNOWN_PROMPT_PLACEHOLDERS: Tuple[str, ...] = (
+    "Gemini に相談",
+    "Geminiに相談",
+    "Ask Gemini",
+)
+_INVISIBLE_PROMPT_CHARS_RE = re.compile(r"[\u00ad\u200b-\u200f\u2060\ufeff]")
+_PROMPT_WHITESPACE_RUN_RE = re.compile(r"[\s\u00a0\u3000]+")
+# 日本語等の非ASCII文字と英数字境界のスペース有無（例: "Gemini に相談" / "Geminiに相談"）を吸収する
+_NON_ASCII_TO_ASCII_SPACE_RE = re.compile(r"([^\x00-\x7f])\s+([0-9a-z])")
+_ASCII_TO_NON_ASCII_SPACE_RE = re.compile(r"([0-9a-z])\s+([^\x00-\x7f])")
+
+def normalize_prompt_text(text: str) -> str:
+    """不可視文字を除去し、連続空白・全角空白・改行を単一半角スペースへ正規化した小文字文字列を返す。"""
+    cleaned = _INVISIBLE_PROMPT_CHARS_RE.sub("", text or "")
+    return _PROMPT_WHITESPACE_RUN_RE.sub(" ", cleaned).strip().lower()
+
+def normalize_prompt_match_key(text: str) -> str:
+    """正規化済みテキストから非ASCII文字と英数字境界のスペース揺れを吸収した比較キーを返す。"""
+    norm = normalize_prompt_text(text)
+    if not norm:
+        return ""
+    norm = _NON_ASCII_TO_ASCII_SPACE_RE.sub(r"\1\2", norm)
+    return _ASCII_TO_NON_ASCII_SPACE_RE.sub(r"\1\2", norm)
+
+def _add_prompt_keys(target: Set[str], raw_text: str) -> None:
+    norm = normalize_prompt_text(raw_text)
+    if not norm:
+        return
+    target.add(norm)
+    key = normalize_prompt_match_key(norm)
+    if key:
+        target.add(key)
+
+def _has_gemini_prompt_context(
+    label_keys: Set[str],
+    explicit_placeholders: Sequence[str],
+    name_candidates: Sequence[str],
+) -> bool:
+    # 他サービス専用ラベル指定時のユーザー入力上書きを防ぐためGemini文脈時のみ既知プレースホルダーを適用する
+    if any("gemini" in key for key in label_keys):
+        return True
+    for raw in explicit_placeholders:
+        if "gemini" in normalize_prompt_text(raw):
+            return True
+    for raw in name_candidates:
+        if "gemini" in normalize_prompt_text(raw):
+            return True
+    return False
+
+def build_allowed_prompt_placeholder_keys(
+    labels: Sequence[str],
+    matched_label: str = "",
+    explicit_placeholders: Sequence[str] = (),
+    name_candidates: Sequence[str] = (),
+) -> FrozenSet[str]:
+    """空欄とみなしてよいプレースホルダー比較キー集合を構築する。"""
+    label_keys: Set[str] = set()
+    for lbl in labels:
+        _add_prompt_keys(label_keys, lbl)
+    if matched_label:
+        _add_prompt_keys(label_keys, matched_label)
+
+    allowed: Set[str] = set(label_keys)
+    if _has_gemini_prompt_context(label_keys, explicit_placeholders, name_candidates):
+        for known in KNOWN_PROMPT_PLACEHOLDERS:
+            _add_prompt_keys(allowed, known)
+    for ph in explicit_placeholders:
+        _add_prompt_keys(allowed, ph)
+    for name_raw in name_candidates:
+        name_norm = normalize_prompt_text(name_raw)
+        if not name_norm:
+            continue
+        name_key = normalize_prompt_match_key(name_norm)
+        if any(lbl in name_norm or lbl in name_key for lbl in label_keys):
+            allowed.add(name_norm)
+            if name_key:
+                allowed.add(name_key)
+    return frozenset(allowed)
+
+def is_prompt_text_empty_or_placeholder(
+    text: str,
+    labels: Sequence[str],
+    matched_label: str = "",
+    explicit_placeholders: Sequence[str] = (),
+    name_candidates: Sequence[str] = (),
+) -> bool:
+    """入力欄テキストが空・不可視文字のみ、または許容プレースホルダーと一致するか判定する。"""
+    norm = normalize_prompt_text(text)
+    if not norm:
+        return True
+    key = normalize_prompt_match_key(norm)
+    allowed = build_allowed_prompt_placeholder_keys(
+        labels,
+        matched_label=matched_label,
+        explicit_placeholders=explicit_placeholders,
+        name_candidates=name_candidates,
+    )
+    return norm in allowed or key in allowed
+
+def score_prompt_candidate_texts(texts: Sequence[str], labels: Sequence[str]) -> Tuple[int, str]:
+    """候補要素の属性テキスト群と期待ラベル群を照合し、(スコア, 一致ラベル)を返す。"""
+    normalized_labels: list[Tuple[str, str]] = []
+    for raw_lbl in labels:
+        lbl_norm = normalize_prompt_text(raw_lbl)
+        if lbl_norm:
+            normalized_labels.append((lbl_norm, normalize_prompt_match_key(lbl_norm)))
+
+    best_score = 0
+    matched_label = ""
+    for raw_text in texts:
+        norm = normalize_prompt_text(raw_text)
+        if not norm:
+            continue
+        norm_key = normalize_prompt_match_key(norm)
+        for lbl_norm, lbl_key in normalized_labels:
+            if norm == lbl_norm or (norm_key and norm_key == lbl_key):
+                return 100, lbl_norm
+            if (
+                lbl_norm in norm
+                or (lbl_key and lbl_key in norm_key)
+                or (len(norm) >= 4 and norm in lbl_norm)
+                or (len(norm_key) >= 4 and norm_key in lbl_key)
+            ):
+                if 60 > best_score:
+                    best_score = 60
+                    matched_label = lbl_norm
+    return best_score, matched_label
 
 def is_login_or_auth_title(title: str) -> bool:
     """ウィンドウタイトルが認証・ログイン画面を示すか判定する。"""

@@ -2,6 +2,15 @@
 from collections import deque
 from typing import Any, Deque, List, Optional, Sequence, Set, Tuple
 
+from .browser_paste_types import (
+    is_prompt_text_empty_or_placeholder,
+    normalize_prompt_text,
+    score_prompt_candidate_texts,
+)
+
+_AT_SPI_EMBEDDED_MAX_DEPTH = 4
+_AT_SPI_EMBEDDED_MAX_NODES = 30
+
 def _collect_atspi_node_texts(node: Any, atspi_mod: Any) -> List[str]:
     texts: List[str] = []
     try:
@@ -12,7 +21,7 @@ def _collect_atspi_node_texts(node: Any, atspi_mod: Any) -> List[str]:
         if desc:
             texts.append(desc)
         attrs = node.get_attributes() or {}
-        for key in ("placeholder-text", "placeholder", "aria-placeholder"):
+        for key in ("placeholder-text", "placeholder", "aria-placeholder", "data-placeholder"):
             val = (attrs.get(key) or "").strip()
             if val:
                 texts.append(val)
@@ -35,20 +44,7 @@ def _collect_atspi_node_texts(node: Any, atspi_mod: Any) -> List[str]:
     return texts
 
 def _score_atspi_texts(texts: Sequence[str], labels_lower: Sequence[str]) -> Tuple[int, str]:
-    best = 0
-    matched_lbl = ""
-    for raw in texts:
-        norm = raw.strip().lower()
-        if not norm:
-            continue
-        for lbl in labels_lower:
-            if norm == lbl:
-                return 100, lbl
-            if lbl in norm or (len(norm) >= 4 and norm in lbl):
-                if 60 > best:
-                    best = 60
-                    matched_lbl = lbl
-    return best, matched_lbl
+    return score_prompt_candidate_texts(texts, labels_lower)
 
 def _find_atspi_prompt_node(
     node: Any,
@@ -91,41 +87,119 @@ def _find_atspi_prompt_node(
         return best_match
     return best_match
 
-def _get_atspi_existing_text(node: Any) -> str:
+def _collect_atspi_embedded_text(
+    node: Any,
+    depth: int = 0,
+    visited: Optional[List[int]] = None,
+) -> Tuple[List[str], bool]:
+    # AT-SPIのU+FFFCは子オブジェクト参照のため、実テキスト有無を誤認しないよう子孫から展開する
+    if node is None:
+        return [], False
+    counter = visited if visited is not None else [0]
+    if counter[0] >= _AT_SPI_EMBEDDED_MAX_NODES:
+        return [], True
+    counter[0] += 1
+    _clear_atspi_single_cache(node)
+
+    parts: List[str] = []
+    truncated = False
+    raw_text = ""
+    has_text_iface = False
+    try:
+        text_iface = node.get_text_iface()
+        if text_iface is not None:
+            has_text_iface = True
+            char_count = text_iface.get_character_count()
+            if char_count > 0:
+                raw_text = text_iface.get_text(0, char_count) or ""
+    except Exception:
+        raw_text = ""
+
+    # U+FFFCの前後文字が誤結合しないよう空白へ置換してから実テキスト断片を抽出する
+    plain = raw_text.replace("\ufffc", " ")
+    if normalize_prompt_text(plain):
+        parts.append(plain.strip())
+
+    if "\ufffc" in raw_text or not has_text_iface or depth > 0:
+        try:
+            child_count = node.get_child_count()
+        except Exception:
+            child_count = 0
+
+        if child_count > 0:
+            if depth >= _AT_SPI_EMBEDDED_MAX_DEPTH:
+                return parts, True
+            for i in range(child_count):
+                if counter[0] >= _AT_SPI_EMBEDDED_MAX_NODES:
+                    return parts, True
+                try:
+                    child = node.get_child_at_index(i)
+                except Exception:
+                    continue
+                if child is not None:
+                    child_parts, child_truncated = _collect_atspi_embedded_text(child, depth + 1, counter)
+                    parts.extend(child_parts)
+                    if child_truncated:
+                        truncated = True
+        elif depth > 0 and not has_text_iface:
+            try:
+                leaf_name = node.get_name() or ""
+                if normalize_prompt_text(leaf_name):
+                    parts.append(leaf_name.strip())
+            except Exception:
+                pass
+    return parts, truncated
+
+def _get_atspi_existing_text_state(node: Any) -> Tuple[str, bool]:
+    _clear_atspi_single_cache(node)
     try:
         text_iface = node.get_text_iface()
         if text_iface is not None:
             char_count = text_iface.get_character_count()
             if char_count > 0:
-                return (text_iface.get_text(0, char_count) or "").strip()
+                raw = text_iface.get_text(0, char_count) or ""
+                if "\ufffc" in raw:
+                    parts, truncated = _collect_atspi_embedded_text(node)
+                    return " ".join(parts).strip(), truncated
+                return raw.strip(), False
+            return "", False
     except Exception:
-        pass
-    return ""
+        return "", False
+    parts, truncated = _collect_atspi_embedded_text(node)
+    return " ".join(parts).strip(), truncated
+
+def _get_atspi_existing_text(node: Any) -> str:
+    text, _ = _get_atspi_existing_text_state(node)
+    return text
 
 def _is_atspi_prompt_empty(node: Any, labels_lower: Sequence[str], matched_lbl: str = "") -> bool:
     """AT-SPI入力要素が空または要素自身のプレースホルダー文字列と一致するか判定する。"""
-    existing = _get_atspi_existing_text(node)
-    if not existing:
+    existing, truncated = _get_atspi_existing_text_state(node)
+    # 走査上限到達時は未確認子孫の実テキスト上書きを防ぐため安全側(非空)とする
+    if truncated:
+        return False
+    if not normalize_prompt_text(existing):
         return True
-    existing_lower = existing.lower()
-    allowed = {lbl.strip().lower() for lbl in labels_lower if lbl and lbl.strip()}
-    if matched_lbl:
-        allowed.add(matched_lbl.strip().lower())
-    if existing_lower in allowed:
+    if is_prompt_text_empty_or_placeholder(existing, labels_lower, matched_label=matched_lbl):
         return True
+    explicit_placeholders: List[str] = []
+    name_candidates: List[str] = []
     try:
         attrs = node.get_attributes() or {}
-        for key in ("placeholder-text", "placeholder", "aria-placeholder"):
-            val = (attrs.get(key) or "").strip().lower()
-            if val and val == existing_lower:
-                return True
-        for raw_attr in ((node.get_name() or "").strip(), (node.get_description() or "").strip()):
-            attr_low = raw_attr.lower()
-            if attr_low and attr_low == existing_lower and any(lbl in attr_low for lbl in allowed):
-                return True
+        for key in ("placeholder-text", "placeholder", "aria-placeholder", "data-placeholder"):
+            val = attrs.get(key) or ""
+            if val:
+                explicit_placeholders.append(val)
+        name_candidates.extend((node.get_name() or "", node.get_description() or ""))
     except Exception:
         pass
-    return False
+    return is_prompt_text_empty_or_placeholder(
+        existing,
+        labels_lower,
+        matched_label=matched_lbl,
+        explicit_placeholders=explicit_placeholders,
+        name_candidates=name_candidates,
+    )
 
 def _clear_atspi_single_cache(node: Any) -> None:
     # 走査ループ内でのO(N^2)再帰クリアを防ぐため単一ノードのみクリアする

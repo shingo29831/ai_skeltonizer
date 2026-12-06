@@ -27,6 +27,8 @@ DEFAULT_PROMPT_LABELS: Tuple[str, ...] = (
     "Start typing a prompt",
     "Type something",
     "Ask Gemini",
+    "Gemini に相談",
+    "Geminiに相談",
     "Message ChatGPT",
     "Reply to Claude",
 )
