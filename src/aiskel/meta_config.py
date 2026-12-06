@@ -15,6 +15,10 @@ from .two_stage_config import (
     DEFAULT_SCOPE_INCLUDE_DEPS,
     DEFAULT_TWO_STAGE_MIN_TOKENS,
 )
+from .version_config import (
+    DEFAULT_AUTO_VERSION_ENABLED,
+    DEFAULT_VERSION_FILE_PATH,
+)
 from .write_path_policy_loader import (
     WRITE_PATHS_SAMPLE_FILENAME,
     iter_meta_config_files as _iter_meta_config_files,
@@ -71,6 +75,8 @@ def ensure_default_config_file(output_dir: Path, project_root: Path) -> Optional
             "two_stage_min_tokens": DEFAULT_TWO_STAGE_MIN_TOKENS,
             "index_include_files": DEFAULT_INDEX_INCLUDE_FILES,
             "scope_include_deps": DEFAULT_SCOPE_INCLUDE_DEPS,
+            "auto_version_enabled": DEFAULT_AUTO_VERSION_ENABLED,
+            "version_file_path": DEFAULT_VERSION_FILE_PATH,
             "description": (
                 "test_command には aiskel apply (-e / -T) 実行後に自動実行されるテスト・検証コマンド、"
                 "static_analysis_command には aiskel a 適用後に自動実行される静的コード解析(構文・型・Lintチェック等)コマンドを記述してください "

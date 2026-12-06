@@ -1,10 +1,7 @@
 """Module: @role: フルコード保存対象、関数の保護リスト、およびバンドル出力に関する設定ファサードを提供する。"""
 from dataclasses import dataclass, field
-import json
 from pathlib import Path
-import re
-import sys
-from typing import List, Optional, Set, Tuple, Union
+from typing import Optional, Set
 
 from .bloat_config import load_bloat_config_from_meta
 from .command_config import (
@@ -54,6 +51,20 @@ from .two_stage_config import (
     DEFAULT_TWO_STAGE_MIN_TOKENS,
     TwoStageConfig,
     load_two_stage_config_from_meta,
+)
+from .version_config import (
+    AUTO_VERSION_ENABLED_KEY,
+    DEFAULT_AUTO_VERSION_ENABLED,
+    DEFAULT_VERSION_FILE_PATH,
+    VERSION_FILE_PATH_KEY,
+    AutoVersionConfig,
+    load_auto_version_config_from_meta,
+    normalize_version_file_path,
+    parse_auto_version_enabled,
+    resolve_meta_config_write_path,
+    resolve_version_file_path,
+    save_auto_version_config_to_meta,
+    validate_version_file_path,
 )
 from .write_path_policy import (
     WritePathMode,
