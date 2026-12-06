@@ -41,6 +41,7 @@ from .aistudio_bridge_types import (
     SOCKET_TIMEOUT_SEC,
     BridgeExecutionResult,
     ExecutionJob as _ExecutionJob,
+    build_auto_version_summary_fields,
     is_allowed_origin,
     make_bridge_job_result,
     validate_optional_tab_id,
@@ -152,6 +153,9 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
         self._queue_state_lock = threading.Lock()
         self._terminal_apply_lock = threading.Lock()
         self._terminal_apply_depth = 0
+        self._auto_version_lock = threading.RLock()
+        self._last_auto_version_result: Optional[Dict[str, object]] = None
+        self._auto_version_git_cache: Optional[Tuple[Tuple[str, object], Optional[int], Any]] = None
         self._recent_keys: Deque[str] = deque(maxlen=MAX_DEDUP_HISTORY)
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._http_thread: Optional[threading.Thread] = None
@@ -207,6 +211,8 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
             self._explicit_two_stage if self._explicit_two_stage is not None else two_stage_cfg.enabled
         )
         enriched["two_stage_min_tokens"] = two_stage_cfg.min_tokens
+        auto_version_status = self.get_auto_version_status(use_git_cache=True)
+        enriched.update(build_auto_version_summary_fields(auto_version_status))
         if bound_tab_id:
             enriched["remaining_auto_tabs"] = self._handoff_manager.get_remaining_auto_tabs(
                 bound_tab_id,

@@ -1,24 +1,32 @@
 """Module: @role: ローカルHTTPブリッジのOrigin検証・tab_id検証・選択対象パス正規化・再編成設定抽出を提供する。"""
 import re
-from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
-from ..mode_config import (
-    APP_MODE_LABELS,
-    DEFAULT_APP_MODE,
-    SUPPORTED_APP_MODES,
-    AppMode,
-    get_app_mode_info,
-    is_supported_app_mode,
-    list_app_modes,
-    validate_app_mode,
-)
 from ..prompt_constraints import (
     OrganizeOptions,
     extract_organize_options_from_mapping,
     resolve_organize_options,
+)
+from .aistudio_bridge_mode_payloads import (
+    APP_MODE_PAYLOAD_KEYS,
+    build_mode_switch_response,
+    extract_app_mode_option,
+    extract_mode_cycle_step,
+    extract_optional_bool_option,
+    parse_optional_app_mode_query_param,
+    resolve_bridge_mode,
+    resolve_bridge_mode_status,
+)
+from .aistudio_bridge_version import (
+    AUTO_VERSION_ENABLED_PAYLOAD_KEYS,
+    VERSION_FILE_PATH_PAYLOAD_KEYS,
+    build_auto_version_status,
+    build_auto_version_summary_fields,
+    extract_auto_version_update_payload,
+    invalidate_bridge_auto_version_cache,
+    resolve_bridge_auto_version_status,
 )
 
 DEFAULT_ALLOW_REORGANIZE = False
@@ -26,17 +34,6 @@ MAX_SELECTED_TARGET_ITEMS = 5000
 ALLOW_REORGANIZE_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_reorganize",)
 ORGANIZE_OPTIONS_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_split", "allow_rename", "allow_move")
 SELECTED_FILES_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_files", "target_files")
-APP_MODE_PAYLOAD_KEYS: Tuple[str, ...] = ("mode", "current_mode", "app_mode")
-_CYCLE_DIRECTION_STEPS: Dict[str, int] = {
-    "next": 1,
-    "right": 1,
-    "forward": 1,
-    "prev": -1,
-    "previous": -1,
-    "left": -1,
-    "back": -1,
-    "backward": -1,
-}
 ALLOWED_EXTENSION_SCHEMES = frozenset({"chrome-extension", "moz-extension", "edge-extension"})
 ALLOWED_CHAT_HOSTS = frozenset({"aistudio.google.com", "gemini.google.com"})
 DEFAULT_NEW_CHAT_URL = "https://aistudio.google.com/prompts/new_chat"

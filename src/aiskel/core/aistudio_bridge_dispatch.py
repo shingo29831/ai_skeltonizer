@@ -50,6 +50,10 @@ from .aistudio_bridge_types import (
     BridgeStopReason,
     resolve_target_title_keywords,
 )
+from .aistudio_bridge_version import (
+    build_auto_version_status as _build_auto_version_status,
+    handle_auto_version_update as _handle_auto_version_update,
+)
 from .aistudio_discovery_handoff import (
     handle_tasks_advance as _handle_tasks_advance,
     handle_tasks_clear as _handle_tasks_clear,
@@ -84,6 +88,43 @@ class BridgeServerDispatchMixin:
     def handle_reorganize_option_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """ブラウザUI等からの階層構造・ファイル名変更許可設定の変更リクエストを検証・反映する。"""
         return _handle_reorganize_option(self, payload)
+
+    def record_auto_version_result(self, result_info: Dict[str, object]) -> None:
+        """直近の自動バージョン更新・コミット＆プッシュ結果をスレッドセーフに記録する。"""
+        if not isinstance(result_info, dict):
+            return
+        lock = getattr(self, "_auto_version_lock", None)
+        if lock is not None:
+            with lock:
+                self._last_auto_version_result = dict(result_info)
+                self._auto_version_git_cache = None
+        else:
+            self._last_auto_version_result = dict(result_info)
+            self._auto_version_git_cache = None
+
+    def get_last_auto_version_result(self) -> Optional[Dict[str, object]]:
+        """直近の自動バージョン更新結果のコピーを返す（未実行時はNone）。"""
+        lock = getattr(self, "_auto_version_lock", None)
+        if lock is not None:
+            with lock:
+                raw = getattr(self, "_last_auto_version_result", None)
+                return dict(raw) if isinstance(raw, dict) else None
+        raw = getattr(self, "_last_auto_version_result", None)
+        return dict(raw) if isinstance(raw, dict) else None
+
+    def get_auto_version_status(self, *, use_git_cache: bool = True) -> Dict[str, object]:
+        """現在の自動バージョン設定・バージョンファイル状態・現在バージョン数値を返す。"""
+        return _build_auto_version_status(
+            self.project_root,
+            getattr(self, "output_dir", None),
+            last_result=self.get_last_auto_version_result(),
+            bridge=self,
+            use_git_cache=use_git_cache,
+        )
+
+    def handle_auto_version_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """ブラウザUI等からの自動バージョン設定変更リクエストを検証・反映する。"""
+        return _handle_auto_version_update(self, payload)
 
     def get_current_mode(self) -> str:
         """現在のアプリケーション動作モードを返す。"""

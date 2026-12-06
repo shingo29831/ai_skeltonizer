@@ -9,12 +9,14 @@ from .aistudio_bridge_handler_routes import (
     BRIDGE_LANDING_HTML,
     JSON_POST_ROUTES,
     build_landing_info_payload,
+    get_bridge_auto_version_status,
     get_bridge_execution_status,
     get_bridge_mode_status,
     get_bridge_recovery_status,
 )
 from .aistudio_bridge_state import sanitize_console_text
 from .aistudio_bridge_types import (
+    build_auto_version_summary_fields,
     build_mode_switch_response,
     extract_allow_reorganize_option,
     extract_app_mode_option,
@@ -36,6 +38,7 @@ def _handle_get_status(handler: Any, bridge: Any) -> None:
     exec_status = get_bridge_execution_status(bridge)
     recovery_status = get_bridge_recovery_status(bridge)
     mode_status = get_bridge_mode_status(bridge)
+    auto_version_status = get_bridge_auto_version_status(bridge, use_git_cache=True)
     handler.send_json(
         int(HTTPStatus.OK),
         {
@@ -50,6 +53,18 @@ def _handle_get_status(handler: Any, bridge: Any) -> None:
             "mode_label": mode_status["mode_label"],
             "supported_modes": mode_status["supported_modes"],
             "modes": mode_status["modes"],
+            **build_auto_version_summary_fields(auto_version_status),
+        },
+    )
+
+def _handle_get_auto_version(handler: Any, bridge: Any) -> None:
+    auto_version_status = get_bridge_auto_version_status(bridge, use_git_cache=False)
+    handler.send_json(
+        int(HTTPStatus.OK),
+        {
+            "ok": True,
+            **auto_version_status,
+            "auto_version": auto_version_status,
         },
     )
 
@@ -158,6 +173,12 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
     exec_status = embedded_status if isinstance(embedded_status, dict) else get_bridge_execution_status(bridge)
     embedded_recovery = binding_info.get("recovery") if isinstance(binding_info, dict) else None
     recovery_status = embedded_recovery if isinstance(embedded_recovery, dict) else get_bridge_recovery_status(bridge)
+    embedded_auto_version = binding_info.get("auto_version") if isinstance(binding_info, dict) else None
+    auto_version_status = (
+        embedded_auto_version
+        if isinstance(embedded_auto_version, dict)
+        else get_bridge_auto_version_status(bridge, use_git_cache=True)
+    )
     mode_status = get_bridge_mode_status(bridge)
     embedded_mode = binding_info.get("current_mode") if isinstance(binding_info, dict) else None
     has_direct_mode = callable(getattr(bridge, "get_mode_status", None)) or callable(getattr(bridge, "get_current_mode", None))
@@ -181,6 +202,7 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
             "current_mode": mode_status["current_mode"],
             "mode_label": mode_status["mode_label"],
             "supported_modes": mode_status["supported_modes"],
+            **build_auto_version_summary_fields(auto_version_status),
             "binding": binding_info,
         },
     )
@@ -221,6 +243,11 @@ def handle_bridge_get_request(handler: Any, bridge: Any, raw_path: str) -> None:
                 "allow_reorganize": resolve_bridge_allow_reorganize(bridge),
             },
         )
+        return
+    if req_path == "/api/auto_version":
+        if not handler.verify_access():
+            return
+        _handle_get_auto_version(handler, bridge)
         return
     if req_path == "/api/mode":
         if not handler.verify_access():

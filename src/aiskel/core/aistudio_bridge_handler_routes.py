@@ -1,7 +1,10 @@
 """Module: @role: ローカルブリッジHTTPサーバーのルート定義・案内HTMLおよび実行・復旧状態取得補助を提供する。"""
 from typing import Any, Dict, Tuple
 
-from .aistudio_bridge_payloads import resolve_bridge_mode_status
+from .aistudio_bridge_payloads import (
+    resolve_bridge_auto_version_status,
+    resolve_bridge_mode_status,
+)
 
 # (allow_empty, use_handoff_max_bytes, bridge_method_name, error_prefix)
 JSON_POST_ROUTES: Dict[str, Tuple[bool, bool, str, str]] = {
@@ -9,6 +12,7 @@ JSON_POST_ROUTES: Dict[str, Tuple[bool, bool, str, str]] = {
     "/api/handoff/claim": (True, False, "handle_handoff_claim", "引き継ぎ取得処理中にエラーが発生しました"),
     "/api/handoff/ack": (True, False, "handle_handoff_ack", "引き継ぎ完了通知処理中にエラーが発生しました"),
     "/api/reorganize": (False, False, "handle_reorganize_option_payload", "階層構造・ファイル名変更許可設定の更新中にエラーが発生しました"),
+    "/api/auto_version": (False, False, "handle_auto_version_payload", "自動バージョン設定の更新中にエラーが発生しました"),
     "/api/handoff/max_tabs": (False, False, "handle_handoff_max_tabs_payload", "自動新タブ上限更新中にエラーが発生しました"),
     "/api/trigger_run": (True, False, "_dispatch_trigger_run_payload", "自動Run送信処理中にエラーが発生しました"),
     "/api/mode": (False, False, "_dispatch_set_mode_payload", "動作モードの更新中にエラーが発生しました"),
@@ -70,6 +74,7 @@ def build_landing_info_payload() -> Dict[str, object]:
             "summary_prompt": "/api/summary_prompt",
             "auto_organize_prompt": "/api/auto_organize/prompt",
             "reorganize": "/api/reorganize",
+            "auto_version": "/api/auto_version",
             "handoff_max_tabs": "/api/handoff/max_tabs",
             "bloat_targets": "/api/bloat/targets",
             "split_prompt": "/api/split/prompt",
@@ -129,3 +134,11 @@ def get_bridge_recovery_status(bridge: Any) -> Dict[str, object]:
 def get_bridge_mode_status(bridge: Any) -> Dict[str, object]:
     """ブリッジから現在の動作モードおよび利用可能モード一覧を取得する。"""
     return resolve_bridge_mode_status(bridge)
+
+def get_bridge_auto_version_status(
+    bridge: Any,
+    *,
+    use_git_cache: bool = True,
+) -> Dict[str, object]:
+    """ブリッジから現在の自動バージョン管理設定および現在バージョン情報を取得する。"""
+    return resolve_bridge_auto_version_status(bridge, use_git_cache=use_git_cache)
