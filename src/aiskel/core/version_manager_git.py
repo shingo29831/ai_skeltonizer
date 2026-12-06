@@ -1,0 +1,343 @@
+"""Module: @role: Git履歴からのバージョンコミット抽出、前バージョン特定、およびロールバック処理を担当する。"""
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from ..version_config import AutoVersionConfig
+from .version_manager_io import parse_version_from_commit_message, read_version
+from .version_manager_types import (
+    VERSION_COMMIT_PREFIX,
+    VersionCommitInfo,
+    VersionRollbackResult,
+    VersionSource,
+    format_git_error,
+    get_head_hash,
+    is_git_repository,
+    resolve_effective_config,
+    run_git,
+    validate_version_number,
+)
+
+_GIT_LOG_FIELD_SEP: str = "\x1f"
+_GIT_LOG_RECORD_SEP: str = "\x1e"
+
+def list_version_commits(
+    project_root: Path,
+    *,
+    max_count: Optional[int] = None,
+) -> List[VersionCommitInfo]:
+    """git log から自動バージョン管理コミット一覧を新しい順で抽出する。"""
+    if max_count is not None:
+        if isinstance(max_count, bool) or not isinstance(max_count, int) or max_count < 0:
+            raise ValueError(f"max_count は0以上の整数で指定してください: {max_count!r}")
+        if max_count == 0:
+            return []
+
+    resolved_root = project_root.resolve()
+    is_repo, _ = is_git_repository(resolved_root)
+    if not is_repo:
+        return []
+
+    # 制御文字の引数渡しを避けつつ件名先頭の自動バージョンコミット候補を抽出する
+    args = [
+        "log",
+        "--fixed-strings",
+        "--regexp-ignore-case",
+        f"--grep={VERSION_COMMIT_PREFIX}",
+        "--format=%H%x1f%s%x1f%cI%x1e",
+    ]
+    rc, stdout, _ = run_git(resolved_root, args)
+    if rc != 0 or not stdout:
+        return []
+
+    commits: List[VersionCommitInfo] = []
+    for raw_record in stdout.split(_GIT_LOG_RECORD_SEP):
+        record = raw_record.strip("\r\n")
+        if not record:
+            continue
+        parts = record.split(_GIT_LOG_FIELD_SEP)
+        if len(parts) < 3:
+            continue
+        commit_hash = parts[0].strip()
+        subject = parts[1].strip()
+        committed_at = parts[2].strip()
+        if not commit_hash:
+            continue
+
+        version = parse_version_from_commit_message(subject)
+        if version is None:
+            continue
+
+        commits.append(
+            VersionCommitInfo(
+                commit_hash=commit_hash,
+                version=version,
+                subject=subject,
+                committed_at=committed_at,
+            )
+        )
+        if max_count is not None and len(commits) >= max_count:
+            break
+    return commits
+
+def resolve_current_version(
+    project_root: Path,
+    *,
+    config: Optional[AutoVersionConfig] = None,
+    version_file_path: Optional[str] = None,
+    output_dir: Optional[Path] = None,
+) -> Tuple[Optional[int], VersionSource, Optional[Path]]:
+    """バージョン管理ファイルから現在値を取得し、欠損・破損時は直近バージョンコミットから推定する。"""
+    resolved_root = project_root.resolve()
+    target_path: Optional[Path] = None
+    try:
+        _, target_path, _ = resolve_effective_config(
+            resolved_root,
+            config=config,
+            version_file_path=version_file_path,
+            output_dir=output_dir,
+        )
+    except (ValueError, OSError):
+        target_path = None
+
+    if target_path is not None and target_path.is_file():
+        try:
+            return read_version(target_path), VersionSource.FILE, target_path
+        except (ValueError, OSError):
+            pass
+
+    commits = list_version_commits(resolved_root, max_count=1)
+    if commits:
+        return commits[0].version, VersionSource.GIT_LOG, target_path
+
+    return None, VersionSource.UNKNOWN, target_path
+
+def find_previous_version_commit(
+    project_root: Path,
+    current_version: Optional[int] = None,
+    *,
+    config: Optional[AutoVersionConfig] = None,
+    version_file_path: Optional[str] = None,
+    output_dir: Optional[Path] = None,
+    target_version: Optional[int] = None,
+) -> Optional[VersionCommitInfo]:
+    """現在バージョンより一つ下（欠番時は現在未満の最大）のバージョンコミットを特定する。"""
+    valid_target = (
+        validate_version_number(target_version) if target_version is not None else None
+    )
+    valid_current = (
+        validate_version_number(current_version) if current_version is not None else None
+    )
+
+    resolved_root = project_root.resolve()
+    commits = list_version_commits(resolved_root)
+    if not commits:
+        return None
+
+    if valid_target is not None:
+        for commit in commits:
+            if commit.version == valid_target:
+                return commit
+        return None
+
+    base_version = valid_current
+    if base_version is None:
+        base_version, _, _ = resolve_current_version(
+            resolved_root,
+            config=config,
+            version_file_path=version_file_path,
+            output_dir=output_dir,
+        )
+    if base_version is None or base_version <= 0:
+        return None
+
+    expected_prev = base_version - 1
+    for commit in commits:
+        if commit.version == expected_prev:
+            return commit
+
+    # current - 1 が履歴に無い場合は current 未満の最大バージョン（同値時は最新）を採用
+    best: Optional[VersionCommitInfo] = None
+    for commit in commits:
+        if commit.version < base_version:
+            if best is None or commit.version > best.version:
+                best = commit
+    return best
+
+def rollback_to_previous_version(
+    project_root: Path,
+    *,
+    config: Optional[AutoVersionConfig] = None,
+    version_file_path: Optional[str] = None,
+    output_dir: Optional[Path] = None,
+    target_version: Optional[int] = None,
+    dry_run: bool = False,
+    clean_untracked: bool = False,
+) -> VersionRollbackResult:
+    """現在バージョンより一つ下のバージョンコミットを検索し、git reset --hard で作業ツリーごと復元する。"""
+    resolved_root = project_root.resolve()
+    target_path: Optional[Path] = None
+    rel_posix: Optional[str] = None
+    try:
+        _, target_path, rel_posix = resolve_effective_config(
+            resolved_root,
+            config=config,
+            version_file_path=version_file_path,
+            output_dir=output_dir,
+        )
+    except (ValueError, OSError) as exc:
+        return VersionRollbackResult(
+            ok=False,
+            current_version=None,
+            current_version_source=VersionSource.UNKNOWN,
+            target_version=target_version if isinstance(target_version, int) and not isinstance(target_version, bool) else None,
+            target_commit=None,
+            previous_commit_hash=None,
+            file_path=None,
+            relative_path=None,
+            dry_run=dry_run,
+            error=str(exc),
+        )
+
+    is_repo, repo_err = is_git_repository(resolved_root)
+    if not is_repo:
+        return VersionRollbackResult(
+            ok=False,
+            current_version=None,
+            current_version_source=VersionSource.UNKNOWN,
+            target_version=target_version if isinstance(target_version, int) and not isinstance(target_version, bool) else None,
+            target_commit=None,
+            previous_commit_hash=None,
+            file_path=target_path,
+            relative_path=rel_posix,
+            dry_run=dry_run,
+            error=repo_err,
+        )
+
+    previous_head = get_head_hash(resolved_root)
+    current_version, source, _ = resolve_current_version(
+        resolved_root,
+        config=config,
+        version_file_path=rel_posix,
+        output_dir=output_dir,
+    )
+
+    try:
+        target_commit = find_previous_version_commit(
+            resolved_root,
+            current_version=current_version,
+            config=config,
+            version_file_path=rel_posix,
+            output_dir=output_dir,
+            target_version=target_version,
+        )
+    except ValueError as exc:
+        return VersionRollbackResult(
+            ok=False,
+            current_version=current_version,
+            current_version_source=source,
+            target_version=None,
+            target_commit=None,
+            previous_commit_hash=previous_head,
+            file_path=target_path,
+            relative_path=rel_posix,
+            dry_run=dry_run,
+            error=str(exc),
+        )
+
+    if target_commit is None:
+        if target_version is not None:
+            not_found_msg = f"指定されたバージョン v{target_version} のコミットがGit履歴に見つかりません"
+        elif current_version is None:
+            not_found_msg = "現在のバージョン番号をファイルおよびGit履歴から特定できませんでした"
+        else:
+            not_found_msg = (
+                f"現在バージョン v{current_version} より下のバージョンコミットがGit履歴に見つかりません"
+            )
+        return VersionRollbackResult(
+            ok=False,
+            current_version=current_version,
+            current_version_source=source,
+            target_version=target_version,
+            target_commit=None,
+            previous_commit_hash=previous_head,
+            file_path=target_path,
+            relative_path=rel_posix,
+            dry_run=dry_run,
+            error=not_found_msg,
+        )
+
+    if dry_run:
+        return VersionRollbackResult(
+            ok=True,
+            current_version=current_version,
+            current_version_source=source,
+            target_version=target_commit.version,
+            target_commit=target_commit,
+            previous_commit_hash=previous_head,
+            file_path=target_path,
+            relative_path=rel_posix,
+            dry_run=True,
+            reset_executed=False,
+        )
+
+    rc_reset, out_reset, err_reset = run_git(
+        resolved_root,
+        ["reset", "--hard", target_commit.commit_hash],
+    )
+    if rc_reset != 0:
+        return VersionRollbackResult(
+            ok=False,
+            current_version=current_version,
+            current_version_source=source,
+            target_version=target_commit.version,
+            target_commit=target_commit,
+            previous_commit_hash=previous_head,
+            file_path=target_path,
+            relative_path=rel_posix,
+            dry_run=False,
+            reset_executed=False,
+            error=format_git_error(out_reset, err_reset, "git reset --hard に失敗しました"),
+        )
+
+    cleaned = False
+    if clean_untracked:
+        # ai_meta系および指定output_dirを保護しつつ未追跡ファイルを削除する
+        clean_args = ["clean", "-fd", "-e", "ai_meta/", "-e", ".ai_meta/"]
+        if output_dir is not None:
+            try:
+                rel_out = output_dir.resolve().relative_to(resolved_root).as_posix().strip("/")
+                if rel_out and rel_out not in ("ai_meta", ".ai_meta"):
+                    clean_args.extend(["-e", f"{rel_out}/"])
+            except ValueError:
+                pass
+        rc_clean, out_clean, err_clean = run_git(resolved_root, clean_args)
+        if rc_clean != 0:
+            return VersionRollbackResult(
+                ok=False,
+                current_version=current_version,
+                current_version_source=source,
+                target_version=target_commit.version,
+                target_commit=target_commit,
+                previous_commit_hash=previous_head,
+                file_path=target_path,
+                relative_path=rel_posix,
+                dry_run=False,
+                reset_executed=True,
+                cleaned_untracked=False,
+                error=format_git_error(out_clean, err_clean, "git clean -fd に失敗しました"),
+            )
+        cleaned = True
+
+    return VersionRollbackResult(
+        ok=True,
+        current_version=current_version,
+        current_version_source=source,
+        target_version=target_commit.version,
+        target_commit=target_commit,
+        previous_commit_hash=previous_head,
+        file_path=target_path,
+        relative_path=rel_posix,
+        dry_run=False,
+        reset_executed=True,
+        cleaned_untracked=cleaned,
+    )
