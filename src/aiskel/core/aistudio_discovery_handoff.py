@@ -1,10 +1,12 @@
 """Module: @role: 1度目探索応答(<dirs>/<task>)の検証・分割タスクキュー登録・次タスク引き継ぎを担当する。"""
+import sys
 import time
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from .aistudio_auto_version import is_auto_version_enabled, run_auto_version_on_completion
 from .aistudio_bridge_state import sanitize_console_text, sync_latest_discovery_queue
 from .aistudio_bridge_types import resolve_bridge_allow_reorganize
 from .aistudio_discovery_stage import handle_discovery_handoff
@@ -114,13 +116,34 @@ def advance_next_discovery_task_handoff(
         timestamp = datetime.now().strftime("%H:%M:%S")
         done_verb = "の適用が完了しました" if normalized_outcome == "completed" else "の進行が完了しました"
         print(f"\n[{timestamp}] 🎉 分割タスク全 {total} 件{done_verb}！", flush=True)
-        return {
+        auto_version_info: Optional[Dict[str, object]] = None
+        bridge_output_dir = getattr(bridge, "output_dir", None)
+        if prev_test_failed:
+            # テスト失敗時は未検証・破損コードの自動バージョン確定・プッシュを防止する
+            if is_auto_version_enabled(bridge.project_root, bridge_output_dir):
+                print(
+                    f"[{timestamp}] ⚠ 検証テスト失敗のため自動バージョン更新・プッシュを見送りました",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        else:
+            auto_version_info = run_auto_version_on_completion(
+                bridge.project_root,
+                output_dir=bridge_output_dir,
+                commit_summary=f"全タスク完了 ({total}件)",
+                bridge=bridge,
+                tab_id=source_tab_id,
+            )
+        completed_result: Dict[str, object] = {
             "has_queue": True,
             "advanced": False,
             "all_tasks_completed": True,
             "total_tasks": total,
             "prev_task_outcome": normalized_outcome,
         }
+        if auto_version_info is not None:
+            completed_result["auto_version"] = auto_version_info
+        return completed_result
 
     next_index_0 = queue.current_index + 1
     prev_outcomes = dict(queue.task_outcomes)
@@ -303,7 +326,7 @@ def handle_tasks_advance(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
             "ok": False,
             "message": f"次タスク引き継ぎの生成に失敗しました: {res['error']}",
         }
-    return int(HTTPStatus.OK), {
+    resp_body: Dict[str, object] = {
         "ok": True,
         "has_queue": bool(res.get("has_queue")),
         "advanced": bool(res.get("advanced")),
@@ -315,6 +338,9 @@ def handle_tasks_advance(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
         "total_tasks": res.get("total_tasks"),
         "target_file": res.get("target_file"),
     }
+    if "auto_version" in res:
+        resp_body["auto_version"] = res["auto_version"]
+    return int(HTTPStatus.OK), resp_body
 
 def handle_tasks_consume_open(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
     """保留中の外部次タスク起動通知を1度だけ原子的に取得して返す。"""

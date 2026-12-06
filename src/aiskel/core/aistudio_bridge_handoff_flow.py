@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from ..prompt_constraints import OrganizeOptions
+from .aistudio_auto_version import attach_auto_version_to_response
 from .aistudio_bridge_handoff_apply import clear_recovery_stop_safe, record_recovery_stop_safe
 from .aistudio_bridge_state import sync_latest_discovery_queue
 from .aistudio_bridge_types import (
@@ -224,6 +225,7 @@ def _handle_stop_without_patch(
         resp_body["all_tasks_completed"] = True
         resp_body["total_tasks"] = next_task_info.get("total_tasks")
         resp_body["message"] = "完了合図により変更なし完了とし、全分割タスクが完了しました"
+        attach_auto_version_to_response(resp_body, next_task_info.get("auto_version"))
     elif next_task_info.get("error"):
         err_text = str(next_task_info["error"])
         resp_body["next_task_error"] = err_text

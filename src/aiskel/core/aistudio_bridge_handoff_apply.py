@@ -11,7 +11,13 @@ from .aistudio_auto_organize import (
     validate_patch_against_organize_options,
     validate_patch_against_rename_policy,
 )
-from .aistudio_bridge_state import bridge_command_scope
+from .aistudio_auto_version import (
+    attach_auto_version_to_response,
+    is_auto_version_enabled,
+    run_auto_version_on_completion,
+    should_trigger_terminal_apply_auto_version,
+)
+from .aistudio_bridge_state import bridge_command_scope, sync_latest_discovery_queue
 from .aistudio_bridge_types import (
     MAX_ERROR_DETAIL_CHARS,
     BridgeCommandKind,
@@ -330,6 +336,7 @@ def run_terminal_auto_apply(
     applied = apply_exit_code == 0
     next_task_info: Dict[str, object] = {}
     recovery_state: Optional[Dict[str, object]] = None
+    auto_version_info: Optional[Dict[str, object]] = None
     if applied:
         tab_mode = (
             bridge._handoff_manager.get_tab_mode(req_tab_id)
@@ -414,6 +421,43 @@ def run_terminal_auto_apply(
                 bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
             clear_recovery_stop_safe(bridge, req_tab_id)
 
+            if next_task_info.get("all_tasks_completed"):
+                raw_av = next_task_info.get("auto_version")
+                if isinstance(raw_av, dict):
+                    auto_version_info = raw_av
+            elif not next_task_info.get("advanced") and not next_task_info.get("has_queue"):
+                bridge_output_dir = getattr(bridge, "output_dir", None)
+                if apply_test_failed:
+                    # テスト失敗時は未検証・破損コードの自動バージョン確定・プッシュを防止する
+                    if is_auto_version_enabled(bridge.project_root, bridge_output_dir):
+                        av_ts = datetime.now().strftime("%H:%M:%S")
+                        print(
+                            f"\n[{av_ts}] ⚠ 検証テスト失敗のため自動バージョン更新・プッシュを見送りました",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                else:
+                    active_queue = sync_latest_discovery_queue(bridge)
+                    has_active_queue = bool(
+                        active_queue is not None and getattr(active_queue, "total_tasks", 0) > 0
+                    )
+                    should_bump, av_summary = should_trigger_terminal_apply_auto_version(
+                        bridge,
+                        tab_mode=tab_mode,
+                        allow_rename=allow_rename,
+                        config_infer_target=config_infer_target,
+                        organize_options=organize_options,
+                        has_active_discovery_queue=has_active_queue,
+                    )
+                    if should_bump:
+                        auto_version_info = run_auto_version_on_completion(
+                            bridge.project_root,
+                            output_dir=bridge_output_dir,
+                            commit_summary=av_summary,
+                            bridge=bridge,
+                            tab_id=req_tab_id,
+                        )
+
     resp_body: Dict[str, object] = {
         "ok": True,
         "skipped": True,
@@ -449,4 +493,5 @@ def run_terminal_auto_apply(
         resp_body["message"] = f"パッチ適用後に次タスクの引き継ぎ生成に失敗しました: {err_text}"
         if recovery_state is not None:
             resp_body["recovery"] = recovery_state
+    attach_auto_version_to_response(resp_body, auto_version_info)
     return int(HTTPStatus.OK), resp_body

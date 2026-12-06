@@ -19,6 +19,7 @@ from .aistudio_bridge_types import (
     BridgeStopReason,
     resolve_bridge_allow_reorganize,
 )
+from .aistudio_auto_version import attach_auto_version_to_response
 from .aistudio_command import extract_aiskel_copy_commands
 from .aistudio_discovery_handoff import advance_next_discovery_task_handoff
 from .aistudio_handoff.task_queue import prepare_task_combined_text
@@ -396,7 +397,7 @@ def handle_recovery_action(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 "message": f"次タスク引き継ぎに失敗しました: {next_info['error']}",
             }
         clear_tab_task_context(bridge, req_tab_id)
-    return int(HTTPStatus.OK), {
+    resp_body: Dict[str, object] = {
         "ok": True,
         "action": action,
         "tab_id": req_tab_id,
@@ -415,6 +416,8 @@ def handle_recovery_action(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             else "現在タスクをスキップし、全タスクが完了しました"
         ),
     }
+    attach_auto_version_to_response(resp_body, next_info.get("auto_version"))
+    return int(HTTPStatus.OK), resp_body
 
 def handle_recovery_clear(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
     """指定タブまたは全タブの停止状態をクリアする。"""

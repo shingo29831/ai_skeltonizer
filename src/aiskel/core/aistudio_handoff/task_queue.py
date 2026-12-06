@@ -14,6 +14,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from ...cli_sync import ensure_gitignore_updated
 from ...config import load_two_stage_config_from_meta
+from ..aistudio_auto_version import is_auto_version_enabled, run_auto_version_on_completion
 from ..aistudio_prompts import PromptPattern, load_prompt_for_pattern
 from ..scope_builder import build_directory_index_text, build_scoped_bundle_text
 from .bridge_session import (
@@ -43,6 +44,8 @@ from .types import (
     DiscoveryTask,
     DynamicSplitResult,
 )
+
+AUTO_VERSION_BRIDGE_NOTIFY_TIMEOUT_SEC: float = 125.0
 
 _IN_BRIDGE_TERMINAL_APPLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "aiskel_in_bridge_terminal_apply",
@@ -273,6 +276,9 @@ def advance_task_queue_after_cli_apply(
     notify_kwargs: Dict[str, object] = {"session_dir": session_dir}
     if isinstance(task_handoff_xml, str) and task_handoff_xml.strip():
         notify_kwargs["task_handoff_xml"] = task_handoff_xml.strip()
+    if queue is not None and not queue.has_next() and is_auto_version_enabled(project_root, session_output_dir):
+        # ブリッジ側のgit commit & push完了を待てるよう通知タイムアウトを延長する
+        notify_kwargs["timeout_sec"] = AUTO_VERSION_BRIDGE_NOTIFY_TIMEOUT_SEC
     bridge_res = notify_bridge_advance_task(project_root, **notify_kwargs)
     if bridge_res and bridge_res.get("ok"):
         if bridge_res.get("skipped_bridge_apply"):
@@ -285,9 +291,25 @@ def advance_task_queue_after_cli_apply(
         if bridge_res.get("all_tasks_completed"):
             tot = bridge_res.get("total_tasks")
             print(f"\n🎉 分割タスク全 {tot} 件が完了しました！", flush=True)
+            av_info = bridge_res.get("auto_version")
+            if isinstance(av_info, dict) and av_info.get("message"):
+                av_stream = sys.stdout if av_info.get("ok") else sys.stderr
+                av_icon = "🏷" if av_info.get("ok") else "⚠"
+                print(f"{av_icon} {av_info['message']}", file=av_stream, flush=True)
             return True
         if not bridge_res.get("no_bound_tab"):
             return False
+
+    if bridge_res is None and session is not None and queue is not None:
+        # タイムアウト等でブリッジ応答を得られなくても処理済みなら二重完了・二重プッシュを防ぐ
+        fresh_queue = load_pending_task_queue(project_root, output_dir=session_output_dir)
+        if (
+            fresh_queue is None
+            or fresh_queue.queue_id != queue.queue_id
+            or fresh_queue.current_index != queue.current_index
+        ):
+            return False
+        queue = fresh_queue
 
     if queue is None:
         return False
@@ -301,6 +323,11 @@ def advance_task_queue_after_cli_apply(
             session_dir=session_dir,
         )
         print(f"\n🎉 分割タスク全 {total} 件が完了しました！", flush=True)
+        run_auto_version_on_completion(
+            project_root,
+            output_dir=session_output_dir,
+            commit_summary=f"全タスク完了 ({total}件)",
+        )
         return True
 
     if isinstance(task_handoff_xml, str) and task_handoff_xml.strip():

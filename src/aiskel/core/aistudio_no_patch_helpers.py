@@ -2,6 +2,7 @@
 import re
 from typing import Any, Dict, Optional, Tuple
 
+from .aistudio_auto_version import attach_auto_version_to_response
 from .aistudio_bridge_prompts import CodeBlockStopAnalysis, build_no_patch_recovery_prompt
 from .aistudio_config_infer import resolve_target_config_file
 from .aistudio_handoff.task_queue import DiscoveryTaskQueue
@@ -131,5 +132,6 @@ def _attach_next_task_fields(resp_body: Dict[str, object], next_info: Dict[str, 
         resp_body["target_file"] = next_info.get("target_file")
     elif next_info.get("all_tasks_completed"):
         resp_body["total_tasks"] = next_info.get("total_tasks")
+        attach_auto_version_to_response(resp_body, next_info.get("auto_version"))
     elif next_info.get("error"):
         resp_body["next_task_error"] = str(next_info["error"])
