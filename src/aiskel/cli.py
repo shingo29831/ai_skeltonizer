@@ -37,9 +37,12 @@ from .cli_commands import (
     handle_scope_command,
     handle_sync_command,
     handle_test_command,
+    handle_version_command,
+    handle_version_down_command,
     handle_watch_command,
 )
 from .cli_commit import handle_commit_command
+from .cli_version import VERSION_COMMAND_NAMES, VERSION_DOWN_COMMAND_NAMES
 from .cli_copy import (
     CopyCommandResult,
     KNOWN_NON_COPY_SUBCOMMANDS,
@@ -246,6 +249,12 @@ def main(args: Optional[List[str]] = None) -> int:
 
         if cmd in ("move", "mv", "rename"):
             return handle_move_command(parsed_args, on_auto_sync=_trigger_auto_sync)
+
+        if cmd in VERSION_COMMAND_NAMES:
+            return handle_version_command(parsed_args)
+
+        if cmd in VERSION_DOWN_COMMAND_NAMES:
+            return handle_version_down_command(parsed_args, on_auto_sync=_trigger_auto_sync)
 
         if cmd in ("listen", "l"):
             return handle_listen_command(

@@ -6,6 +6,10 @@ from typing import Any, Callable, List, Optional, Set, Tuple
 
 from .cli_parser import process_comma_separated_args
 from .cli_sync import resolve_output_dir, run_sync
+from .cli_version import (
+    handle_version_command as handle_version_command,
+    handle_version_down_command as handle_version_down_command,
+)
 from .config import SkeletonConfig, load_bloat_config_from_meta
 from .core.bloat_detector import (
     DEFAULT_BLOAT_MAX_CHARS,

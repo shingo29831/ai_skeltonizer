@@ -1,8 +1,171 @@
-"""Module: @role: 編集・検証系サブコマンド(apply/revert/check/commit/move/test)のCLI引数定義を担当する。"""
+"""Module: @role: 編集・検証・バージョン管理系サブコマンド(apply/revert/check/commit/move/test/version/version-down)のCLI引数定義を担当する。"""
 import argparse
 from pathlib import Path
 from typing import Any
 
+from .cli_version import DEFAULT_HISTORY_LIMIT, VERSION_COMMAND_NAMES, VERSION_DOWN_COMMAND_NAMES
+from .core.version_manager import DEFAULT_INITIAL_VERSION
+
+def _register_version_subcommands(subparsers: Any) -> None:
+    version_parser = subparsers.add_parser(
+        VERSION_COMMAND_NAMES[0],
+        aliases=list(VERSION_COMMAND_NAMES[1:]),
+        help="自動バージョン管理機能のON/OFF設定、バージョン管理用ファイルパスの変更・作成、および現在状態の確認を行います",
+    )
+    version_parser.add_argument(
+        "action",
+        nargs="?",
+        choices=["status", "on", "off", "enable", "disable", "init", "history"],
+        default=None,
+        help="実行操作 (省略時は現在の設定とバージョンを確認 / on: 有効化＋ファイル作成 / off: 無効化 / init: ファイル作成 / history: 履歴表示)",
+    )
+    version_parser.add_argument(
+        "--dir",
+        type=Path,
+        default=Path("."),
+        help="プロジェクトのルートディレクトリ (デフォルト: カレントディレクトリ)",
+    )
+    version_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="設定ファイル(ai_meta等)の読込・保存先ディレクトリ",
+    )
+    toggle_group = version_parser.add_mutually_exclusive_group()
+    toggle_group.add_argument(
+        "--on",
+        "--enable",
+        dest="enable_flag",
+        action="store_true",
+        help="自動バージョン管理機能をONにし、設定先にバージョン管理用ファイルが無ければ自動作成します",
+    )
+    toggle_group.add_argument(
+        "--off",
+        "--disable",
+        dest="disable_flag",
+        action="store_true",
+        help="自動バージョン管理機能をOFFにします",
+    )
+    version_parser.add_argument(
+        "--file",
+        "--path",
+        "--version-file",
+        dest="version_file_path",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="バージョン管理用ファイルの相対パス (例: .aiskel/version.txt, meta/version.txt)",
+    )
+    version_parser.add_argument(
+        "--version-dir",
+        dest="version_dir",
+        type=str,
+        default=None,
+        metavar="DIR",
+        help="バージョン管理用ファイルの配置ディレクトリ (プロジェクトルート基準の相対パス)",
+    )
+    version_parser.add_argument(
+        "--file-name",
+        "--filename",
+        dest="version_filename",
+        type=str,
+        default=None,
+        metavar="NAME",
+        help="バージョン管理用ファイルのファイル名",
+    )
+    version_parser.add_argument(
+        "--init",
+        "--create",
+        dest="init_file",
+        action="store_true",
+        help="バージョン管理用ファイルが存在しない場合に初期値で作成します",
+    )
+    version_parser.add_argument(
+        "--initial",
+        dest="initial_version",
+        type=int,
+        default=None,
+        metavar="N",
+        help=f"バージョン管理用ファイル新規作成時の初期バージョン番号 (未指定時は既存履歴または {DEFAULT_INITIAL_VERSION})",
+    )
+    version_parser.add_argument(
+        "--history",
+        "--log",
+        dest="show_history",
+        action="store_true",
+        help="Git履歴上の自動バージョンコミット一覧を表示します",
+    )
+    version_parser.add_argument(
+        "--limit",
+        type=int,
+        default=DEFAULT_HISTORY_LIMIT,
+        metavar="N",
+        help=f"履歴表示時の最大件数 (デフォルト: {DEFAULT_HISTORY_LIMIT})",
+    )
+    version_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="設定・状態や履歴をJSON形式で出力します",
+    )
+
+    version_down_parser = subparsers.add_parser(
+        VERSION_DOWN_COMMAND_NAMES[0],
+        aliases=list(VERSION_DOWN_COMMAND_NAMES[1:]),
+        help="コミット履歴から現在より一つ下のバージョンを見つけてそのコミットへ戻します",
+    )
+    version_down_parser.add_argument(
+        "--dir",
+        type=Path,
+        default=Path("."),
+        help="プロジェクトのルートディレクトリ (デフォルト: カレントディレクトリ)",
+    )
+    version_down_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="設定ファイル(ai_meta等)の参照先ディレクトリ",
+    )
+    version_down_parser.add_argument(
+        "--file",
+        "--path",
+        "--version-file",
+        dest="version_file_path",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="参照するバージョン管理用ファイルの相対パスを一時的に上書き指定します",
+    )
+    version_down_parser.add_argument(
+        "-t",
+        "--to",
+        "--target-version",
+        dest="target_version",
+        type=int,
+        default=None,
+        metavar="N",
+        help="戻し先のバージョン番号を明示指定します (省略時は現在より一つ下のバージョンへ戻します)",
+    )
+    version_down_parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="実際にはGit復元を行わず、検出した対象バージョンと戻し先コミットハッシュのみ表示します",
+    )
+    version_down_parser.add_argument(
+        "--clean-untracked",
+        action="store_true",
+        help="ロールバック後に未追跡ファイルも削除します (ai_meta/.ai_meta は保護されます)",
+    )
+    version_down_parser.add_argument(
+        "--no-sync",
+        action="store_true",
+        help="ロールバック成功後のスケルトン・バンドル自動同期をスキップします",
+    )
+    version_down_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="実行結果をJSON形式で出力します",
+    )
 
 def register_edit_subcommands(subparsers: Any) -> None:
     apply_parser = subparsers.add_parser("apply", aliases=["a"], help="AIが出力した置換ブロック(<<<< ==== >>>>)をソースコードに自動適用します")
@@ -74,3 +237,5 @@ def register_edit_subcommands(subparsers: Any) -> None:
     test_parser.add_argument("--dir", type=Path, default=Path("."), help="プロジェクトのルートディレクトリ (デフォルト: カレントディレクトリ)")
     test_parser.add_argument("-q", "--quiet", action="store_true", help="テスト実行中の標準出力を抑制します")
     test_parser.add_argument("--timeout", type=int, default=60, help="コマンド1件あたりのタイムアウト秒数 (デフォルト: 60秒)")
+
+    _register_version_subcommands(subparsers)

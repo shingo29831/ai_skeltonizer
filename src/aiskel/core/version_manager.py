@@ -416,11 +416,13 @@ __all__ = [
     "ensure_version_file",
     "find_previous_version_commit",
     "format_version_commit_message",
+    "is_git_repository",
     "list_version_commits",
     "parse_version_from_commit_message",
     "parse_version_text",
     "read_version",
     "resolve_current_version",
     "rollback_to_previous_version",
+    "validate_version_number",
     "write_version",
 ]
