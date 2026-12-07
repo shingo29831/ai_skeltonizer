@@ -9,6 +9,7 @@ from ..patch.parser import (
     DELIMITER_MID,
     DELIMITER_START,
     MOVE_HEADER_PATTERN,
+    clean_delimiter_line,
     has_patch_delimiters,
     is_file_deletion_patch,
     is_file_move_patch,
@@ -48,16 +49,17 @@ def _find_valid_patch_line_indices(lines: List[str]) -> Set[int]:
     total = len(lines)
     i = 0
     while i < total:
-        if DELIMITER_START.match(lines[i]):
+        if DELIMITER_START.match(clean_delimiter_line(lines[i])):
             has_mid = False
             end_idx = -1
             for j in range(i + 1, total):
-                if DELIMITER_START.match(lines[j]):
+                cleaned_line = clean_delimiter_line(lines[j])
+                if DELIMITER_START.match(cleaned_line):
                     break
-                if DELIMITER_MID.match(lines[j]):
+                if DELIMITER_MID.match(cleaned_line):
                     has_mid = True
                     continue
-                if DELIMITER_END.match(lines[j]):
+                if DELIMITER_END.match(cleaned_line):
                     if has_mid:
                         end_idx = j
                     break

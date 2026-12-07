@@ -15,6 +15,9 @@ from ..syntax_block_editor import (
 DELIMITER_START = re.compile(r"^[ \t]*<{4,}\s*$", re.MULTILINE)
 DELIMITER_MID = re.compile(r"^[ \t]*={4,}\s*$", re.MULTILINE)
 DELIMITER_END = re.compile(r"^[ \t]*>{4,}\s*$", re.MULTILINE)
+_INVISIBLE_DELIMITER_CHARS = "\ufeff\u200b\u200c\u200d"
+_INVISIBLE_DELIMITER_TRANS = str.maketrans("", "", _INVISIBLE_DELIMITER_CHARS)
+_INLINE_DELIMITER_MID_RE = re.compile(r"[ \t]+={4,}[ \t]")
 MOVE_HEADER_PATTERN = re.compile(
     r"^[ \t]*(?:移動|名前変更|リネーム|ファイル移動|move|mv|rename|ファイルパス|File(?:\s+path)?|ファイル)"
     r"[ \t]*[:：][ \t]*(.+?)[ \t]*(?:->|=>)[ \t]*(.+?)[ \t]*$",
@@ -36,19 +39,47 @@ class PatchChunk:
     move_target_path: Optional[Path] = None
 
 
+def clean_delimiter_line(line: str) -> str:
+    """区切り記号行の判定に影響するBOM・ゼロ幅文字を除去する"""
+    return line.translate(_INVISIBLE_DELIMITER_TRANS)
+
+def _split_inline_mid_delimiter(search_lines: List[str]) -> Optional[Tuple[List[str], List[str]]]:
+    # なぜ必要か: DOM抽出やコピー時の改行欠落で ==== が同一行に連結された場合のみ安全に救済するため
+    matches: List[Tuple[int, re.Match[str]]] = []
+    for idx, line in enumerate(search_lines):
+        found = list(_INLINE_DELIMITER_MID_RE.finditer(line))
+        if len(found) == 1:
+            matches.append((idx, found[0]))
+        elif len(found) > 1:
+            return None
+    if len(matches) != 1:
+        return None
+    idx, match = matches[0]
+    line = search_lines[idx]
+    before = line[: match.start()].rstrip()
+    after = line[match.end() :]
+    new_search = list(search_lines[:idx])
+    if before:
+        new_search.append(before)
+    new_replace: List[str] = []
+    if after.strip():
+        new_replace.append(after)
+    new_replace.extend(search_lines[idx + 1 :])
+    return new_search, new_replace
+
 def check_and_warn_delimiter(line: str, line_no: int) -> None:
     # なぜ必要か: AIが標準仕様(4文字)と異なる文字数の区切りを出力した際にユーザーに注意喚起するため
-    stripped = line.strip()
+    stripped = clean_delimiter_line(line).strip()
     if len(stripped) != 4:
         print(f"⚠ 警告: 区切り記号の長さが標準(4文字)と異なります (行 {line_no}: '{stripped}' -> 補正して継続)")
 
-
 def has_patch_delimiters(patch_text: str) -> bool:
     """パッチテキストに置換ブロックの区切り記号が全て揃っているか判定する"""
+    normalized = patch_text.translate(_INVISIBLE_DELIMITER_TRANS)
     return bool(
-        DELIMITER_START.search(patch_text)
-        and DELIMITER_MID.search(patch_text)
-        and DELIMITER_END.search(patch_text)
+        DELIMITER_START.search(normalized)
+        and DELIMITER_MID.search(normalized)
+        and DELIMITER_END.search(normalized)
     )
 
 
@@ -73,11 +104,12 @@ def is_file_deletion_patch(patch_text: str) -> bool:
     """区切り記号がないパッチで、明示的なファイル削除ディレクティブのみが含まれているか判定する"""
     in_block = False
     for line in patch_text.splitlines():
-        if not in_block and DELIMITER_START.match(line):
+        cleaned = clean_delimiter_line(line)
+        if not in_block and DELIMITER_START.match(cleaned):
             in_block = True
             continue
         if in_block:
-            if DELIMITER_END.match(line):
+            if DELIMITER_END.match(cleaned):
                 in_block = False
             continue
         m = FILE_HEADER_PATTERN.search(line)
@@ -88,16 +120,16 @@ def is_file_deletion_patch(patch_text: str) -> bool:
             return True
     return False
 
-
 def is_file_move_patch(patch_text: str) -> bool:
     """置換ブロック外の行に明示的なファイル移動・名前変更ディレクティブが含まれるか判定する"""
     in_block = False
     for line in patch_text.splitlines():
-        if not in_block and DELIMITER_START.match(line):
+        cleaned = clean_delimiter_line(line)
+        if not in_block and DELIMITER_START.match(cleaned):
             in_block = True
             continue
         if in_block:
-            if DELIMITER_END.match(line):
+            if DELIMITER_END.match(cleaned):
                 in_block = False
             continue
         if MOVE_HEADER_PATTERN.match(line):
@@ -171,7 +203,9 @@ def parse_patch_chunks(
             )
 
             # ブロックを伴わない単体ファイル削除ディレクティブの処理
-            if file_delete_flag and (i + 1 >= len(lines) or not DELIMITER_START.match(lines[i + 1])):
+            if file_delete_flag and (
+                i + 1 >= len(lines) or not DELIMITER_START.match(clean_delimiter_line(lines[i + 1]))
+            ):
                 chunks.append(
                     PatchChunk(
                         file_path=current_file,
@@ -189,16 +223,16 @@ def parse_patch_chunks(
             i += 1
             continue
 
-        if DELIMITER_START.match(line):
+        if DELIMITER_START.match(clean_delimiter_line(line)):
             block_line_no = i + 1
             check_and_warn_delimiter(line, block_line_no)
             if not current_file:
                 print(f"⚠ 警告: ファイルパスが指定されていないため、ブロックをスキップします (行: {i+1})")
                 failed_details.append(f"行 {i+1}: ファイルパスが指定されていません")
                 fail_count += 1
-                while i < len(lines) and not DELIMITER_END.match(lines[i]):
+                while i < len(lines) and not DELIMITER_END.match(clean_delimiter_line(lines[i])):
                     i += 1
-                while i + 1 < len(lines) and DELIMITER_END.match(lines[i + 1]):
+                while i + 1 < len(lines) and DELIMITER_END.match(clean_delimiter_line(lines[i + 1])):
                     i += 1
                 i += 1
                 continue
@@ -208,32 +242,57 @@ def parse_patch_chunks(
 
             i += 1
             # なぜ必要か: AIが<<<<を重複出力した場合に余分な区切り行をスキップするため
-            while i < len(lines) and DELIMITER_START.match(lines[i]):
+            while i < len(lines) and DELIMITER_START.match(clean_delimiter_line(lines[i])):
                 print(f"⚠ 警告: 重複した開始区切り行を検出しました (行 {i + 1}: '{lines[i].strip()}' -> スキップ)")
                 i += 1
 
-            while i < len(lines) and not DELIMITER_MID.match(lines[i]):
+            # なぜ必要か: ==== 欠落時に >>>> や次ブロックの <<<< を超えて後続ブロックを破壊するのを防ぐため
+            while (
+                i < len(lines)
+                and not DELIMITER_MID.match(clean_delimiter_line(lines[i]))
+                and not DELIMITER_END.match(clean_delimiter_line(lines[i]))
+                and not DELIMITER_START.match(clean_delimiter_line(lines[i]))
+            ):
                 search_lines.append(lines[i])
                 i += 1
 
-            if i < len(lines) and DELIMITER_MID.match(lines[i]):
+            found_mid = False
+            if i < len(lines) and DELIMITER_MID.match(clean_delimiter_line(lines[i])):
+                found_mid = True
                 check_and_warn_delimiter(lines[i], i + 1)
                 i += 1
 
             # なぜ必要か: AIが====の数や行を多く重複出力した場合に余分な区切りをスキップするため
-            while i < len(lines) and DELIMITER_MID.match(lines[i]):
+            while i < len(lines) and DELIMITER_MID.match(clean_delimiter_line(lines[i])):
                 print(f"⚠ 警告: 重複した中央区切り行を検出しました (行 {i + 1}: '{lines[i].strip()}' -> スキップ)")
                 i += 1
 
-            while i < len(lines) and not DELIMITER_END.match(lines[i]):
-                replace_lines.append(lines[i])
-                i += 1
+            if found_mid:
+                while i < len(lines) and not DELIMITER_END.match(clean_delimiter_line(lines[i])):
+                    replace_lines.append(lines[i])
+                    i += 1
+            else:
+                has_end_delimiter = i < len(lines) and bool(DELIMITER_END.match(clean_delimiter_line(lines[i])))
+                recovered = _split_inline_mid_delimiter(search_lines) if has_end_delimiter else None
+                if recovered is not None:
+                    print(f"⚠ 警告: 同一行に連結された中央区切り記号 (====) を検出したため分割して継続します (ブロック開始行: {block_line_no})")
+                    search_lines, replace_lines = recovered
+                else:
+                    failed_details.append(
+                        f"行 {block_line_no}: 中央区切り行 (====) が見つからないためブロックをスキップしました"
+                    )
+                    fail_count += 1
+                    if has_end_delimiter:
+                        while i + 1 < len(lines) and DELIMITER_END.match(clean_delimiter_line(lines[i + 1])):
+                            i += 1
+                        i += 1
+                    continue
 
-            if i < len(lines) and DELIMITER_END.match(lines[i]):
+            if i < len(lines) and DELIMITER_END.match(clean_delimiter_line(lines[i])):
                 check_and_warn_delimiter(lines[i], i + 1)
 
             # なぜ必要か: AIが>>>>の数や行を多く重複出力した場合に余分な区切りをスキップするため
-            while i + 1 < len(lines) and DELIMITER_END.match(lines[i + 1]):
+            while i + 1 < len(lines) and DELIMITER_END.match(clean_delimiter_line(lines[i + 1])):
                 print(f"⚠ 警告: 重複した終了区切り行を検出しました (行 {i + 2}: '{lines[i+1].strip()}' -> スキップ)")
                 i += 1
 

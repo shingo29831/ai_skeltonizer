@@ -291,8 +291,14 @@ def _temporary_patch_file(patch_text: str) -> Iterator[Path]:
             prefix="aiskel_auto_apply_",
             delete=False,
         ) as tmp_file:
-            # 引き継ぎXML内の手順文がパッチヘッダや削除指示として誤解析されるのを防ぐ
-            tmp_file.write(strip_task_handoff_xml(patch_text))
+            # 引き継ぎXML除去に加え、CRLF/CR残存や先頭BOMによるパース崩れを防ぐ
+            normalized_patch = (
+                strip_task_handoff_xml(patch_text)
+                .lstrip("\ufeff")
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+            )
+            tmp_file.write(normalized_patch)
             tmp_path = Path(tmp_file.name)
         yield tmp_path
     finally:
