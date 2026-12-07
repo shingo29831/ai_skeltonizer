@@ -21,6 +21,9 @@ from .aistudio_bridge_mode_prompts import (
 from .aistudio_bridge_state import TabBindingManager
 from .aistudio_bridge_task_prompts import (
     handle_bloat_targets,
+    handle_organize_file_handoff,
+    handle_organize_file_prompt,
+    handle_organize_files,
     handle_organize_handoff,
     handle_organize_prompt,
     handle_organize_targets,
@@ -65,6 +68,9 @@ __all__ = [
     "handle_config_prompt",
     "handle_cycle_mode",
     "handle_mode_prompt",
+    "handle_organize_file_handoff",
+    "handle_organize_file_prompt",
+    "handle_organize_files",
     "handle_organize_handoff",
     "handle_organize_prompt",
     "handle_organize_targets",

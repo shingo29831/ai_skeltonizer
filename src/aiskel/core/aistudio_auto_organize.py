@@ -3,11 +3,21 @@ from .aistudio_auto_organize_policy import (
     validate_patch_against_organize_options,
     validate_patch_against_rename_policy,
 )
+from .aistudio_auto_organize_file_targets import (
+    OrganizeFileInfo,
+    OrganizeFileQueue,
+    build_organize_file_queue,
+    collect_organize_candidate_files,
+    format_organize_candidate_files_payload,
+    validate_organize_file_request,
+)
 from .aistudio_auto_organize_prompts import (
     _format_target_dir_files_section,
     _resolve_target_info_organize_options,
     build_auto_organize_combined_text,
     build_organize_combined_text,
+    build_organize_file_combined_text,
+    build_organize_options_rules_and_format_section,
 )
 from .aistudio_auto_organize_targets import (
     _META_DIR_NAMES,
@@ -25,12 +35,20 @@ from .aistudio_auto_organize_targets import (
 
 __all__ = [
     "OrganizeDirInfo",
+    "OrganizeFileInfo",
+    "OrganizeFileQueue",
     "extract_organize_selection_filters",
     "filter_organize_targets_by_selection",
     "collect_organize_targets_sorted_by_count",
     "format_organize_targets_payload",
     "validate_organize_target_request",
+    "collect_organize_candidate_files",
+    "format_organize_candidate_files_payload",
+    "build_organize_file_queue",
+    "validate_organize_file_request",
+    "build_organize_options_rules_and_format_section",
     "build_organize_combined_text",
+    "build_organize_file_combined_text",
     "build_auto_organize_combined_text",
     "validate_patch_against_rename_policy",
     "validate_patch_against_organize_options",

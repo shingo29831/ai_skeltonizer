@@ -77,6 +77,12 @@ def execute_bridge_action(bridge: Any, action: str, payload: Dict[str, object]) 
         return bridge.handle_organize_prompt_payload(payload)
     if action == "organize_handoff":
         return bridge.handle_organize_handoff_payload(payload)
+    if action == "organize_files":
+        return bridge.handle_organize_files_payload(payload)
+    if action == "organize_file_prompt":
+        return bridge.handle_organize_file_prompt_payload(payload)
+    if action == "organize_file_handoff":
+        return bridge.handle_organize_file_handoff_payload(payload)
     if action == "config_prompt":
         return bridge.handle_config_prompt_payload(payload)
     if action == "config_handoff":

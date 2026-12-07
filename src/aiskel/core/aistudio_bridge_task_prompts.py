@@ -5,6 +5,9 @@ from .aistudio_bridge_task_prompts_helpers import (
     normalize_new_chat_url as _normalize_new_chat_url,
 )
 from .aistudio_bridge_task_prompts_organize import (
+    handle_organize_file_handoff,
+    handle_organize_file_prompt,
+    handle_organize_files,
     handle_organize_handoff,
     handle_organize_prompt,
     handle_organize_targets,
@@ -22,6 +25,9 @@ __all__ = [
     "handle_organize_targets",
     "handle_organize_prompt",
     "handle_organize_handoff",
+    "handle_organize_files",
+    "handle_organize_file_prompt",
+    "handle_organize_file_handoff",
     "_normalize_new_chat_url",
     "_extract_source_notice",
     "_extract_target_info_organize_options",

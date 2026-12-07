@@ -292,6 +292,16 @@ def handle_bridge_get_request(handler: Any, bridge: Any, raw_path: str) -> None:
             return
         _handle_get_prompt(handler, bridge, parsed.query)
         return
+    if req_path == "/api/organize/files":
+        if not handler.verify_access():
+            return
+        try:
+            status_code, body = bridge._dispatch_organize_files_payload({})
+            handler.send_json(status_code, body)
+        except Exception as e:
+            print(f"✖ 自動整理候補ファイル一覧取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+            handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
+        return
     if req_path != "/api/health":
         handler.send_json(int(HTTPStatus.NOT_FOUND), {"ok": False, "message": "Not Found"})
         return

@@ -26,6 +26,9 @@ from .aistudio_bridge_prompts import (
     handle_config_prompt,
     handle_cycle_mode,
     handle_mode_prompt,
+    handle_organize_file_handoff,
+    handle_organize_file_prompt,
+    handle_organize_files,
     handle_organize_handoff,
     handle_organize_prompt,
     handle_organize_targets,
@@ -259,6 +262,18 @@ class BridgeServerDispatchMixin:
     def handle_organize_handoff_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """次の階層整理対象ディレクトリを新しいチャットタブへ最新要約とともに引き継ぐレコードを作成する。"""
         return handle_organize_handoff(self, payload)
+
+    def handle_organize_files_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """プロジェクト内の自動整理候補ファイル一覧を返す。"""
+        return handle_organize_files(self, payload)
+
+    def handle_organize_file_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """選択された単一ファイルに対する自動整理プロンプトと最新要約テキストを返す。"""
+        return handle_organize_file_prompt(self, payload)
+
+    def handle_organize_file_handoff_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """次の選択ファイルを新しいチャットタブへ最新要約とともに引き継ぐレコードを作成する。"""
+        return handle_organize_file_handoff(self, payload)
 
     def handle_config_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """aiskel同期を実行し、現在の空タブへ設定ファイル推論プロンプト・要約・config.jsonを統合して返す。"""
@@ -498,6 +513,15 @@ class BridgeServerDispatchMixin:
 
     def _dispatch_organize_handoff_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         return self._dispatch_job(payload, action="organize_handoff")
+
+    def _dispatch_organize_files_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="organize_files")
+
+    def _dispatch_organize_file_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="organize_file_prompt")
+
+    def _dispatch_organize_file_handoff_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        return self._dispatch_job(payload, action="organize_file_handoff")
 
     def _dispatch_config_prompt_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         return self._dispatch_job(payload, action="config_prompt")
