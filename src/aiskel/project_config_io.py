@@ -5,6 +5,10 @@ from pathlib import Path
 import threading
 from typing import Any, Dict, List, Mapping, Optional
 
+from .core.bloat_detector import (
+    DEFAULT_BLOAT_MAX_CHARS,
+    DEFAULT_BLOAT_MAX_LINES,
+)
 from .meta_config import (
     DEFAULT_ORGANIZE_MAX_FILES,
     DEFAULT_PATCH_HANDOFF_MAX_TABS,
@@ -159,6 +163,26 @@ PROJECT_CONFIG_SCHEMA: List[Dict[str, Any]] = [
         "category": "general",
         "label": "デフォルト動作モード",
         "description": "起動時の初期動作モード (coding / slide)",
+    },
+    {
+        "key": "bloat_max_lines",
+        "type": "integer",
+        "default": DEFAULT_BLOAT_MAX_LINES,
+        "min": 1,
+        "max": 100000,
+        "category": "organize",
+        "label": "肥大化判定の最大行数",
+        "description": "この行数以上のファイルを自動分割対象として検出する",
+    },
+    {
+        "key": "bloat_max_chars",
+        "type": "integer",
+        "default": DEFAULT_BLOAT_MAX_CHARS,
+        "min": 1,
+        "max": 10000000,
+        "category": "organize",
+        "label": "肥大化判定の最大文字数",
+        "description": "この文字数以上のファイルを自動分割対象として検出する",
     },
     {
         "key": "organize_max_files",
