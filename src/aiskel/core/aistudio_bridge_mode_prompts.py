@@ -19,13 +19,13 @@ from ..prompt_constraints import (
     extract_organize_options_from_mapping,
     resolve_organize_options,
 )
+from .aistudio_bridge_mode_switch import (
+    handle_cycle_mode,
+    handle_set_mode,
+)
 from .aistudio_bridge_types import (
     DEFAULT_ALLOW_REORGANIZE,
-    build_mode_switch_response,
     extract_allow_reorganize_option,
-    extract_app_mode_option,
-    extract_mode_cycle_step,
-    extract_optional_bool_option,
     resolve_bridge_allow_reorganize,
 )
 from .aistudio_handoff import (
@@ -41,6 +41,15 @@ from .aistudio_prompts import (
 from .scope_builder import build_directory_index_text
 from .slide_prompt_context import build_slide_combined_prompt
 from .token_counter import estimate_tokens
+
+__all__ = [
+    "get_prompt_response",
+    "handle_cycle_mode",
+    "handle_mode_prompt",
+    "handle_set_mode",
+    "handle_slide_prompt",
+    "handle_summary_prompt",
+]
 
 def _reset_tab_recovery_for_new_prompt(bridge: Any, payload: Dict[str, object]) -> None:
     raw_tab_id = payload.get("tab_id")
@@ -95,11 +104,13 @@ def get_prompt_response(
                 "supported_modes": list(list_app_modes()),
             }
     if resolved_mode == AppMode.SLIDE.value:
+        # モード切替直後や参照系APIでは./slidesやHTMLを作成しないため明示抑止する
         slide_res = build_slide_combined_prompt(
             project_root,
             output_dir=output_dir,
             summary_text=None,
-            ensure_files=True,
+            ensure_files=False,
+            ensure_json=False,
         )
         return int(HTTPStatus.OK), {
             "ok": True,
@@ -208,11 +219,13 @@ def _handle_slide_summary_prompt(
     with bridge._exec_lock:
         try:
             full_summary_text = load_project_summary_text(bridge.project_root)
+            # スライド作成リクエスト実行時のみ./slidesとslides.jsonの作成を許可する
             slide_res = build_slide_combined_prompt(
                 bridge.project_root,
                 output_dir=bridge_output_dir,
                 summary_text=full_summary_text,
                 ensure_files=True,
+                ensure_json=True,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
