@@ -9,6 +9,7 @@ from .aistudio_auto_organize_file_targets import (
     build_organize_file_queue,
     collect_organize_candidate_files,
     format_organize_candidate_files_payload,
+    is_non_organizable_file,
     validate_organize_file_request,
 )
 from .aistudio_auto_organize_prompts import (
@@ -42,6 +43,7 @@ __all__ = [
     "collect_organize_targets_sorted_by_count",
     "format_organize_targets_payload",
     "validate_organize_target_request",
+    "is_non_organizable_file",
     "collect_organize_candidate_files",
     "format_organize_candidate_files_payload",
     "build_organize_file_queue",

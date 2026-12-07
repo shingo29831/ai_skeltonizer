@@ -18,17 +18,18 @@ from .aistudio_bridge_types import (
     normalize_target_rel_path,
 )
 from .aistudio_auto_organize_file_targets import (
+    _META_DIR_NAMES,
     OrganizeFileInfo,
     OrganizeFileQueue,
+    _is_meta_or_packaging_path,
     build_organize_file_queue,
     collect_organize_candidate_files,
     format_organize_candidate_files_payload,
+    is_non_organizable_file,
     validate_organize_file_request,
 )
 from .bloat_detector import count_file_metrics, is_path_excluded
 from .scanner import get_target_files
-
-_META_DIR_NAMES = {"ai_meta", ".ai_meta"}
 
 @dataclass
 class OrganizeDirInfo:
@@ -40,14 +41,6 @@ class OrganizeDirInfo:
     total_lines: int
     total_chars: int
     files: List[str]
-
-def _is_meta_or_packaging_path(rel_posix: str) -> bool:
-    parts = [p for p in rel_posix.split("/") if p]
-    if not parts:
-        return False
-    if parts[0] in _META_DIR_NAMES:
-        return True
-    return any(part.endswith(".egg-info") for part in parts)
 
 def extract_organize_selection_filters(
     payload: Dict[str, object],
@@ -171,7 +164,7 @@ def collect_organize_targets_sorted_by_count(
         except ValueError:
             continue
         rel_posix = rel_path.as_posix()
-        if _is_meta_or_packaging_path(rel_posix):
+        if is_non_organizable_file(rel_posix):
             continue
 
         metrics = count_file_metrics(file_path)
@@ -268,7 +261,7 @@ def _collect_direct_files_in_dir(
             rel_posix = file_path.relative_to(resolved_root).as_posix()
         except ValueError:
             continue
-        if _is_meta_or_packaging_path(rel_posix):
+        if is_non_organizable_file(rel_posix):
             continue
         metrics = count_file_metrics(file_path)
         if metrics is None:

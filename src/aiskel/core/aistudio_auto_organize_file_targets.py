@@ -18,6 +18,91 @@ from .scanner import get_target_files
 
 _META_DIR_NAMES = {"ai_meta", ".ai_meta"}
 
+# コード分割・整理対象外となる設定・ロック・ドキュメント・鍵ファイルの拡張子群
+_NON_ORGANIZABLE_EXTENSIONS: Set[str] = {
+    ".json",
+    ".jsonc",
+    ".json5",
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".config",
+    ".properties",
+    ".env",
+    ".xml",
+    ".plist",
+    ".lock",
+    ".sum",
+    ".resolved",
+    ".md",
+    ".markdown",
+    ".mdx",
+    ".rst",
+    ".txt",
+    ".adoc",
+    ".org",
+    ".rtf",
+    ".csv",
+    ".tsv",
+    ".log",
+    ".diff",
+    ".patch",
+    ".map",
+    ".pem",
+    ".key",
+    ".pub",
+    ".crt",
+    ".cer",
+    ".p12",
+}
+
+# 拡張子を持たない、または特殊な名前の設定・ビルド・ドキュメントファイル名（小文字）
+_NON_ORGANIZABLE_FILENAMES: Set[str] = {
+    "license",
+    "licence",
+    "copying",
+    "notice",
+    "authors",
+    "contributors",
+    "changelog",
+    "changes",
+    "history",
+    "readme",
+    "todo",
+    "codeowners",
+    "security",
+    "contributing",
+    "makefile",
+    "gnumakefile",
+    "dockerfile",
+    "containerfile",
+    "vagrantfile",
+    "procfile",
+    "gemfile",
+    "rakefile",
+    "brewfile",
+    "justfile",
+    "taskfile",
+    "manifest.in",
+    "pipfile",
+    "go.mod",
+    "go.sum",
+    "cmakelists.txt",
+}
+
+_NON_ORGANIZABLE_FILENAME_PREFIXES: Tuple[str, ...] = (
+    "dockerfile.",
+    "containerfile.",
+)
+
+_NON_ORGANIZABLE_DEPENDENCY_PREFIXES: Tuple[str, ...] = (
+    "requirements",
+    "constraints",
+)
+
 @dataclass
 class OrganizeFileInfo:
     """自動整理の選択候補となる単一ファイル情報を保持する。"""
@@ -78,6 +163,30 @@ def _is_meta_or_packaging_path(rel_posix: str) -> bool:
         return True
     return any(part.endswith(".egg-info") for part in parts)
 
+def is_non_organizable_file(rel_posix: str) -> bool:
+    """ドットファイル・設定ファイル・ロックファイル・ドキュメント等の整理不要ファイルか判定する。"""
+    normalized = rel_posix.replace("\\", "/")
+    # "./src/a.py" 等の "." セグメントをドットファイル誤判定させないため除去
+    parts = [p for p in normalized.split("/") if p and p != "."]
+    if not parts:
+        return True
+    if _is_meta_or_packaging_path("/".join(parts)):
+        return True
+    # ドットファイル（.gitignore等）およびドットディレクトリ配下（.github等）を除外
+    if any(part.startswith(".") for part in parts):
+        return True
+
+    lower_name = parts[-1].lower()
+    if lower_name in _NON_ORGANIZABLE_FILENAMES:
+        return True
+    if lower_name.startswith(_NON_ORGANIZABLE_FILENAME_PREFIXES):
+        return True
+    if lower_name.startswith(_NON_ORGANIZABLE_DEPENDENCY_PREFIXES) and lower_name.endswith(".in"):
+        return True
+
+    suffix = Path(lower_name).suffix
+    return suffix in _NON_ORGANIZABLE_EXTENSIONS
+
 def collect_organize_candidate_files(
     project_root: Path,
     output_dir: Optional[Path] = None,
@@ -97,7 +206,7 @@ def collect_organize_candidate_files(
             rel_posix = file_path.relative_to(resolved_root).as_posix()
         except ValueError:
             continue
-        if _is_meta_or_packaging_path(rel_posix):
+        if is_non_organizable_file(rel_posix):
             continue
         metrics = count_file_metrics(file_path)
         if metrics is None:
@@ -238,7 +347,7 @@ def validate_organize_file_request(
         return None, f"自動整理対象ファイルが存在しません: {norm_rel}"
 
     _, meta_excludes = load_organize_config_from_meta(resolved_root, output_dir)
-    if _is_meta_or_packaging_path(norm_rel) or is_path_excluded(target_path, resolved_root, meta_excludes):
+    if is_non_organizable_file(norm_rel) or is_path_excluded(target_path, resolved_root, meta_excludes):
         return None, f"除外対象ファイルは自動整理対象に指定できません: {norm_rel}"
     if file_selection.provided and norm_rel not in file_selection.to_set():
         return None, f"選択対象に含まれていないファイルです: {norm_rel}"
