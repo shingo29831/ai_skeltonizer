@@ -39,6 +39,8 @@ def build_auto_organize_prompt_js() -> str:
         "    }\n"
         "    if (typeof norm.allowReorg === 'boolean') {\n"
         "      payload.allow_reorganize = norm.allowReorg;\n"
+        "    } else if (payload.organize_options) {\n"
+        "      payload.allow_reorganize = Boolean(norm.allowRename || norm.allowMove);\n"
         "    } else if (typeof bindingState !== 'undefined' && bindingState && typeof bindingState.allowReorganize === 'boolean') {\n"
         "      payload.allow_reorganize = bindingState.allowReorganize;\n"
         "    }\n"

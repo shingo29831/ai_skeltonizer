@@ -85,6 +85,15 @@ class BridgeServerDispatchMixin:
         """階層構造・ファイル名変更許可フラグを更新し、最新の紐づけ情報を返す。"""
         return self._enrich_binding_info(self._binding_manager.set_allow_reorganize(allow_reorganize))
 
+    def get_organize_options(self) -> Optional[OrganizeOptions]:
+        """現在の自動整理オプション（未設定時はNone）を返す。"""
+        getter = getattr(self._binding_manager, "get_organize_options", None)
+        return getter() if callable(getter) else None
+
+    def set_organize_options(self, organize_options: Optional[OrganizeOptions]) -> Dict[str, object]:
+        """自動整理オプションを更新し、最新の紐づけ情報を返す。"""
+        return self._enrich_binding_info(self._binding_manager.set_organize_options(organize_options))
+
     def handle_reorganize_option_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """ブラウザUI等からの階層構造・ファイル名変更許可設定の変更リクエストを検証・反映する。"""
         return _handle_reorganize_option(self, payload)
@@ -154,8 +163,23 @@ class BridgeServerDispatchMixin:
         mode: Optional[Union[AppMode, str]] = None,
     ) -> Tuple[int, Dict[str, object]]:
         """指定パターンまたは動作モードに対応する自動貼り付け用プロンプト文字列を返す。"""
+        effective_organize_options = organize_options
+        if (
+            effective_organize_options is None
+            and allow_split is None
+            and allow_rename is None
+            and allow_move is None
+            and allow_reorganize is None
+        ):
+            bridge_opts = self.get_organize_options()
+            if isinstance(bridge_opts, OrganizeOptions):
+                effective_organize_options = bridge_opts
         if allow_reorganize is None:
-            resolved_allow = self.get_allow_reorganize()
+            resolved_allow = (
+                effective_organize_options.allows_reorganize
+                if isinstance(effective_organize_options, OrganizeOptions)
+                else self.get_allow_reorganize()
+            )
         elif isinstance(allow_reorganize, bool):
             resolved_allow = allow_reorganize
         else:
@@ -168,7 +192,7 @@ class BridgeServerDispatchMixin:
         prompt_kwargs: Dict[str, Any] = {
             "output_dir": self.output_dir,
             "allow_reorganize": resolved_allow,
-            "organize_options": organize_options,
+            "organize_options": effective_organize_options,
             "allow_split": allow_split,
             "allow_rename": allow_rename,
             "allow_move": allow_move,
@@ -313,15 +337,19 @@ class BridgeServerDispatchMixin:
         *,
         allow_reorganize: Optional[bool] = None,
         current_mode: Optional[Union[AppMode, str]] = None,
+        organize_options: Optional[OrganizeOptions] = None,
     ) -> Dict[str, object]:
         """指定されたブラウザタブをこのブリッジへ紐づける。"""
-        raw_info = self._binding_manager.bind(
-            tab_id=tab_id,
-            tab_title=tab_title,
-            tab_url=tab_url,
-            allow_reorganize=allow_reorganize,
-            current_mode=current_mode,
-        )
+        bind_kwargs: Dict[str, Any] = {
+            "tab_id": tab_id,
+            "tab_title": tab_title,
+            "tab_url": tab_url,
+            "allow_reorganize": allow_reorganize,
+            "current_mode": current_mode,
+        }
+        if organize_options is not None:
+            bind_kwargs["organize_options"] = organize_options
+        raw_info = self._binding_manager.bind(**bind_kwargs)
         # assign_tabで自動生成タブの残り回数を確定させてからbinding情報を拡張する
         if handoff_id:
             self._handoff_manager.assign_tab(handoff_id, str(raw_info.get("tab_id") or tab_id))
@@ -336,15 +364,19 @@ class BridgeServerDispatchMixin:
         *,
         allow_reorganize: Optional[bool] = None,
         current_mode: Optional[Union[AppMode, str]] = None,
+        organize_options: Optional[OrganizeOptions] = None,
     ) -> Tuple[bool, Dict[str, object]]:
         """未紐づけの場合のみブラウザタブを紐づけ、(今回新規紐づけしたか, 紐づけ情報) を返す。"""
-        newly_bound, raw_info = self._binding_manager.bind_if_unbound(
-            tab_id=tab_id,
-            tab_title=tab_title,
-            tab_url=tab_url,
-            allow_reorganize=allow_reorganize,
-            current_mode=current_mode,
-        )
+        bind_kwargs: Dict[str, Any] = {
+            "tab_id": tab_id,
+            "tab_title": tab_title,
+            "tab_url": tab_url,
+            "allow_reorganize": allow_reorganize,
+            "current_mode": current_mode,
+        }
+        if organize_options is not None:
+            bind_kwargs["organize_options"] = organize_options
+        newly_bound, raw_info = self._binding_manager.bind_if_unbound(**bind_kwargs)
         if newly_bound and handoff_id:
             self._handoff_manager.assign_tab(handoff_id, str(raw_info.get("tab_id") or tab_id))
         return newly_bound, self._enrich_binding_info(raw_info)

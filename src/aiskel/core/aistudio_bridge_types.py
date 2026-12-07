@@ -42,6 +42,7 @@ from .aistudio_bridge_payloads import (
     resolve_bridge_auto_version_status,
     resolve_bridge_mode,
     resolve_bridge_mode_status,
+    resolve_bridge_organize_options,
     resolve_target_title_keywords,
     validate_optional_tab_id,
 )

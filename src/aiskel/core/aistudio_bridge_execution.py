@@ -34,9 +34,12 @@ from .aistudio_bridge_types import (
     BridgeExecutionResult,
     BridgeStopReason,
     TeeTextIO,
+    extract_allow_reorganize_option,
     extract_error_detail,
+    extract_organize_options_payload,
     extract_target_selection_filter,
     normalize_system_exit_code,
+    resolve_bridge_allow_reorganize,
 )
 from .aistudio_command import (
     CommandValidationError,
@@ -100,6 +103,32 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 message=empty_msg,
                 skipped=True,
             )
+
+    reorg_opt, reorg_err = extract_allow_reorganize_option(
+        payload,
+        default=resolve_bridge_allow_reorganize(bridge),
+        required=False,
+    )
+    if reorg_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), BridgeExecutionResult(
+            ok=False,
+            exit_code=1,
+            command="",
+            argv=(),
+            message=reorg_err,
+        )
+    organize_options, org_err = extract_organize_options_payload(
+        payload,
+        default_allow_reorganize=reorg_opt.allow_reorganize,
+    )
+    if org_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), BridgeExecutionResult(
+            ok=False,
+            exit_code=1,
+            command="",
+            argv=(),
+            message=org_err,
+        )
 
     turn_id = str(payload.get("turn_id") or "").strip()
     raw_tab_id = payload.get("tab_id")
@@ -274,11 +303,23 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 bridge._recent_keys.append(dedup_key)
             if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
                 bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
+            if (
+                organize_options is not None
+                and req_tab_id
+                and hasattr(bridge._handoff_manager, "set_tab_organize_options")
+            ):
+                bridge._handoff_manager.set_tab_organize_options(req_tab_id, organize_options)
+            tab_organize_opts = (
+                bridge._handoff_manager.get_tab_organize_options(req_tab_id)
+                if req_tab_id and hasattr(bridge._handoff_manager, "get_tab_organize_options")
+                else None
+            )
+            is_auto_organize_tab = (tab_mode == "") and (tab_organize_opts is not None)
             raw_handoff_source = payload.get("task_handoff_xml")
             if not isinstance(raw_handoff_source, str) or not raw_handoff_source.strip():
                 raw_handoff_source = payload.get("response_text")
             if isinstance(raw_handoff_source, str) and raw_handoff_source.strip():
-                if tab_mode in ("", HandoffKind.DISCOVERY.value):
+                if tab_mode in ("", HandoffKind.DISCOVERY.value) and not is_auto_organize_tab:
                     try:
                         capture_task_handoff_xml_from_response(
                             bridge,

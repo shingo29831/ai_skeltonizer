@@ -317,6 +317,21 @@ def resolve_bridge_allow_reorganize(bridge: Any) -> bool:
             return val
     return DEFAULT_ALLOW_REORGANIZE
 
+def resolve_bridge_organize_options(bridge: Any) -> Optional[OrganizeOptions]:
+    """ブリッジまたは状態マネージャから現在の自動整理オプション設定を安全に取得する。"""
+    getter = getattr(bridge, "get_organize_options", None)
+    if callable(getter):
+        val = getter()
+        if isinstance(val, OrganizeOptions):
+            return val
+    binding_manager = getattr(bridge, "_binding_manager", None)
+    bm_getter = getattr(binding_manager, "get_organize_options", None)
+    if callable(bm_getter):
+        val = bm_getter()
+        if isinstance(val, OrganizeOptions):
+            return val
+    return None
+
 def extract_organize_options_payload(
     payload: Mapping[str, object],
     *,

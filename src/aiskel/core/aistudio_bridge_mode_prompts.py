@@ -27,6 +27,7 @@ from .aistudio_bridge_types import (
     DEFAULT_ALLOW_REORGANIZE,
     extract_allow_reorganize_option,
     resolve_bridge_allow_reorganize,
+    resolve_bridge_organize_options,
 )
 from .aistudio_handoff import (
     format_summary_prompt_text,
@@ -283,6 +284,11 @@ def handle_summary_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
     )
     if org_err is not None:
         return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": org_err}
+    if organize_options is None and not reorg_opt.provided:
+        bridge_opts = resolve_bridge_organize_options(bridge)
+        if bridge_opts is not None:
+            organize_options = bridge_opts
+            allow_reorganize = bridge_opts.allows_reorganize
 
     if resolved_mode == AppMode.SLIDE.value:
         return _handle_slide_summary_prompt(

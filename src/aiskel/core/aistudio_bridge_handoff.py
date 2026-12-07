@@ -16,6 +16,8 @@ from .aistudio_bridge_handoff_create import (
 from .aistudio_bridge_types import (
     MAX_PATCH_HANDOFF_MAX_TABS,
     extract_allow_reorganize_option,
+    extract_organize_options_payload,
+    resolve_bridge_allow_reorganize,
 )
 
 __all__ = [
@@ -75,17 +77,42 @@ def handle_handoff_max_tabs(bridge: Any, payload: Dict[str, object]) -> Tuple[in
     return int(HTTPStatus.OK), info
 
 def handle_reorganize_option(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
-    """ブラウザUI等からの階層構造・ファイル名変更許可設定の変更リクエストを検証・反映する。"""
-    opt, err = extract_allow_reorganize_option(payload, required=True)
-    if err is not None:
-        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": err}
+    """ブラウザUI等からの階層構造・ファイル名変更・自動整理オプション設定の変更リクエストを検証・反映する。"""
+    reorg_opt, reorg_err = extract_allow_reorganize_option(payload, required=False)
+    if reorg_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": reorg_err}
+
+    default_reorg = reorg_opt.allow_reorganize if reorg_opt.provided else resolve_bridge_allow_reorganize(bridge)
+    org_opts, org_err = extract_organize_options_payload(
+        payload,
+        default_allow_reorganize=default_reorg,
+    )
+    if org_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": org_err}
+    if not reorg_opt.provided and org_opts is None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "allow_reorganize を真偽値で指定してください"}
+
     _, tab_err = bridge._validate_optional_tab_id(payload, required=False)
     if tab_err is not None:
         return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": tab_err}
 
-    info = bridge.set_allow_reorganize(opt.allow_reorganize)
+    if org_opts is not None:
+        setter = getattr(bridge, "set_organize_options", None)
+        if callable(setter):
+            info = setter(org_opts)
+        else:
+            info = bridge.set_allow_reorganize(org_opts.allows_reorganize)
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        print(
+            f"\n[{timestamp}] ⚙ 自動整理オプションを変更しました: "
+            f"分割={org_opts.allow_split} / リネーム={org_opts.allow_rename} / 階層移動={org_opts.allow_move}",
+            flush=True,
+        )
+        return int(HTTPStatus.OK), info
+
+    info = bridge.set_allow_reorganize(reorg_opt.allow_reorganize)
     timestamp = datetime.now().strftime("%H:%M:%S")
-    label = "許可" if opt.allow_reorganize else "禁止"
+    label = "許可" if reorg_opt.allow_reorganize else "禁止"
     print(f"\n[{timestamp}] ⚙ 階層構造・ファイル名変更許可を変更しました: {label}", flush=True)
     return int(HTTPStatus.OK), info
 

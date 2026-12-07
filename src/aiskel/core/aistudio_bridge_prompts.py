@@ -1,7 +1,7 @@
 """Module: @role: ブリッジ経由のプロンプト取得・要約統合・設定推論処理および分割・整理プロンプト公開ファサードを提供する。"""
 from datetime import datetime
 from http import HTTPStatus
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from ..prompt_constraints import (
     extract_organize_options_from_mapping,
@@ -18,6 +18,7 @@ from .aistudio_bridge_mode_prompts import (
     handle_slide_prompt,
     handle_summary_prompt,
 )
+from .aistudio_bridge_state import TabBindingManager
 from .aistudio_bridge_task_prompts import (
     handle_bloat_targets,
     handle_organize_handoff,
@@ -31,6 +32,8 @@ from .aistudio_bridge_types import (
     extract_allow_reorganize_option,
     normalize_new_chat_url,
     resolve_bridge_allow_reorganize,
+    resolve_bridge_organize_options,
+    validate_optional_tab_id,
 )
 from .aistudio_config_infer import (
     build_config_infer_combined_text,
@@ -90,8 +93,32 @@ def _reset_tab_state_for_auto_organize(bridge: Any, payload: Dict[str, object]) 
     if hasattr(handoff_mgr, "set_tab_config_infer_target"):
         handoff_mgr.set_tab_config_infer_target(clean_tid, None)
 
+def _validate_optional_tab_id_safe(bridge: Any, payload: Dict[str, object]) -> Optional[str]:
+    if "tab_id" not in payload:
+        return None
+    validator = getattr(bridge, "_validate_optional_tab_id", None)
+    if callable(validator):
+        _, tab_err = validator(payload, required=False)
+        return tab_err
+    binding_mgr = getattr(bridge, "_binding_manager", None)
+    if binding_mgr is not None and callable(getattr(binding_mgr, "validate_tab_id", None)):
+        _, tab_err = validate_optional_tab_id(binding_mgr, payload, required=False)
+        return tab_err
+    raw_tab_id = payload.get("tab_id")
+    if not isinstance(raw_tab_id, str):
+        return "tab_id を文字列で指定してください"
+    try:
+        TabBindingManager.validate_tab_id(raw_tab_id)
+    except ValueError as e:
+        return str(e)
+    return None
+
 def handle_auto_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
     """選択された自動整理オプションに応じた自動整理プロンプトと最新要約バンドルの統合テキストを返す。"""
+    tab_err = _validate_optional_tab_id_safe(bridge, payload)
+    if tab_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": tab_err}
+
     reorg_opt, reorg_err = extract_allow_reorganize_option(
         payload,
         default=resolve_bridge_allow_reorganize(bridge),
@@ -107,6 +134,18 @@ def handle_auto_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tupl
     )
     if org_err is not None:
         return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": org_err}
+    if organize_options is None and not reorg_opt.provided:
+        organize_options = resolve_bridge_organize_options(bridge)
+
+    effective_allow_reorganize = (
+        allow_reorganize
+        if reorg_opt.provided
+        else (
+            organize_options.allows_reorganize
+            if organize_options is not None
+            else allow_reorganize
+        )
+    )
 
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
@@ -117,7 +156,7 @@ def handle_auto_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tupl
                 summary_text,
                 output_dir=bridge_output_dir,
                 organize_options=organize_options,
-                allow_reorganize=allow_reorganize,
+                allow_reorganize=effective_allow_reorganize,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
@@ -130,12 +169,15 @@ def handle_auto_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tupl
     resolved_options = (
         organize_options
         if organize_options is not None
-        else resolve_organize_options(allow_reorganize=allow_reorganize)
+        else resolve_organize_options(allow_reorganize=effective_allow_reorganize)
     )
     _sync_tab_organize_options(bridge, payload, resolved_options)
     return int(HTTPStatus.OK), {
         "ok": True,
-        "allow_reorganize": allow_reorganize,
+        "allow_reorganize": effective_allow_reorganize,
+        "allow_split": resolved_options.allow_split,
+        "allow_rename": resolved_options.allow_rename,
+        "allow_move": resolved_options.allow_move,
         "organize_options": resolved_options.to_dict(),
         "summary": summary_text,
         "combined_text": combined_text,

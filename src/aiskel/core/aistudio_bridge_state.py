@@ -15,6 +15,7 @@ from ..mode_config import (
     normalize_app_mode,
     validate_app_mode,
 )
+from ..prompt_constraints import OrganizeOptions
 from .aistudio_bridge_trackers import (
     MAX_TAB_ID_CHARS,
     MAX_TAB_TITLE_CHARS,
@@ -131,9 +132,12 @@ class TabBindingManager:
         require_binding: bool = False,
         allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
         current_mode: Optional[Union[AppMode, str]] = None,
+        organize_options: Optional[OrganizeOptions] = None,
     ) -> None:
         if not isinstance(allow_reorganize, bool):
             raise ValueError("allow_reorganize を真偽値で指定してください")
+        if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
+            raise ValueError("organize_options を OrganizeOptions 型で指定してください")
         initial_mode = (
             DEFAULT_APP_MODE
             if current_mode is None
@@ -147,6 +151,7 @@ class TabBindingManager:
         self._recovery_tracker = RecoveryStateTracker()
         self._target_selections: Dict[str, TargetSelectionState] = {}
         self._allow_reorganize: bool = allow_reorganize
+        self._organize_options: Optional[OrganizeOptions] = organize_options
         self._current_mode: str = initial_mode
 
     @classmethod
@@ -167,7 +172,7 @@ class TabBindingManager:
 
     def _build_info_locked(self) -> Dict[str, object]:
         binding = self._binding
-        return {
+        info: Dict[str, object] = {
             "ok": True,
             "bound": binding is not None,
             "tab_id": binding.tab_id if binding is not None else None,
@@ -181,6 +186,9 @@ class TabBindingManager:
             "mode_label": APP_MODE_LABELS.get(self._current_mode, self._current_mode),
             "supported_modes": list(SUPPORTED_APP_MODES),
         }
+        if self._organize_options is not None:
+            info["organize_options"] = self._organize_options.to_dict()
+        return info
 
     def _with_execution_status(self, info: Dict[str, object]) -> Dict[str, object]:
         exec_status = self._execution_tracker.get_status()
@@ -260,6 +268,28 @@ class TabBindingManager:
             raise ValueError("allow_reorganize を真偽値で指定してください")
         with self._lock:
             self._allow_reorganize = allow_reorganize
+            if self._organize_options is not None:
+                self._organize_options = OrganizeOptions(
+                    allow_split=self._organize_options.allow_split,
+                    allow_rename=allow_reorganize,
+                    allow_move=allow_reorganize,
+                )
+            built = self._build_info_locked()
+        return self._with_execution_status(built)
+
+    def get_organize_options(self) -> Optional[OrganizeOptions]:
+        """現在の自動整理オプション（未設定時はNone）を返す。"""
+        with self._lock:
+            return self._organize_options
+
+    def set_organize_options(self, organize_options: Optional[OrganizeOptions]) -> Dict[str, object]:
+        """自動整理オプションを更新し、最新状態を返す。"""
+        if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
+            raise ValueError("organize_options を OrganizeOptions 型で指定してください")
+        with self._lock:
+            self._organize_options = organize_options
+            if organize_options is not None:
+                self._allow_reorganize = organize_options.allows_reorganize
             built = self._build_info_locked()
         return self._with_execution_status(built)
 
@@ -311,10 +341,13 @@ class TabBindingManager:
         *,
         allow_reorganize: Optional[bool] = None,
         current_mode: Optional[Union[AppMode, str]] = None,
+        organize_options: Optional[OrganizeOptions] = None,
     ) -> Dict[str, object]:
         """指定されたブラウザタブをこのブリッジへ紐づける。"""
         if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
             raise ValueError("allow_reorganize を真偽値で指定してください")
+        if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
+            raise ValueError("organize_options を OrganizeOptions 型で指定してください")
         valid_mode = validate_app_mode(current_mode) if current_mode is not None else None
         normalized_id = self._normalize_tab_id(tab_id)
         info = TabBindingInfo(
@@ -328,8 +361,19 @@ class TabBindingManager:
             if self._binding is not None and self._binding.tab_id != normalized_id:
                 self._target_selections.clear()
             self._binding = info
-            if allow_reorganize is not None:
+            if organize_options is not None:
+                self._organize_options = organize_options
+                self._allow_reorganize = (
+                    allow_reorganize if allow_reorganize is not None else organize_options.allows_reorganize
+                )
+            elif allow_reorganize is not None:
                 self._allow_reorganize = allow_reorganize
+                if self._organize_options is not None:
+                    self._organize_options = OrganizeOptions(
+                        allow_split=self._organize_options.allow_split,
+                        allow_rename=allow_reorganize,
+                        allow_move=allow_reorganize,
+                    )
             if valid_mode is not None:
                 self._current_mode = valid_mode
             built = self._build_info_locked()
@@ -343,10 +387,13 @@ class TabBindingManager:
         *,
         allow_reorganize: Optional[bool] = None,
         current_mode: Optional[Union[AppMode, str]] = None,
+        organize_options: Optional[OrganizeOptions] = None,
     ) -> Tuple[bool, Dict[str, object]]:
         """未紐づけの場合のみ指定タブを紐づけ、(今回新規紐づけしたか, 最新状態) を返す。"""
         if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
             raise ValueError("allow_reorganize を真偽値で指定してください")
+        if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
+            raise ValueError("organize_options を OrganizeOptions 型で指定してください")
         valid_mode = validate_app_mode(current_mode) if current_mode is not None else None
         normalized_id = self._normalize_tab_id(tab_id)
         info = TabBindingInfo(
@@ -361,8 +408,19 @@ class TabBindingManager:
                 changed = False
             else:
                 self._binding = info
-                if allow_reorganize is not None:
+                if organize_options is not None:
+                    self._organize_options = organize_options
+                    self._allow_reorganize = (
+                        allow_reorganize if allow_reorganize is not None else organize_options.allows_reorganize
+                    )
+                elif allow_reorganize is not None:
                     self._allow_reorganize = allow_reorganize
+                    if self._organize_options is not None:
+                        self._organize_options = OrganizeOptions(
+                            allow_split=self._organize_options.allow_split,
+                            allow_rename=allow_reorganize,
+                            allow_move=allow_reorganize,
+                        )
                 if valid_mode is not None:
                     self._current_mode = valid_mode
                 built = self._build_info_locked()
