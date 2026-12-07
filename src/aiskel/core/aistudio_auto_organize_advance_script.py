@@ -3,7 +3,8 @@
 def build_auto_organize_advance_js() -> str:
     """自動階層整理のパッチ適用後再スキャンおよび次対象への進行を行うJS関数を返す。"""
     return (
-        "  function advanceOrganizeAfterApply(splitState, applyNotice, applyHasWarn) {\n"
+        "  function advanceOrganizeAfterApply(splitState, applyNotice, applyHasWarn, options) {\n"
+        "    const markCurrentDirCompleted = Boolean(options && options.markCurrentDirCompleted);\n"
         "    if (splitState && splitState.organizeTargetKind === 'files') {\n"
         "      const files = Array.isArray(splitState.files) ? splitState.files : [];\n"
         "      const nextIndex = Math.max(0, Math.floor(Number(splitState.currentIndex || 0))) + 1;\n"
@@ -142,7 +143,10 @@ def build_auto_organize_advance_js() -> str:
         "      let nextBatchIndex = 1;\n"
         "      let nextStagnation = 0;\n"
         "      let stagnationNotice = '';\n\n"
-        "      if (sameDirEntry && !nextCompletedDirs.includes(curRelDir)) {\n"
+        "      if (markCurrentDirCompleted && curRelDir && !nextCompletedDirs.includes(curRelDir)) {\n"
+        "        // 変更不要完了時は停滞扱いにせず現在ディレクトリを即座に完了済みとする\n"
+        "        nextCompletedDirs.push(curRelDir);\n"
+        "      } else if (sameDirEntry && !nextCompletedDirs.includes(curRelDir)) {\n"
         "        if (prevFileCount > 0 && sameDirEntry.file_count >= prevFileCount) {\n"
         "          nextStagnation = prevStagnation + 1;\n"
         "          if (nextStagnation >= 2) {\n"
