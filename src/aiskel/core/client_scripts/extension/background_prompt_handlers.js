@@ -104,6 +104,20 @@ if (message.type === 'AISKEL_GET_PROMPT') {
       .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
     return true;
   }
+  if (message.type === 'AISKEL_GET_ORGANIZE_FILES') {
+    const body = buildForwardPayload(message, sender);
+    bridgeRequest('/api/organize/files', 'POST', body)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
+    return true;
+  }
+  if (message.type === 'AISKEL_GET_ORGANIZE_FILE_PROMPT') {
+    const body = buildForwardPayload(message, sender);
+    bridgeRequest('/api/organize/file/prompt', 'POST', body)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
+    return true;
+  }
   if (message.type === 'AISKEL_GET_AUTO_ORGANIZE_PROMPT') {
     const body = buildForwardPayload(message, sender);
     bridgeRequest('/api/auto_organize/prompt', 'POST', body)

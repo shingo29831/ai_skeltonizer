@@ -11,6 +11,8 @@ const ORGANIZE_OPTION_TOKEN_MAP = {
   allowrename: 'allow_rename',
   file_rename: 'allow_rename',
   filerename: 'allow_rename',
+  rename_file: 'allow_rename',
+  renamefile: 'allow_rename',
   rename_files: 'allow_rename',
   move: 'allow_move',
   allow_move: 'allow_move',
@@ -18,6 +20,8 @@ const ORGANIZE_OPTION_TOKEN_MAP = {
   hierarchy: 'allow_move',
   hierarchy_move: 'allow_move',
   hierarchymove: 'allow_move',
+  change_hierarchy: 'allow_move',
+  changehierarchy: 'allow_move',
   move_files: 'allow_move',
   file_move: 'allow_move',
   filemove: 'allow_move',
@@ -31,8 +35,11 @@ const ORGANIZE_FORWARD_MESSAGE_TYPES = new Set([
   'AISKEL_START_AUTO_ORGANIZE',
   'AISKEL_INSERT_AUTO_ORGANIZE_PROMPT',
   'AISKEL_GET_ORGANIZE_TARGETS',
+  'AISKEL_GET_ORGANIZE_FILES',
   'AISKEL_GET_ORGANIZE_PROMPT',
+  'AISKEL_GET_ORGANIZE_FILE_PROMPT',
   'AISKEL_ORGANIZE_HANDOFF',
+  'AISKEL_ORGANIZE_FILE_HANDOFF',
   'AISKEL_GET_SPLIT_PROMPT',
   'AISKEL_SPLIT_HANDOFF',
   'AISKEL_INSERT_SUMMARY_PROMPT',
@@ -64,8 +71,8 @@ function normalizeOrganizeOptionsObject(rawOpts, config) {
   const out = {};
   const keyGroups = [
     ['allow_split', ['allow_split', 'allowSplit'], allowShortKeys ? ['split', 'code_split', 'codeSplit'] : []],
-    ['allow_rename', ['allow_rename', 'allowRename'], allowShortKeys ? ['rename', 'file_rename', 'fileRename'] : []],
-    ['allow_move', ['allow_move', 'allowMove'], allowShortKeys ? ['move', 'hierarchy_move', 'hierarchyMove', 'hierarchy'] : []],
+    ['allow_rename', ['allow_rename', 'allowRename'], allowShortKeys ? ['rename', 'file_rename', 'fileRename', 'rename_file', 'renameFile'] : []],
+    ['allow_move', ['allow_move', 'allowMove'], allowShortKeys ? ['move', 'hierarchy_move', 'hierarchyMove', 'change_hierarchy', 'changeHierarchy', 'hierarchy'] : []],
   ];
   for (const [targetKey, canonicalKeys, shortKeys] of keyGroups) {
     let resolvedVal;
@@ -218,7 +225,24 @@ function buildForwardPayload(message, sender) {
     delete payload[camel];
   }
   if (message && typeof message === 'object') {
-    for (const key of ['selected_files', 'target_files', 'selected_dirs', 'target_dirs', 'pattern', 'two_stage']) {
+    for (const [snake, camel] of [
+      ['selected_files', 'selectedFiles'],
+      ['target_file', 'targetFile'],
+      ['file_index', 'fileIndex'],
+    ]) {
+      if (payload[snake] === undefined && payload[camel] !== undefined) {
+        payload[snake] = payload[camel];
+      }
+      if (payload[snake] === undefined) {
+        if (message[snake] !== undefined) {
+          payload[snake] = message[snake];
+        } else if (message[camel] !== undefined) {
+          payload[snake] = message[camel];
+        }
+      }
+      delete payload[camel];
+    }
+    for (const key of ['target_files', 'selected_dirs', 'target_dirs', 'pattern', 'two_stage']) {
       if (payload[key] === undefined && message[key] !== undefined) {
         payload[key] = message[key];
       }

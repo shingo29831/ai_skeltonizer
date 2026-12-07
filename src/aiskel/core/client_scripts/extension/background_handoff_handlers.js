@@ -64,12 +64,14 @@
         });
     });
   };
-  if (message.type === 'AISKEL_PATCH_HANDOFF' || message.type === 'AISKEL_SPLIT_HANDOFF' || message.type === 'AISKEL_ORGANIZE_HANDOFF' || message.type === 'AISKEL_CONFIG_HANDOFF') {
+  if (message.type === 'AISKEL_PATCH_HANDOFF' || message.type === 'AISKEL_SPLIT_HANDOFF' || message.type === 'AISKEL_ORGANIZE_HANDOFF' || message.type === 'AISKEL_ORGANIZE_FILE_HANDOFF' || message.type === 'AISKEL_CONFIG_HANDOFF') {
     const apiPath = message.type === 'AISKEL_SPLIT_HANDOFF'
       ? '/api/split/handoff'
       : (message.type === 'AISKEL_ORGANIZE_HANDOFF'
         ? '/api/organize/handoff'
-        : (message.type === 'AISKEL_CONFIG_HANDOFF' ? '/api/config/handoff' : '/api/handoff'));
+        : (message.type === 'AISKEL_ORGANIZE_FILE_HANDOFF'
+          ? '/api/organize/file/handoff'
+          : (message.type === 'AISKEL_CONFIG_HANDOFF' ? '/api/config/handoff' : '/api/handoff')));
     const payload = buildForwardPayload(message, sender);
     const finishCommand = beginLocalCommand({
       command: describeHandoffCommand(message.type, payload),
