@@ -201,7 +201,9 @@
 
       const showSplitBtn = Boolean(state.connected && state.isCurrentTabBound);
       if (!showSplitBtn || state.autoSplitActive || isConfigInferActive || !state.autoRunAllowed) {
+        cancelInFlightOrganizeFilesRequest();
         organizeMenuOpen = false;
+        organizeModalStep = 1;
       }
       if (showSplitBtn) {
         if (state.autoSplitActive) {
@@ -225,13 +227,11 @@
         splitBtn.className = 'btn btn-split btn-hidden';
       }
       if (showSplitBtn && organizeMenuOpen && !state.autoSplitActive && !isConfigInferActive && state.autoRunAllowed) {
-        organizeMenuBox.className = 'org-menu';
+        organizeModalOverlay.className = 'org-modal-overlay';
         const menuDisabled = actionPending || splitPending || configInferPending || reverifyPending;
-        organizeRenameCheck.disabled = menuDisabled || organizeCandidates.loading;
-        syncCandidateSectionControls('split', menuDisabled);
-        syncCandidateSectionControls('organize', menuDisabled);
+        syncOrganizeModalControls(menuDisabled);
       } else {
-        organizeMenuBox.className = 'org-menu btn-hidden';
+        organizeModalOverlay.className = 'org-modal-overlay btn-hidden';
       }
       subBtnsRow.className = showSplitBtn ? 'btns-row' : 'btns-row btn-hidden';
       if (showSplitBtn && typeof actions.onReverify === 'function') {

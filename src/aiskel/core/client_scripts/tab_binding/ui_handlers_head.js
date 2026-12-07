@@ -100,19 +100,14 @@
     splitBtn.addEventListener('click', () => {
       if (actionPending || splitPending || !currentState || !currentState.connected || !currentState.isCurrentTabBound) return;
       if (currentState.autoSplitActive) {
+        cancelInFlightOrganizeFilesRequest();
         organizeMenuOpen = false;
+        organizeModalStep = 1;
         if (typeof actions.onStopAutoSplit === 'function') actions.onStopAutoSplit();
         return;
       }
       if (!currentState.autoRunAllowed || currentState.configInferActive) return;
-      organizeMenuOpen = !organizeMenuOpen;
+      organizeMenuOpen = true;
+      organizeModalStep = 1;
       render(currentState);
-      if (organizeMenuOpen) {
-        fetchCandidateTargets('split', { force: true });
-        fetchCandidateTargets('organize', { force: true });
-      }
-    });
-    organizeMenuCloseBtn.addEventListener('click', () => {
-      organizeMenuOpen = false;
-      if (currentState) render(currentState);
     });

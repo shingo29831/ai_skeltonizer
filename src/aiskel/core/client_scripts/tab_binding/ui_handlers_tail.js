@@ -74,7 +74,9 @@
         return;
       }
       if (!currentState.autoRunAllowed || currentState.autoSplitActive || typeof actions.onStartConfigInfer !== 'function') return;
+      cancelInFlightOrganizeFilesRequest();
       organizeMenuOpen = false;
+      organizeModalStep = 1;
       configInferPending = true;
       render(currentState);
       actions.onStartConfigInfer(() => {

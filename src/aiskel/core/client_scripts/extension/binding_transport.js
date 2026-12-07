@@ -237,6 +237,16 @@
       const normalized = assignOrganizeOptionsToPayload(Object.assign({}, payload), payload);
       sendBindingRuntimeMessage({ type: 'AISKEL_GET_ORGANIZE_PROMPT', payload: normalized }, cb);
     },
+    getOrganizeFiles: (payloadOrCb, maybeCb) => {
+      const { payload, cb } = normalizeBindingPayloadArgs(payloadOrCb, maybeCb);
+      const normalized = assignOrganizeOptionsToPayload(Object.assign({}, payload), payload);
+      sendBindingRuntimeMessage({ type: 'AISKEL_GET_ORGANIZE_FILES', payload: normalized }, cb);
+    },
+    getOrganizeFilePrompt: (payloadOrCb, maybeCb) => {
+      const { payload, cb } = normalizeBindingPayloadArgs(payloadOrCb, maybeCb);
+      const normalized = assignOrganizeOptionsToPayload(Object.assign({}, payload), payload);
+      sendBindingRuntimeMessage({ type: 'AISKEL_GET_ORGANIZE_FILE_PROMPT', payload: normalized }, cb);
+    },
     getConfigPrompt: (payloadOrCb, maybeCb) => {
       const { payload, cb } = normalizeBindingPayloadArgs(payloadOrCb, maybeCb);
       sendBindingRuntimeMessage({ type: 'AISKEL_GET_CONFIG_PROMPT', payload }, cb);

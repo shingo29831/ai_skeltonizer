@@ -12,7 +12,6 @@
     const primaryBtn = document.createElement('button');
     primaryBtn.type = 'button';
     primaryBtn.className = 'btn btn-primary btn-full';
-    btns.appendChild(organizeMenuBox);
     btns.appendChild(subBtnsRow);
     btns.appendChild(reverifyBtn);
     btns.appendChild(configInferBtn);
@@ -74,6 +73,7 @@
 
     shadow.appendChild(panel);
     shadow.appendChild(pill);
+    shadow.appendChild(organizeModalOverlay);
 
     const REMOUNT_WINDOW_MS = 2000;
     const MAX_REMOUNTS_IN_WINDOW = 5;

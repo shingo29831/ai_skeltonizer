@@ -39,6 +39,7 @@
     createHandoff: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_PATCH_HANDOFF', payload }, onDone),
     createSplitHandoff: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_SPLIT_HANDOFF', payload }, onDone),
     createOrganizeHandoff: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_ORGANIZE_HANDOFF', payload }, onDone),
+    createOrganizeFileHandoff: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_ORGANIZE_FILE_HANDOFF', payload }, onDone),
     createConfigHandoff: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_CONFIG_HANDOFF', payload }, onDone),
     reportNoPatchTask: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_NO_PATCH_TASK', payload }, onDone),
     claimHandoff: (cb) => {
