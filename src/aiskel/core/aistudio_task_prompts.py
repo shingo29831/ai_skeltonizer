@@ -281,6 +281,10 @@ def build_dir_organize_prompt(
             rule_lines.append(
                 "- コード分割（許可）: 対象内の肥大化ファイルや複数責務が混在するファイルを凝集度の高い別モジュールへ分割してよい（公開ファサード互換の再エクスポートを整備すること）。"
             )
+        else:
+            rule_lines.append(
+                "- 【対象外】コード分割は選択されていないため、既存ファイルの不要なモジュール分割は行わないこと。"
+            )
         rule_lines.append(
             "- 移動・リネーム・分割に伴う関連ファイルの `import`・参照パス・再エクスポート・テストの更新は必ず同一パッチ内で行うこと。"
         )
@@ -309,12 +313,97 @@ def build_dir_organize_prompt(
         },
     )
     if has_custom_organize_opts and not resolved_allow_move:
-        rendered = rendered.replace(
-            "この対象ディレクトリ直下のファイル群を**1つの責務グループ単位で少しずつ**サブディレクトリへ整理せよ。",
-            "この対象ディレクトリ直下のファイル群に対し、許可された整理オプション（コード分割／ファイル名変更）のみを実施せよ。",
-        ).replace(
-            "同一ディレクトリ内でのリネームのみ等で直下ファイル数が減らないパッチは避け、必ずサブディレクトリへの移動によって直下ファイル数を減らすこと。",
-            "ファイル階層変更が不許可のためサブディレクトリへの移動は行わず、許可された範囲（コード分割／同一階層内でのリネーム等）のみを実施すること。",
+        allowed_non_move_ops: List[str] = []
+        if resolved_allow_split:
+            allowed_non_move_ops.append("コード分割")
+        if resolved_allow_rename:
+            allowed_non_move_ops.append("同一階層内でのファイル名変更")
+        ops_label = "／".join(allowed_non_move_ops)
+
+        if ops_label:
+            summary_line = (
+                f"この対象ディレクトリ直下のファイル群に対し、許可された整理オプション（{ops_label}）のみを実施せよ。"
+            )
+            group_line = (
+                f"今回のパッチでは**その選択した1グループのみ**を対象に許可された操作（{ops_label}）を実施し、"
+                "残りの未選択ファイルは後続ステップへ委ねて今回パッチに含めないこと。"
+            )
+            no_move_rule = (
+                f"ファイル階層変更が不許可のためサブディレクトリへの移動は行わず、許可された範囲（{ops_label}等）のみを実施すること。"
+            )
+        else:
+            summary_line = (
+                "この対象ディレクトリ直下のファイル群について、現在のオプションでは移動・分割・リネームのいずれも不許可のため既存構成を維持せよ。"
+            )
+            group_line = (
+                "今回のパッチでは変更許可オプションが選択されていないため、移動・分割・リネームは行わず、"
+                "整理不要として応答最末尾に `[AISKEL-DONE]` を出力すること。"
+            )
+            no_move_rule = (
+                "ファイル階層変更・コード分割・ファイル名変更がいずれも不許可のため、既存ファイルの移動・分割・リネームは行わないこと。"
+            )
+
+        if resolved_allow_rename and resolved_allow_split:
+            patch_order_line = (
+                "パッチ記述順序: リネーム時は `名前変更: old -> new` を先に記述し、"
+                "続けて対象ファイル・分割先・参照元ファイルの編集ブロック（`ファイルパス: ...` + `<<<< ==== >>>>`）を記述すること。"
+            )
+        elif resolved_allow_rename:
+            patch_order_line = (
+                "パッチ記述順序: リネーム時は `名前変更: old -> new` を先に記述し、"
+                "続けて対象ファイル・参照元ファイルの編集ブロック（`ファイルパス: ...` + `<<<< ==== >>>>`）を記述すること。"
+            )
+        elif resolved_allow_split:
+            patch_order_line = (
+                "パッチ記述順序: 対象ファイル・分割先・参照元ファイルの編集ブロック（`ファイルパス: ...` + `<<<< ==== >>>>`）を記述すること。"
+            )
+        else:
+            patch_order_line = (
+                "パッチ記述順序: 許可された変更操作がないため新規パッチは出力せず、根拠を述べて応答最末尾に `[AISKEL-DONE]` を出力すること。"
+            )
+
+        write_policy_ops = (
+            "分割先ファイル作成やインポート参照更新を含め"
+            if resolved_allow_split
+            else "インポート参照更新を含め"
+        )
+        rendered = (
+            rendered.replace(
+                "この対象ディレクトリ直下のファイル群を**1つの責務グループ単位で少しずつ**サブディレクトリへ整理せよ。",
+                summary_line,
+            )
+            .replace(
+                "未満の移動で閾値未満にできる場合は",
+                "未満の対象で整理できる場合は",
+            )
+            .replace(
+                "今回のパッチでは**その選択した1グループのみ**を適切な新規または既存サブディレクトリ（`<project_tree>` 参照）へ移動し、残りの未選択ファイルは後続ステップへ委ねて今回パッチに含めないこと。",
+                group_line,
+            )
+            .replace(
+                "今回の移動対象は ",
+                "今回の整理対象は ",
+            )
+            .replace(
+                "選択ファイルの移動に伴う",
+                "選択ファイルの整理に伴う",
+            )
+            .replace(
+                "新規サブディレクトリを作成する場合、Pythonパッケージ等では基本規約に従い直下に `__init__.py`（`@role` 記述）を配置し、",
+                "",
+            )
+            .replace(
+                "パッチ記述順序: `移動: old -> new`（または許可時 `名前変更: old -> new`）を先に記述し、続けて新規 `__init__.py` 作成や移動先・参照元ファイルの編集ブロック（`ファイルパス: ...` + `<<<< ==== >>>>`）を記述すること。",
+                patch_order_line,
+            )
+            .replace(
+                "移動先ディレクトリ作成やインポート参照更新を含め",
+                write_policy_ops,
+            )
+            .replace(
+                "同一ディレクトリ内でのリネームのみ等で直下ファイル数が減らないパッチは避け、必ずサブディレクトリへの移動によって直下ファイル数を減らすこと。",
+                no_move_rule,
+            )
         )
 
     # なぜ必要か: 従来の移動専用dir_organizeでは「移動禁止」制約を重複注入しないため
@@ -324,7 +413,7 @@ def build_dir_organize_prompt(
         include_constraints=include_constraints,
         include_write_policy=True,
         include_split_targets=resolved_allow_split,
-        include_reorganize_policy=(resolved_allow_split or not resolved_allow_move),
+        include_reorganize_policy=has_custom_organize_opts,
         write_policy_text=write_policy_text,
         allow_reorganize=resolved_allow_move or resolved_allow_rename,
         organize_options=resolved_opts_obj,

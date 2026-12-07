@@ -120,7 +120,10 @@ def build_organize_combined_text(
         )
     )
     rel_dir = str(target_info["rel_dir"])
-    resolved_allow_rename = (
+    raw_info_opts = target_info.get("organize_options")
+    info_dict = raw_info_opts if isinstance(raw_info_opts, dict) else {}
+    # なぜ必要か: target_info.organize_options内のallow_renameがallow_reorganizeで上書きされるのを防ぐため
+    explicit_allow_rename = (
         allow_rename
         if allow_rename is not None
         else (
@@ -129,7 +132,11 @@ def build_organize_combined_text(
             else (
                 target_info["allow_rename"]
                 if isinstance(target_info.get("allow_rename"), bool)
-                else resolved_allow_reorganize
+                else (
+                    info_dict["allow_rename"]
+                    if isinstance(info_dict.get("allow_rename"), bool)
+                    else None
+                )
             )
         )
     )
@@ -137,9 +144,18 @@ def build_organize_combined_text(
         target_info,
         organize_options=organize_options,
         allow_split=allow_split,
-        allow_rename=resolved_allow_rename,
+        allow_rename=explicit_allow_rename,
         allow_move=allow_move,
         allow_reorganize=resolved_allow_reorganize,
+    )
+    resolved_allow_rename = (
+        resolved_opts.allow_rename
+        if resolved_opts is not None
+        else (
+            explicit_allow_rename
+            if explicit_allow_rename is not None
+            else resolved_allow_reorganize
+        )
     )
     default_prompt = load_default_prompt(
         project_root,

@@ -403,15 +403,32 @@ def load_prompt_constraints_from_meta(
     include_split_rules_when_empty: bool = True,
     allow_reorganize: Optional[bool] = None,
     organize_options: Optional[OrganizeOptions] = None,
+    *,
+    allow_split: Optional[bool] = None,
+    allow_rename: Optional[bool] = None,
+    allow_move: Optional[bool] = None,
 ) -> str:
     """設定ファイル・ポリシーからホワイトリスト／ブラックリスト・分割対象・階層変更制約テキストを生成する。"""
     if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
         raise ValueError("organize_options を OrganizeOptions 型で指定してください")
+    effective_options: Optional[OrganizeOptions] = organize_options
+    if (
+        allow_split is not None
+        or allow_rename is not None
+        or allow_move is not None
+    ):
+        effective_options = resolve_organize_options(
+            organize_options,
+            allow_split=allow_split,
+            allow_rename=allow_rename,
+            allow_move=allow_move,
+            allow_reorganize=allow_reorganize,
+        )
 
     sections: List[str] = []
     policy: Optional[WritePathPolicy] = None
     effective_include_split = include_split_targets and not (
-        organize_options is not None and organize_options.any_enabled and not organize_options.allow_split
+        effective_options is not None and effective_options.any_enabled and not effective_options.allow_split
     )
 
     if include_write_policy or effective_include_split:
@@ -437,20 +454,20 @@ def load_prompt_constraints_from_meta(
         if split_text:
             sections.append(split_text)
 
-    if organize_options is not None:
-        if allow_reorganize is not None or organize_options.any_enabled:
+    if effective_options is not None:
+        if allow_reorganize is not None or effective_options.any_enabled:
             effective_reorg = (
                 allow_reorganize
                 if allow_reorganize is not None
-                else organize_options.allows_reorganize
+                else effective_options.allows_reorganize
             )
             sections.append(
                 format_reorganize_policy_prompt(
                     effective_reorg,
-                    organize_options=organize_options,
+                    organize_options=effective_options,
                 )
             )
-            options_text = format_organize_options_prompt(organize_options)
+            options_text = format_organize_options_prompt(effective_options)
             if options_text:
                 sections.append(options_text)
     elif allow_reorganize is not None:

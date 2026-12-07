@@ -2,6 +2,7 @@
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from ..prompt_constraints import OrganizeOptions
 from .patch.parser import parse_patch_chunks
 
 def _format_rel_or_abs(path: Path, resolved_root: Path) -> str:
@@ -15,6 +16,7 @@ def validate_patch_against_rename_policy(
     project_root: Path,
     *,
     allow_rename: bool,
+    allow_move: bool = True,
 ) -> Optional[Tuple[str, str]]:
     """ファイル名変更不許可モード時に、パッチ内の移動・名前変更がbasenameを変えていないか検証する。"""
     if allow_rename:
@@ -35,11 +37,17 @@ def validate_patch_against_rename_policy(
         return None
 
     short_msg = f"ファイル名変更不許可モード違反: {len(violations)}件のリネームが含まれています"
+    if allow_move:
+        header_msg = "階層整理モードでは「ファイル名変更を許可」が無効（ディレクトリ移動のみ許可）です。\n"
+        footer_msg = "\n\n元のファイル名を一切変更せず、サブディレクトリへの移動のみを行う完全版パッチを再提示してください。"
+    else:
+        header_msg = "自動整理では「ファイル名変更」および「ファイル階層変更」が無効です。\n"
+        footer_msg = "\n\n既存ファイルのリネームやディレクトリ移動を行わない完全版パッチを再提示してください。"
     report = (
-        "階層整理モードでは「ファイル名変更を許可」が無効（ディレクトリ移動のみ許可）です。\n"
-        "以下の箇所でファイル名（basename）が変更されているため検証を拒否しました:\n"
+        header_msg
+        + "以下の箇所でファイル名（basename）が変更されているため検証を拒否しました:\n"
         + "\n".join(violations)
-        + "\n\n元のファイル名を一切変更せず、サブディレクトリへの移動のみを行う完全版パッチを再提示してください。"
+        + footer_msg
     )
     return short_msg, report
 
@@ -47,11 +55,31 @@ def validate_patch_against_organize_options(
     patch_text: str,
     project_root: Path,
     *,
-    allow_rename: bool,
-    allow_move: bool = True,
+    allow_rename: Optional[bool] = None,
+    allow_move: Optional[bool] = None,
+    allow_split: Optional[bool] = None,
+    organize_options: Optional[OrganizeOptions] = None,
 ) -> Optional[Tuple[str, str]]:
     """ファイル名変更・階層移動ポリシーに対してパッチ内の移動・リネーム操作を検証する。"""
-    if not allow_move:
+    if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
+        raise ValueError("organize_options を OrganizeOptions 型で指定してください")
+    if allow_split is not None and not isinstance(allow_split, bool):
+        raise ValueError("allow_split を真偽値で指定してください")
+    if allow_rename is not None and not isinstance(allow_rename, bool):
+        raise ValueError("allow_rename を真偽値で指定してください")
+    if allow_move is not None and not isinstance(allow_move, bool):
+        raise ValueError("allow_move を真偽値で指定してください")
+
+    if organize_options is not None:
+        eff_rename = allow_rename if allow_rename is not None else organize_options.allow_rename
+        eff_move = allow_move if allow_move is not None else organize_options.allow_move
+    else:
+        if allow_rename is None:
+            raise ValueError("allow_rename または organize_options を指定してください")
+        eff_rename = allow_rename
+        eff_move = True if allow_move is None else allow_move
+
+    if not eff_move:
         resolved_root = project_root.resolve()
         chunks, _, _ = parse_patch_chunks(patch_text, resolved_root)
         move_violations: List[str] = []
@@ -72,4 +100,9 @@ def validate_patch_against_organize_options(
                 + "\n\n既存ファイルのディレクトリ移動を行わない完全版パッチを再提示してください。"
             )
             return short_msg, report
-    return validate_patch_against_rename_policy(patch_text, project_root, allow_rename=allow_rename)
+    return validate_patch_against_rename_policy(
+        patch_text,
+        project_root,
+        allow_rename=eff_rename,
+        allow_move=eff_move,
+    )
