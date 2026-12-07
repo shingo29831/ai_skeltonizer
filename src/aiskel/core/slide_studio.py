@@ -155,8 +155,9 @@ def ensure_slides_json(
         if initial_data is not None
         else build_default_slides_data(project_name=project_name)
     )
+    serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     json_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    json_path.write_text(serialized, encoding="utf-8")
     return json_path, True
 
 def ensure_slides_html(
@@ -198,8 +199,10 @@ def ensure_slide_studio_files(
     overwrite_html: bool = False,
     overwrite_json: bool = False,
     initial_data: Optional[Dict[str, Any]] = None,
+    ensure_json: Optional[bool] = None,
+    ensure_html: bool = True,
 ) -> SlideStudioFilesResult:
-    """ai_meta等へスライド閲覧・編集HTMLおよびslides.jsonを安全に生成する。"""
+    """ai_meta等へスライド閲覧・編集HTMLを生成し、明示指定時のみslides.jsonを生成する。"""
     resolved_root = project_root.resolve()
     cfg_json_rel, cfg_html_rel = load_slide_paths_from_meta(resolved_root, output_dir)
     target_json_rel = json_rel_path or cfg_json_rel
@@ -218,26 +221,38 @@ def ensure_slide_studio_files(
         DEFAULT_SLIDES_HTML_REL_PATH,
     )
 
+    # なぜ必要か: スタジオ表示や参照系処理での./slides事前作成を防ぎ明示生成・保存時のみ作成するため
+    should_ensure_json = (
+        ensure_json
+        if ensure_json is not None
+        else (overwrite_json or initial_data is not None)
+    )
+
     project_name = resolved_root.name
     fallback_data = (
         validate_slides_data(initial_data)
         if initial_data is not None
         else build_default_slides_data(project_name=project_name)
     )
-    _, json_created = ensure_slides_json(
-        json_path,
-        project_name=project_name,
-        overwrite=overwrite_json,
-        initial_data=fallback_data,
-    )
-    rel_json_url = _compute_relative_json_url(html_path, json_path)
-    _, html_created = ensure_slides_html(
-        html_path,
-        json_url=rel_json_url,
-        page_title=f"{project_name} - Slide Studio",
-        fallback_data=fallback_data,
-        overwrite=overwrite_html,
-    )
+    json_created = False
+    if should_ensure_json:
+        _, json_created = ensure_slides_json(
+            json_path,
+            project_name=project_name,
+            overwrite=overwrite_json,
+            initial_data=fallback_data,
+        )
+
+    html_created = False
+    if ensure_html:
+        rel_json_url = _compute_relative_json_url(html_path, json_path)
+        _, html_created = ensure_slides_html(
+            html_path,
+            json_url=rel_json_url,
+            page_title=f"{project_name} - Slide Studio",
+            fallback_data=fallback_data,
+            overwrite=overwrite_html,
+        )
     return SlideStudioFilesResult(
         html_path=html_path,
         json_path=json_path,
@@ -245,4 +260,46 @@ def ensure_slide_studio_files(
         json_created=json_created,
         html_rel_path=final_html_rel,
         json_rel_path=final_json_rel,
+    )
+
+def load_slides_data(
+    project_root: Path,
+    output_dir: Optional[Path] = None,
+    *,
+    json_rel_path: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """既存のslides.jsonを読み込んで検証する（未存在時はディレクトリを作成せずNoneを返す）。"""
+    resolved_root = project_root.resolve()
+    cfg_json_rel, _ = load_slide_paths_from_meta(resolved_root, output_dir)
+    json_path, _ = _resolve_target_path(
+        resolved_root,
+        output_dir,
+        json_rel_path or cfg_json_rel,
+        DEFAULT_SLIDES_JSON_REL_PATH,
+    )
+    if not json_path.is_file():
+        return None
+    raw_data = json.loads(json_path.read_text(encoding="utf-8"))
+    return validate_slides_data(raw_data)
+
+def save_slides_data(
+    project_root: Path,
+    slides_data: Dict[str, Any],
+    output_dir: Optional[Path] = None,
+    *,
+    json_rel_path: Optional[str] = None,
+    html_rel_path: Optional[str] = None,
+    ensure_html: bool = False,
+) -> SlideStudioFilesResult:
+    """スライドデータを検証し、保存先ディレクトリを作成した上でslides.jsonへ書き込む。"""
+    validated_data = validate_slides_data(slides_data)
+    return ensure_slide_studio_files(
+        project_root,
+        output_dir,
+        json_rel_path=json_rel_path,
+        html_rel_path=html_rel_path,
+        overwrite_json=True,
+        initial_data=validated_data,
+        ensure_json=True,
+        ensure_html=ensure_html,
     )

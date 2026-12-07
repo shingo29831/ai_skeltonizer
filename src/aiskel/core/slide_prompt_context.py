@@ -193,16 +193,22 @@ def build_slide_combined_prompt(
     output_dir: Optional[Path] = None,
     summary_text: Optional[str] = None,
     ensure_files: bool = True,
+    ensure_json: bool = False,
     include_files: bool = True,
     bundle_format: str = "txt",
     policy_path: Optional[Path] = None,
 ) -> SlideCombinedPromptResult:
-    """閲覧HTML/JSON生成を担保しつつプロジェクト概要付きスライド作成プロンプトを組み立てる。"""
+    """閲覧HTML生成等を担保しつつプロジェクト概要付きスライド作成プロンプトを組み立てる（JSONは明示指定時のみ生成）。"""
     resolved_root = project_root.resolve()
     studio_result: Optional[SlideStudioFilesResult] = None
-    if ensure_files:
+    if ensure_files or ensure_json:
         try:
-            studio_result = ensure_slide_studio_files(resolved_root, output_dir)
+            studio_result = ensure_slide_studio_files(
+                resolved_root,
+                output_dir,
+                ensure_json=ensure_json,
+                ensure_html=ensure_files,
+            )
         except (OSError, ValueError) as e:
             print(f"⚠ スライドスタジオファイルの自動生成に失敗しました: {e}", file=sys.stderr)
 

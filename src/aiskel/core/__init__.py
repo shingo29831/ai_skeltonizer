@@ -7,6 +7,8 @@ from .slide_studio import (
     ensure_slide_studio_files,
     ensure_slides_html,
     ensure_slides_json,
+    load_slides_data,
+    save_slides_data,
     validate_slides_data,
 )
 from .slide_studio_template import build_default_slides_data, render_slide_studio_html
@@ -58,12 +60,14 @@ __all__ = [
     "find_previous_version_commit",
     "format_version_commit_message",
     "list_version_commits",
+    "load_slides_data",
     "parse_version_from_commit_message",
     "parse_version_text",
     "read_version",
     "render_slide_studio_html",
     "resolve_current_version",
     "rollback_to_previous_version",
+    "save_slides_data",
     "validate_slides_data",
     "write_version",
 ]
