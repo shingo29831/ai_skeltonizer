@@ -21,4 +21,9 @@ def build_options_css() -> str:
 
 def build_options_js() -> str:
     """拡張機能の設定画面用JavaScript(options.js)を返す。"""
-    return load_extension_script("options.js")
+    return load_extension_script(
+        "options.js",
+        replacements={
+            "/* __OPTIONS_CONTROLS_JS__ */": load_extension_script("options_controls.js"),
+        },
+    )

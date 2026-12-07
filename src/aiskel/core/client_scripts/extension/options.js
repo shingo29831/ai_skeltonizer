@@ -8,18 +8,6 @@
     SAVE_CONFIG: 'AISKEL_SAVE_CONFIG',
   };
 
-  const CATEGORY_META = {
-    general: { label: '一般設定', order: 1 },
-    bundle: { label: 'バンドル・解析', order: 2 },
-    write_policy: { label: '書き込みポリシー', order: 3 },
-    commands: { label: 'テスト・静的解析', order: 4 },
-    two_stage: { label: '2段階コンテキスト探索', order: 5 },
-    handoff: { label: '自動タブ引き継ぎ', order: 6 },
-    version: { label: '自動バージョン管理', order: 7 },
-    organize: { label: '階層整理', order: 8 },
-    slide: { label: 'スライド設定', order: 9 },
-  };
-
   const dom = {
     statusBadge: document.getElementById('status-badge'),
     projectPath: document.getElementById('project-path'),
@@ -47,7 +35,12 @@
     savedConfig: {},
     draftConfig: {},
     configPath: '',
+    configExists: true,
+    rawJsonDirty: false,
+    isLoaded: false,
+    isLoading: false,
     isSaving: false,
+    loadSeq: 0,
     activeCategory: '',
   };
 
@@ -124,6 +117,9 @@
   function showBanner(message, type = '') {
     dom.statusBanner.textContent = message;
     dom.statusBanner.className = type ? `status-banner ${type}` : 'status-banner';
+    if (typeof dom.statusBanner.scrollIntoView === 'function') {
+      dom.statusBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
   }
 
   function hideBanner() {
@@ -141,323 +137,110 @@
   }
 
   function isDirty() {
-    return stableStringify(state.draftConfig) !== stableStringify(state.savedConfig);
+    return state.rawJsonDirty || stableStringify(state.draftConfig) !== stableStringify(state.savedConfig);
+  }
+
+  function canSave() {
+    return state.isLoaded && !state.isLoading && !state.isSaving && (isDirty() || !state.configExists);
   }
 
   function syncRawJsonEditor() {
     if (!dom.rawJsonInput) return;
     dom.rawJsonInput.value = JSON.stringify(state.draftConfig, null, 2);
+    state.rawJsonDirty = false;
   }
 
   function updateDirtyUI() {
-    const dirty = isDirty();
-    const disabled = !dirty || state.isSaving;
-    dom.saveBtn.disabled = disabled;
-    dom.footerSaveBtn.disabled = disabled;
-    dom.resetBtn.disabled = !dirty || state.isSaving;
+    const dirty = state.isLoaded && isDirty();
+    const saveDisabled = !canSave();
+    const busy = state.isLoading || state.isSaving;
+    if (dom.reloadBtn) dom.reloadBtn.disabled = busy;
+    if (dom.retryBtn) dom.retryBtn.disabled = busy;
+    dom.saveBtn.disabled = saveDisabled;
+    dom.footerSaveBtn.disabled = saveDisabled;
+    dom.resetBtn.disabled = !state.isLoaded || busy || !dirty;
     dom.dirtyIndicator.classList.toggle('is-dirty', dirty);
     dom.dirtyIndicator.textContent = state.isSaving
       ? '保存しています...'
-      : dirty
-        ? '未保存の変更があります'
-        : '変更はありません';
+      : !state.isLoaded
+        ? (state.isLoading ? '読み込み中...' : '未接続')
+        : dirty
+          ? '未保存の変更があります'
+          : !state.configExists
+            ? '未作成（保存で config.json を作成します）'
+            : '変更はありません';
+  }
+
+  function captureFieldFocus(key) {
+    const active = document.activeElement;
+    if (!active || !dom.sectionsContainer || !dom.sectionsContainer.contains(active)) {
+      return null;
+    }
+    const row = typeof active.closest === 'function' ? active.closest('[data-field-key]') : null;
+    if (!row || row.dataset.fieldKey !== key) return null;
+    const snapshot = {
+      key,
+      isTextInput: active.tagName === 'INPUT' && active.type === 'text',
+      selStart: null,
+      selEnd: null,
+    };
+    if (snapshot.isTextInput && typeof active.selectionStart === 'number') {
+      snapshot.selStart = active.selectionStart;
+      snapshot.selEnd = active.selectionEnd;
+    }
+    return snapshot;
+  }
+
+  function restoreFieldFocus(snapshot) {
+    if (!snapshot || !dom.sectionsContainer) return;
+    const rows = dom.sectionsContainer.querySelectorAll('[data-field-key]');
+    let targetRow = null;
+    for (const row of rows) {
+      if (row.dataset.fieldKey === snapshot.key) {
+        targetRow = row;
+        break;
+      }
+    }
+    if (!targetRow) return;
+    const targetEl = targetRow.querySelector('input, select, .segment-btn.active, button');
+    if (!targetEl || typeof targetEl.focus !== 'function') return;
+    targetEl.focus({ preventScroll: true });
+    if (snapshot.isTextInput && targetEl.tagName === 'INPUT' && targetEl.type === 'text' && snapshot.selStart !== null) {
+      try {
+        targetEl.setSelectionRange(snapshot.selStart, snapshot.selEnd);
+      } catch (_err) {
+        // 選択範囲復元非対応の環境は無視する
+      }
+    }
   }
 
   function setDraftValue(key, value) {
+    let rawSynced = false;
+    if (state.rawJsonDirty && dom.rawJsonInput) {
+      try {
+        const parsed = JSON.parse(dom.rawJsonInput.value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          state.draftConfig = parsed;
+          rawSynced = true;
+        }
+      } catch (_err) {
+        // 構文エラー編集中の生JSONは破棄せず保持する
+      }
+    }
     state.draftConfig[key] = value;
-    syncRawJsonEditor();
+    if (rawSynced) {
+      const focusSnapshot = captureFieldFocus(key);
+      renderForm();
+      restoreFieldFocus(focusSnapshot);
+      return;
+    }
+    if (!state.rawJsonDirty) {
+      syncRawJsonEditor();
+    }
     updateDirtyUI();
   }
 
-  function getCategoryInfo(categoryKey) {
-    const meta = CATEGORY_META[categoryKey];
-    if (meta) return meta;
-    return { label: categoryKey || 'その他', order: 99 };
-  }
-
-  function groupSchemaByCategory(schema) {
-    const map = new Map();
-    for (const item of schema) {
-      const cat = item.category || 'general';
-      if (!map.has(cat)) {
-        map.set(cat, []);
-      }
-      map.get(cat).push(item);
-    }
-    return Array.from(map.entries()).sort((a, b) => {
-      const orderDiff = getCategoryInfo(a[0]).order - getCategoryInfo(b[0]).order;
-      return orderDiff !== 0 ? orderDiff : a[0].localeCompare(b[0]);
-    });
-  }
-
-  function createBooleanControl(spec, value) {
-    const label = document.createElement('label');
-    label.className = 'toggle-switch';
-
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.className = 'toggle-input';
-    input.checked = Boolean(value);
-    input.setAttribute('aria-label', spec.label || spec.key);
-    input.addEventListener('change', () => {
-      setDraftValue(spec.key, input.checked);
-    });
-
-    const slider = document.createElement('span');
-    slider.className = 'toggle-slider';
-
-    label.append(input, slider);
-    return label;
-  }
-
-  function createSelectControl(spec, value) {
-    const choices = Array.isArray(spec.choices) ? spec.choices : [];
-    const current = String(value ?? spec.default ?? '');
-
-    if (choices.length > 0 && choices.length <= 5) {
-      const group = document.createElement('div');
-      group.className = 'segmented-control';
-      group.setAttribute('role', 'group');
-      group.setAttribute('aria-label', spec.label || spec.key);
-
-      const buttons = [];
-      for (const choice of choices) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'segment-btn';
-        btn.textContent = choice;
-        const active = choice === current;
-        btn.classList.toggle('active', active);
-        btn.setAttribute('aria-pressed', String(active));
-        btn.addEventListener('click', () => {
-          for (const b of buttons) {
-            const isTarget = b === btn;
-            b.classList.toggle('active', isTarget);
-            b.setAttribute('aria-pressed', String(isTarget));
-          }
-          setDraftValue(spec.key, choice);
-        });
-        buttons.push(btn);
-        group.appendChild(btn);
-      }
-      return group;
-    }
-
-    const select = document.createElement('select');
-    select.className = 'select-input';
-    select.setAttribute('aria-label', spec.label || spec.key);
-    for (const choice of choices) {
-      const opt = document.createElement('option');
-      opt.value = choice;
-      opt.textContent = choice;
-      if (choice === current) opt.selected = true;
-      select.appendChild(opt);
-    }
-    select.addEventListener('change', () => {
-      setDraftValue(spec.key, select.value);
-    });
-    return select;
-  }
-
-  function createIntegerControl(spec, value) {
-    const min = typeof spec.min === 'number' ? spec.min : 0;
-    const max = typeof spec.max === 'number' ? spec.max : 999999;
-    const step = max >= 10000 ? 500 : 1;
-    const initialNum = typeof value === 'number' && Number.isFinite(value)
-      ? value
-      : (typeof spec.default === 'number' ? spec.default : min);
-
-    const wrapper = document.createElement('div');
-    wrapper.className = 'stepper';
-
-    const decBtn = document.createElement('button');
-    decBtn.type = 'button';
-    decBtn.className = 'step-btn';
-    decBtn.textContent = '−';
-    decBtn.setAttribute('aria-label', `${spec.label || spec.key} を減らす`);
-
-    const input = document.createElement('input');
-    input.type = 'number';
-    input.className = 'num-input';
-    input.min = String(min);
-    input.max = String(max);
-    input.step = String(step);
-    input.value = String(initialNum);
-    input.setAttribute('aria-label', spec.label || spec.key);
-
-    const incBtn = document.createElement('button');
-    incBtn.type = 'button';
-    incBtn.className = 'step-btn';
-    incBtn.textContent = '+';
-    incBtn.setAttribute('aria-label', `${spec.label || spec.key} を増やす`);
-
-    const applyNumber = (rawNum) => {
-      if (!Number.isFinite(rawNum)) {
-        const fallback = typeof state.draftConfig[spec.key] === 'number' ? state.draftConfig[spec.key] : initialNum;
-        input.value = String(fallback);
-        return;
-      }
-      const clamped = Math.min(max, Math.max(min, Math.trunc(rawNum)));
-      input.value = String(clamped);
-      setDraftValue(spec.key, clamped);
-    };
-
-    decBtn.addEventListener('click', () => {
-      const cur = Number.parseInt(input.value, 10);
-      applyNumber((Number.isFinite(cur) ? cur : min) - step);
-    });
-
-    incBtn.addEventListener('click', () => {
-      const cur = Number.parseInt(input.value, 10);
-      applyNumber((Number.isFinite(cur) ? cur : min) + step);
-    });
-
-    input.addEventListener('change', () => {
-      applyNumber(Number.parseInt(input.value, 10));
-    });
-
-    wrapper.append(decBtn, input, incBtn);
-    return wrapper;
-  }
-
-  function createStringControl(spec, value) {
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = spec.key.includes('path') || spec.key.includes('file') ? 'text-input code-input' : 'text-input';
-    input.value = typeof value === 'string' ? value : String(spec.default ?? '');
-    input.placeholder = typeof spec.default === 'string' ? spec.default : '';
-    input.setAttribute('aria-label', spec.label || spec.key);
-    input.addEventListener('input', () => {
-      setDraftValue(spec.key, input.value);
-    });
-    return input;
-  }
-
-  function createStringListControl(spec, value) {
-    const items = Array.isArray(value) ? [...value] : [];
-    const editor = document.createElement('div');
-    editor.className = 'list-editor';
-
-    const listEl = document.createElement('div');
-    listEl.className = 'list-items';
-
-    const renderChips = () => {
-      listEl.innerHTML = '';
-      if (items.length === 0) {
-        const empty = document.createElement('span');
-        empty.className = 'field-hint';
-        empty.textContent = '項目なし';
-        listEl.appendChild(empty);
-        return;
-      }
-      items.forEach((entry, idx) => {
-        const chip = document.createElement('span');
-        chip.className = 'list-chip';
-
-        const text = document.createElement('span');
-        text.textContent = entry;
-
-        const removeBtn = document.createElement('button');
-        removeBtn.type = 'button';
-        removeBtn.className = 'btn-icon-remove';
-        removeBtn.textContent = '×';
-        removeBtn.title = '削除';
-        removeBtn.setAttribute('aria-label', `${entry} を削除`);
-        removeBtn.addEventListener('click', () => {
-          items.splice(idx, 1);
-          renderChips();
-          setDraftValue(spec.key, [...items]);
-        });
-
-        chip.append(text, removeBtn);
-        listEl.appendChild(chip);
-      });
-    };
-
-    const addRow = document.createElement('div');
-    addRow.className = 'list-add-row';
-
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'text-input code-input';
-    input.placeholder = '新しい項目を入力して追加...';
-    input.setAttribute('aria-label', `${spec.label || spec.key} に追加`);
-
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'btn-secondary btn-add';
-    addBtn.textContent = '追加';
-
-    const commitItem = () => {
-      const trimmed = input.value.trim();
-      if (!trimmed) return;
-      items.push(trimmed);
-      input.value = '';
-      renderChips();
-      setDraftValue(spec.key, [...items]);
-    };
-
-    addBtn.addEventListener('click', commitItem);
-    input.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') {
-        ev.preventDefault();
-        commitItem();
-      }
-    });
-
-    renderChips();
-    addRow.append(input, addBtn);
-    editor.append(listEl, addRow);
-    return editor;
-  }
-
-  function createFieldRow(spec) {
-    const row = document.createElement('div');
-    const isStacked = spec.type === 'string_list' || spec.type === 'string';
-    row.className = isStacked ? 'field-row is-stacked' : 'field-row';
-
-    const meta = document.createElement('div');
-    meta.className = 'field-meta';
-
-    const title = document.createElement('div');
-    title.className = 'field-label';
-    title.textContent = spec.label || spec.key;
-
-    const keyTag = document.createElement('span');
-    keyTag.className = 'field-key';
-    keyTag.textContent = spec.key;
-    title.appendChild(keyTag);
-
-    const desc = document.createElement('div');
-    desc.className = 'field-desc';
-    desc.textContent = spec.description || '';
-
-    meta.append(title, desc);
-
-    const value = Object.prototype.hasOwnProperty.call(state.draftConfig, spec.key)
-      ? state.draftConfig[spec.key]
-      : spec.default;
-
-    let control;
-    if (spec.type === 'boolean') {
-      control = createBooleanControl(spec, value);
-    } else if (spec.type === 'select') {
-      control = createSelectControl(spec, value);
-    } else if (spec.type === 'integer') {
-      control = createIntegerControl(spec, value);
-    } else if (spec.type === 'string_list') {
-      control = createStringListControl(spec, value);
-    } else {
-      control = createStringControl(spec, value);
-    }
-
-    const controlWrap = document.createElement('div');
-    controlWrap.className = 'field-control';
-    controlWrap.appendChild(control);
-
-    row.append(meta, controlWrap);
-    return row;
-  }
+/* __OPTIONS_CONTROLS_JS__ */
 
   function setActiveNav(categoryKey) {
     state.activeCategory = categoryKey;
@@ -472,6 +255,10 @@
     dom.sectionsContainer.innerHTML = '';
 
     const groups = groupSchemaByCategory(state.schema);
+    if (groups.length === 0) {
+      state.activeCategory = '';
+    }
+    const hasExistingActive = groups.some(([catKey]) => catKey === state.activeCategory);
     groups.forEach(([categoryKey, specs], index) => {
       const catInfo = getCategoryInfo(categoryKey);
       const sectionId = `section-${categoryKey}`;
@@ -481,7 +268,7 @@
       navBtn.className = 'nav-item';
       navBtn.dataset.category = categoryKey;
       navBtn.textContent = catInfo.label;
-      if (index === 0) {
+      if (hasExistingActive ? categoryKey === state.activeCategory : index === 0) {
         navBtn.classList.add('active');
         state.activeCategory = categoryKey;
       }
@@ -525,18 +312,24 @@
       ? deepClone(payload.defaults)
       : {};
     // 未知のカスタムキーを保持するため effective(config) に raw を重ねる
-    const baseConfig = payload.config && typeof payload.config === 'object'
+    const rawMerged = payload.config && typeof payload.config === 'object'
       ? deepClone(payload.config)
       : deepClone(state.defaults);
     if (payload.raw && typeof payload.raw === 'object') {
-      Object.assign(baseConfig, deepClone(payload.raw));
+      Object.assign(rawMerged, deepClone(payload.raw));
     }
+    // 既存config.jsonの旧形式値で保存時バリデーション失敗するのを防ぐため読込時に正規化する
+    const baseConfig = normalizeConfigBySchema(rawMerged, state.schema);
 
     state.savedConfig = deepClone(baseConfig);
     state.draftConfig = deepClone(baseConfig);
     state.configPath = payload.config_path || 'ai_meta/config.json';
+    state.configExists = payload.exists !== false;
+    state.rawJsonDirty = false;
+    state.isLoaded = true;
+    state.isLoading = false;
 
-    if (payload.exists === false) {
+    if (!state.configExists) {
       setStatusBadge('未作成 (デフォルト)', 'warn');
     } else {
       setStatusBadge('接続済み', 'ok');
@@ -549,21 +342,48 @@
   }
 
   async function loadConfig() {
+    if (state.isLoading || state.isSaving) return;
+    const reqSeq = ++state.loadSeq;
+    state.isLoaded = false;
+    state.isLoading = true;
     hideBanner();
     setViewState('loading');
     setStatusBadge('読み込み中...');
+    updateDirtyUI();
     try {
       const response = await sendRuntimeMessage({ type: MESSAGE_TYPES.GET_CONFIG });
+      if (reqSeq !== state.loadSeq) return;
       const payload = unwrapResponse(response);
       applyLoadedPayload(payload);
     } catch (err) {
+      if (reqSeq !== state.loadSeq) return;
+      state.isLoaded = false;
       setStatusBadge('接続エラー', 'err');
       setViewState('error', err && err.message ? err.message : String(err));
+    } finally {
+      if (reqSeq === state.loadSeq) {
+        state.isLoading = false;
+        updateDirtyUI();
+      }
     }
   }
 
   async function saveConfig() {
-    if (state.isSaving || !isDirty()) return;
+    if (!canSave()) return;
+    if (state.rawJsonDirty && dom.rawJsonInput) {
+      try {
+        const parsed = JSON.parse(dom.rawJsonInput.value);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('ルートはJSONオブジェクトである必要があります。');
+        }
+        state.draftConfig = parsed;
+        state.rawJsonDirty = false;
+        renderForm();
+      } catch (err) {
+        showBanner(`JSON構文エラー: ${err && err.message ? err.message : String(err)}`, 'err');
+        return;
+      }
+    }
     state.isSaving = true;
     hideBanner();
     updateDirtyUI();
@@ -587,7 +407,9 @@
   }
 
   function resetDraft() {
+    if (!state.isLoaded || state.isLoading || state.isSaving) return;
     state.draftConfig = deepClone(state.savedConfig);
+    state.rawJsonDirty = false;
     hideBanner();
     renderForm();
     showBanner('未保存の変更を破棄しました。', 'warn');
@@ -610,6 +432,7 @@
         throw new Error('ルートはJSONオブジェクトである必要があります。');
       }
       state.draftConfig = parsed;
+      state.rawJsonDirty = false;
       renderForm();
       showBanner('JSONの内容をフォームへ反映しました。保存ボタンで確定してください。', 'ok');
     } catch (err) {
@@ -639,6 +462,12 @@
     dom.applyRawJsonBtn.addEventListener('click', () => {
       applyRawJsonToForm();
     });
+    if (dom.rawJsonInput) {
+      dom.rawJsonInput.addEventListener('input', () => {
+        state.rawJsonDirty = true;
+        updateDirtyUI();
+      });
+    }
     dom.configForm.addEventListener('submit', (ev) => {
       ev.preventDefault();
       saveConfig();
