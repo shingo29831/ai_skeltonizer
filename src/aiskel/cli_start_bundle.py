@@ -198,7 +198,7 @@ def build_start_slide_prompt_text(
     bundle_format: str = "txt",
     policy_path: Optional[Path] = None,
 ) -> str:
-    """開始フロー向けにai_metaのHTML/JSON生成を担保しつつプロジェクト概要付きスライドプロンプトを組み立てる。"""
+    """開始フロー向けに./slidesやHTML/JSONを事前生成せずプロジェクト概要付きスライドプロンプトを組み立てる。"""
     summary_text: Optional[str] = None
     if bundle_path is not None and bundle_path.is_file():
         try:
@@ -207,11 +207,13 @@ def build_start_slide_prompt_text(
                 summary_text = content
         except OSError:
             summary_text = None
+    # 起動・バンドル生成段階ではリクエスト前であるため./slidesやHTML/JSONを事前作成しない
     result = build_slide_combined_prompt(
         project_root,
         output_dir=output_dir,
         summary_text=summary_text,
-        ensure_files=True,
+        ensure_files=False,
+        ensure_json=False,
         include_files=True,
         bundle_format=bundle_format,
         policy_path=policy_path,
