@@ -45,10 +45,16 @@ autoOrganizeToggleBtn.addEventListener('click', () => toggleAutoOrganizePanel())
 for (const cb of [autoOrganizeSplitCheckbox, autoOrganizeRenameCheckbox, autoOrganizeMoveCheckbox]) {
   cb.addEventListener('change', () => {
     clearAutoOrganizeDoneTimer();
+    if (hasAnyAutoOrganizeOption()) {
+      clearAutoOrganizeOptionError();
+    }
     updateAutoOrganizeControls(popupConnected);
   });
 }
 autoOrganizeRunBtn.addEventListener('click', () => runAutoOrganizeWithOptions());
+if (autoOrganizeCancelBtn) {
+  autoOrganizeCancelBtn.addEventListener('click', () => cancelAutoOrganizePanel());
+}
 cmdRunBtn.addEventListener('click', () => runCustomCommand());
 cmdInput.addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) {

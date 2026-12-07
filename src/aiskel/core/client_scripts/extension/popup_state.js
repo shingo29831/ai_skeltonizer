@@ -49,6 +49,7 @@ const autoOrganizeSplitCheckbox = document.getElementById('auto-organize-split-c
 const autoOrganizeRenameCheckbox = document.getElementById('auto-organize-rename-checkbox');
 const autoOrganizeMoveCheckbox = document.getElementById('auto-organize-move-checkbox');
 const autoOrganizeRunBtn = document.getElementById('auto-organize-run-btn');
+const autoOrganizeCancelBtn = document.getElementById('auto-organize-cancel-btn');
 let currentMaxAutoTabs = 1;
 let maxTabsUpdating = false;
 let currentAllowReorganize = false;
