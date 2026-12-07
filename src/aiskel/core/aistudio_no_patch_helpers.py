@@ -34,6 +34,21 @@ def _resolve_no_patch_organize_policy(
         return True, tracked
     return is_organize_mode, None
 
+def _is_organize_task_context(
+    *,
+    tab_mode: Optional[str],
+    is_organize_mode: bool,
+    tab_organize_opts: Optional[object],
+    payload: Dict[str, object],
+) -> bool:
+    """自動整理モード（ディレクトリ整理・単一ファイル整理）の実行コンテキストか判定する。"""
+    return bool(
+        tab_mode == HandoffKind.DIR_ORGANIZE.value
+        or is_organize_mode
+        or tab_organize_opts is not None
+        or isinstance(payload.get("organize_options"), dict)
+    )
+
 def _resolve_no_patch_config_target(
     bridge: Any,
     payload: Dict[str, object],

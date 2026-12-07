@@ -27,6 +27,7 @@ from .aistudio_no_patch_helpers import (
     _build_no_patch_retry_report,
     _clear_recovery_stop_safe,
     _clear_tab_task_state,
+    _is_organize_task_context,
     _record_recovery_stop_safe,
     _resolve_no_patch_config_target,
     _resolve_no_patch_organize_policy,
@@ -42,6 +43,7 @@ __all__ = [
     "_build_no_patch_retry_report",
     "_clear_recovery_stop_safe",
     "_clear_tab_task_state",
+    "_is_organize_task_context",
     "_record_recovery_stop_safe",
     "_resolve_no_patch_config_target",
     "_resolve_no_patch_organize_policy",
@@ -273,6 +275,39 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 bridge._handoff_manager.consume_detected_patch(req_tab_id, pending_patch)
             if dedup_key:
                 bridge._recent_keys.append(dedup_key)
+            # 自動整理中の変更不要応答は全体停止ではなく1ファイル完了として次へ継続させる
+            if _is_organize_task_context(
+                tab_mode=tab_mode,
+                is_organize_mode=is_organize_mode,
+                tab_organize_opts=tab_organize_opts,
+                payload=payload,
+            ):
+                outcome_kind = "skipped" if effective_mode == "skip" else "no_change"
+                timestamp = datetime.now().strftime("%H:%M:%S")
+                print(
+                    f"\n[{timestamp}] ✅ 自動整理タスク1件を変更なし完了（{outcome_kind}）-> 次の対象へ継続可能",
+                    flush=True,
+                )
+                return int(HTTPStatus.OK), {
+                    "ok": True,
+                    "action": "organize_task_completed",
+                    "skipped": False,
+                    "should_retry": False,
+                    "exhausted": False,
+                    "has_queue": has_queue,
+                    "organize_mode": True,
+                    "continue_auto_organize": True,
+                    "no_change_completed": outcome_kind == "no_change",
+                    "task_skipped": outcome_kind == "skipped",
+                    "stop_signal_detected": stop_signal_detected,
+                    "has_apply_command_mention": has_apply_command_mention,
+                    "tab_mode": tab_mode or HandoffKind.DIR_ORGANIZE.value,
+                    "message": (
+                        "自動整理タスクをスキップしました（次の対象へ継続します）"
+                        if outcome_kind == "skipped"
+                        else "変更不要のため自動整理タスク1件を完了しました（次の対象へ継続します）"
+                    ),
+                }
             return int(HTTPStatus.OK), {
                 "ok": True,
                 "action": "no_op",
