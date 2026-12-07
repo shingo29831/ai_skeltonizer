@@ -290,6 +290,8 @@ function isOrganizeMenuDisabled() {
         inputs: [],
       };
     }
+    let organizeModalStep = 1;
+    let organizeFilesBucket = createOrganizeFilesBucket();
 
 
     function getOrganizeOptions() {
