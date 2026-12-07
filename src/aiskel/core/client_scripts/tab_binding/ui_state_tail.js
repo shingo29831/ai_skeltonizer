@@ -17,6 +17,11 @@
         projectBadge.title = '';
         projectBadge.className = 'project-badge btn-hidden';
       }
+      if (typeof actions.onOpenSettings === 'function') {
+        settingsBtn.className = 'btn btn-settings';
+      } else {
+        settingsBtn.className = 'btn btn-settings btn-hidden';
+      }
       if (!state.connected) {
         if (state.reachable) {
           dotVariant = 'dot-error';

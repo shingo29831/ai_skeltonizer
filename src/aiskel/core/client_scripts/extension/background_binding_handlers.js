@@ -355,3 +355,65 @@
     });
     return true;
   }
+  if (message.type === 'AISKEL_OPEN_OPTIONS_PAGE') {
+    let settled = false;
+    let fallbackOpened = false;
+    const finish = (ok, errMsg) => {
+      if (settled) return;
+      settled = true;
+      sendResponse({ ok: Boolean(ok), error: ok ? '' : String(errMsg || '設定画面を開けませんでした') });
+    };
+    const openFallbackTab = () => {
+      // callbackとPromiseの双方で失敗通知された場合の重複タブ作成を防止
+      if (settled || fallbackOpened) return;
+      fallbackOpened = true;
+      try {
+        const optionsUrl = chrome.runtime.getURL('options.html');
+        const baseProps = { url: optionsUrl, active: true };
+        const createInDefault = () => {
+          chrome.tabs.create(baseProps, (tab) => {
+            const lastErr = chrome.runtime && chrome.runtime.lastError;
+            if (lastErr || !tab) {
+              finish(false, (lastErr && lastErr.message) || '設定画面タブを開けませんでした');
+              return;
+            }
+            finish(true, '');
+          });
+        };
+        if (sender && sender.tab && sender.tab.windowId != null) {
+          chrome.tabs.create(Object.assign({}, baseProps, { windowId: sender.tab.windowId }), (tab) => {
+            const lastErr = chrome.runtime && chrome.runtime.lastError;
+            if (!lastErr && tab) {
+              finish(true, '');
+              return;
+            }
+            createInDefault();
+          });
+          return;
+        }
+        createInDefault();
+      } catch (err) {
+        finish(false, err && err.message ? err.message : String(err));
+      }
+    };
+    try {
+      if (chrome.runtime && typeof chrome.runtime.openOptionsPage === 'function') {
+        const maybePromise = chrome.runtime.openOptionsPage(() => {
+          if (chrome.runtime && chrome.runtime.lastError) {
+            openFallbackTab();
+            return;
+          }
+          finish(true, '');
+        });
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise.then(
+            () => finish(true, ''),
+            () => openFallbackTab()
+          );
+        }
+        return !settled;
+      }
+    } catch (_e) {}
+    openFallbackTab();
+    return !settled;
+  }

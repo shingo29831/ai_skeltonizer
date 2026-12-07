@@ -113,6 +113,34 @@
     cmdInput.addEventListener('keypress', (ev) => ev.stopPropagation());
     cmdInput.addEventListener('input', (ev) => ev.stopPropagation());
     cmdInput.addEventListener('paste', (ev) => ev.stopPropagation());
+    settingsBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (typeof actions.onOpenSettings !== 'function' || settingsBtn.disabled) return;
+      settingsBtn.disabled = true;
+      let settled = false;
+      let timerId = null;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+        settingsBtn.disabled = false;
+      };
+      // コールバック未呼出時でもボタンが永続無効化されないようタイムアウトで復帰
+      timerId = window.setTimeout(done, 1500);
+      try {
+        const result = actions.onOpenSettings(done);
+        if (result && typeof result.then === 'function') {
+          result.then(done, done);
+        } else if (actions.onOpenSettings.length === 0) {
+          done();
+        }
+      } catch (_e) {
+        done();
+      }
+    });
     minBtn.addEventListener('click', () => setMinimized(true));
     pill.addEventListener('click', () => setMinimized(false));
 

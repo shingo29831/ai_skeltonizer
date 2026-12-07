@@ -14,12 +14,42 @@
     headRight.className = 'head-right';
     const projectBadge = document.createElement('span');
     projectBadge.className = 'project-badge btn-hidden';
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const settingsBtn = document.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.className = 'btn btn-settings btn-hidden';
+    settingsBtn.title = '拡張機能の設定を開く';
+    settingsBtn.setAttribute('aria-label', '拡張機能の設定を開く');
+    // Trusted Types CSP回避のためinnerHTMLを使わずcreateElementNSでSVGを構築
+    const settingsIcon = document.createElementNS(SVG_NS, 'svg');
+    settingsIcon.setAttribute('width', '15');
+    settingsIcon.setAttribute('height', '15');
+    settingsIcon.setAttribute('viewBox', '0 0 24 24');
+    settingsIcon.setAttribute('fill', 'none');
+    settingsIcon.setAttribute('stroke', 'currentColor');
+    settingsIcon.setAttribute('stroke-width', '2');
+    settingsIcon.setAttribute('stroke-linecap', 'round');
+    settingsIcon.setAttribute('stroke-linejoin', 'round');
+    settingsIcon.setAttribute('aria-hidden', 'true');
+    const settingsCircle = document.createElementNS(SVG_NS, 'circle');
+    settingsCircle.setAttribute('cx', '12');
+    settingsCircle.setAttribute('cy', '12');
+    settingsCircle.setAttribute('r', '3');
+    const settingsPath = document.createElementNS(SVG_NS, 'path');
+    settingsPath.setAttribute(
+      'd',
+      'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'
+    );
+    settingsIcon.appendChild(settingsCircle);
+    settingsIcon.appendChild(settingsPath);
+    settingsBtn.appendChild(settingsIcon);
     const minBtn = document.createElement('button');
     minBtn.type = 'button';
     minBtn.className = 'btn btn-min';
     minBtn.title = '最小化';
     minBtn.textContent = '−';
     headRight.appendChild(projectBadge);
+    headRight.appendChild(settingsBtn);
     headRight.appendChild(minBtn);
     panelHead.appendChild(headLeft);
     panelHead.appendChild(headRight);

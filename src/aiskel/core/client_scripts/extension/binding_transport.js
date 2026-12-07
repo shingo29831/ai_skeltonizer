@@ -99,6 +99,24 @@
       sendBindingRuntimeMessage(msg, cb);
     },
     unbindTab: (cb) => sendBindingRuntimeMessage({ type: 'AISKEL_UNBIND_TAB', explicit: true }, cb),
+    openOptionsPage: (cb) => {
+      const done = typeof cb === 'function' ? cb : null;
+      try {
+        chrome.runtime.sendMessage({ type: 'AISKEL_OPEN_OPTIONS_PAGE' }, (res) => {
+          const lastErr = typeof chrome !== 'undefined' && chrome.runtime ? chrome.runtime.lastError : null;
+          if (lastErr || !res || !res.ok) {
+            const errMsg = (lastErr && lastErr.message)
+              || (res && res.error)
+              || '拡張機能バックグラウンドと通信できませんでした';
+            if (done) done({ ok: false, error: errMsg });
+            return;
+          }
+          if (done) done({ ok: true, error: '' });
+        });
+      } catch (err) {
+        if (done) done({ ok: false, error: err && err.message ? String(err.message) : '拡張機能バックグラウンドと通信できませんでした' });
+      }
+    },
     getAppMode: (cb, options) => {
       const msg = { type: 'AISKEL_GET_APP_MODE' };
       if (options && typeof options === 'object') {
