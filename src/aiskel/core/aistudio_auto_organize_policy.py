@@ -71,8 +71,14 @@ def validate_patch_against_organize_options(
         raise ValueError("allow_move を真偽値で指定してください")
 
     if organize_options is not None:
+        eff_split = allow_split if allow_split is not None else organize_options.allow_split
         eff_rename = allow_rename if allow_rename is not None else organize_options.allow_rename
         eff_move = allow_move if allow_move is not None else organize_options.allow_move
+        if not (eff_split or eff_rename or eff_move):
+            return (
+                "自動整理オプション未選択エラー: 有効なオプションがありません",
+                "自動整理オプション（コード分割・ファイル名変更・階層変更）がすべて無効のためパッチを適用できません。",
+            )
     else:
         if allow_rename is None:
             raise ValueError("allow_rename または organize_options を指定してください")

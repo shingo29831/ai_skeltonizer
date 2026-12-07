@@ -18,6 +18,74 @@ def _format_target_dir_files_section(rel_dir: str, direct_files: List[Tuple[str,
         lines.append(f"- {prefix}{name} ({line_count} lines, {char_count:,} chars)")
     return "\n".join(lines)
 
+def build_organize_options_rules_and_format_section(options: OrganizeOptions) -> str:
+    """選択された自動整理オプションに応じたルールとパッチ出力形式セクションを動的に組み立てる。"""
+    if not isinstance(options, OrganizeOptions):
+        raise ValueError("options を OrganizeOptions 型で指定してください")
+    if not options.any_enabled:
+        raise ValueError("自動整理オプション（コード分割・ファイル名変更・階層変更）を1つ以上選択してください")
+
+    enabled_labels: List[str] = []
+    rule_lines: List[str] = []
+    format_lines: List[str] = []
+    prohibited_lines: List[str] = []
+
+    if options.allow_split:
+        enabled_labels.append("コード分割")
+        rule_lines.append(
+            "- 【コード分割】責務が肥大化・混在しているコードは凝集度の高いモジュールへ分割し、元ファイルの公開インターフェース（再エクスポートまたはimport更新）を維持すること。"
+        )
+        format_lines.append(
+            "- コード分割時の出力形式: 新規ファイル作成はモードB（`ファイルパス: path/to/new_module.py` の直後に空の `<<<< ==== >>>>` ブロック）、元ファイルの更新・import調整はモードA（差分置換）で出力すること。"
+        )
+    else:
+        prohibited_lines.append("- コード分割は禁止（新規分割ファイルの作成や機能分割を行わないこと）。")
+
+    if options.allow_rename:
+        enabled_labels.append("ファイル名変更")
+        rule_lines.append(
+            "- 【ファイル名変更】責務が不明瞭なファイル名は役割を表す明確なファイル名へ変更し、プロジェクト内の関連import・参照を同一パッチ内で漏れなく更新すること。"
+        )
+        format_lines.append(
+            "- ファイル名変更時の出力形式: モードE（`名前変更: old/path/name.py -> old/path/new_name.py`）を使用し、参照更新はモードAで同一パッチ内に含めること。"
+        )
+    else:
+        prohibited_lines.append("- ファイル名変更（basenameの変更）は禁止。")
+
+    if options.allow_move:
+        enabled_labels.append("階層変更")
+        rule_lines.append(
+            "- 【階層変更】責務やレイヤーに応じて適切なサブディレクトリへ移動し、必要に応じて `__init__.py` の配置と関連import・参照の整合更新を同一パッチ内で行うこと。"
+        )
+        format_lines.append(
+            "- 階層変更時の出力形式: モードE（`移動: old/dir/file.py -> new/dir/file.py`）を使用し、移動後の内容修正が必要な場合は直後に移動先パスの置換ブロックを記述すること。"
+        )
+    else:
+        prohibited_lines.append("- 階層変更（別ディレクトリへの移動）は禁止。")
+
+    sections: List[str] = [
+        f"=== 自動整理オプション別ルール・出力形式（有効: {' / '.join(enabled_labels)}） ===",
+        "■ 適用ルール",
+        *rule_lines,
+        "■ 出力形式",
+        *format_lines,
+    ]
+    if prohibited_lines:
+        sections.extend(["■ 禁止事項（未選択オプション）", *prohibited_lines])
+    return "\n".join(sections)
+
+def _read_target_file_content_section(project_root: Path, rel_path: str) -> str:
+    resolved_root = project_root.resolve()
+    file_path = (resolved_root / rel_path).resolve()
+    # 直接呼び出し時のパストラバーサルによるプロジェクト外読込を防止
+    if not file_path.is_relative_to(resolved_root) or not file_path.is_file():
+        return ""
+    try:
+        content = file_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return f"=== 整理対象ファイル本文 ({rel_path}) ===\n```\n{content}\n```"
+
 def _resolve_target_info_organize_options(
     target_info: Dict[str, Any],
     *,
@@ -179,11 +247,63 @@ def build_organize_combined_text(
         project_root=project_root,
         output_dir=output_dir,
     )
+    if resolved_opts is not None and resolved_opts.any_enabled:
+        options_section = build_organize_options_rules_and_format_section(resolved_opts)
+        organize_prompt = f"{organize_prompt}\n\n{options_section}"
     prompt_and_summary = format_summary_prompt_text(organize_prompt, summary_text)
     files_section = _format_target_dir_files_section(rel_dir, list(target_info.get("direct_files") or []))
     if prompt_and_summary and files_section:
         return f"{prompt_and_summary}\n\n{files_section}"
     return prompt_and_summary or files_section
+
+def build_organize_file_combined_text(
+    project_root: Path,
+    target_info: Dict[str, Any],
+    summary_text: str,
+    output_dir: Optional[Path] = None,
+    *,
+    organize_options: Optional[OrganizeOptions] = None,
+    allow_split: Optional[bool] = None,
+    allow_rename: Optional[bool] = None,
+    allow_move: Optional[bool] = None,
+) -> str:
+    """選択された単一ファイルに対する自動整理指示・オプション別ルール/出力形式・要約・本文を統合する。"""
+    resolved_opts, _, _ = _resolve_target_info_organize_options(
+        target_info,
+        organize_options=organize_options,
+        allow_split=allow_split,
+        allow_rename=allow_rename,
+        allow_move=allow_move,
+        allow_reorganize=False,
+    )
+    if resolved_opts is None or not resolved_opts.any_enabled:
+        raise ValueError("自動整理オプション（コード分割・ファイル名変更・階層変更）を1つ以上選択してください")
+
+    rel_path = str(target_info["rel_path"])
+    file_index = int(target_info.get("file_index") or 1)
+    total_files = int(target_info.get("total_files") or 1)
+    lines = int(target_info.get("lines") or 0)
+    chars = int(target_info.get("chars") or 0)
+
+    default_prompt = load_default_prompt(
+        project_root,
+        output_dir=output_dir,
+        include_constraints=True,
+        organize_options=resolved_opts,
+    )
+    options_section = build_organize_options_rules_and_format_section(resolved_opts)
+    task_header = (
+        f"=== 単一ファイル自動整理タスク ({file_index}/{total_files}) ===\n"
+        f"- 対象ファイル: {rel_path} ({lines} lines, {chars:,} chars)\n"
+        "- 指示: 上記対象ファイル1件のみを起点として、有効化されたオプションの範囲内で整理パッチを出力すること。"
+        "変更不要と判断した場合はダミーパッチを出さず `[AISKEL-NO-DEFECTS]` を出力すること。"
+    )
+    full_prompt = f"{default_prompt}\n\n{task_header}\n\n{options_section}"
+    prompt_and_summary = format_summary_prompt_text(full_prompt, summary_text)
+    file_content_section = _read_target_file_content_section(project_root, rel_path)
+    if prompt_and_summary and file_content_section:
+        return f"{prompt_and_summary}\n\n{file_content_section}"
+    return prompt_and_summary or file_content_section
 
 def build_auto_organize_combined_text(
     project_root: Path,

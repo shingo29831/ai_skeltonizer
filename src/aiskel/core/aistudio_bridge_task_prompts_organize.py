@@ -11,6 +11,12 @@ from .aistudio_auto_organize import (
     format_organize_targets_payload,
     validate_organize_target_request,
 )
+from .aistudio_auto_organize_file_targets import (
+    collect_organize_candidate_files,
+    format_organize_candidate_files_payload,
+    validate_organize_file_request,
+)
+from .aistudio_auto_organize_prompts import build_organize_file_combined_text
 from .aistudio_bridge_task_prompts_helpers import (
     attach_organize_options_to_response,
     extract_source_notice,
@@ -269,4 +275,168 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
         "message": "階層整理の次ステップを新規タブへ引き継ぎます",
     }
     attach_organize_options_to_response(resp, organize_opts, include_allow_rename=False)
+    return int(HTTPStatus.OK), resp
+
+def handle_organize_files(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+    """プロジェクト内の自動整理候補ファイル一覧を返す。"""
+    tab_error = bridge._binding_manager.validate_execute_payload(payload)
+    if tab_error is not None:
+        return int(HTTPStatus.CONFLICT), {"ok": False, "skipped": True, "message": tab_error}
+
+    _, file_selection, sel_err = extract_organize_selection_filters(payload, bridge.project_root)
+    if sel_err is not None:
+        body: Dict[str, object] = {"ok": False, "message": sel_err}
+        if file_selection.is_empty_selection:
+            body["skipped"] = True
+        return int(HTTPStatus.BAD_REQUEST), body
+
+    selected_arg = file_selection.items if file_selection.provided else None
+    bridge_output_dir = getattr(bridge, "output_dir", None)
+    with bridge._exec_lock:
+        try:
+            files = collect_organize_candidate_files(
+                bridge.project_root,
+                bridge_output_dir,
+                selected_files=selected_arg,
+            )
+        except (OSError, ValueError, RuntimeError) as e:
+            return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
+                "ok": False,
+                "message": f"自動整理候補ファイル一覧の取得に失敗しました: {e}",
+            }
+
+    resp = format_organize_candidate_files_payload(
+        bridge.project_root,
+        files,
+        selected_files=selected_arg,
+    )
+    return int(HTTPStatus.OK), resp
+
+def handle_organize_file_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+    """選択された1ファイルに対する自動整理プロンプトと最新要約テキストを返す。"""
+    req_tab_id, tab_err_resp = validate_bridge_tab_request(bridge, payload)
+    if tab_err_resp is not None or req_tab_id is None:
+        return tab_err_resp or (int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "tab_id が不正です"})
+
+    bridge_output_dir = getattr(bridge, "output_dir", None)
+    target_info, target_err = validate_organize_file_request(
+        bridge.project_root,
+        payload,
+        output_dir=bridge_output_dir,
+        default_allow_reorganize=resolve_bridge_allow_reorganize(bridge),
+    )
+    if target_err is not None or target_info is None:
+        body: Dict[str, object] = {"ok": False, "message": target_err or "対象ファイル指定が不正です"}
+        if target_err == EMPTY_ORGANIZE_SELECTION_MESSAGE:
+            body["skipped"] = True
+        return int(HTTPStatus.BAD_REQUEST), body
+
+    organize_opts = extract_target_info_organize_options(target_info)
+    with bridge._exec_lock:
+        try:
+            summary_text = load_project_summary_text(bridge.project_root)
+            combined_text = build_organize_file_combined_text(
+                bridge.project_root,
+                target_info,
+                summary_text,
+                output_dir=bridge_output_dir,
+                organize_options=organize_opts,
+            )
+        except (OSError, ValueError, RuntimeError) as e:
+            return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
+                "ok": False,
+                "message": f"自動整理プロンプトの生成に失敗しました: {e}",
+            }
+        reset_tab_state_for_prompt(
+            bridge,
+            req_tab_id,
+            mode=HandoffKind.DIR_ORGANIZE.value,
+            organize_policy=bool(target_info["allow_rename"]),
+            organize_opts=organize_opts,
+        )
+
+    resp: Dict[str, object] = {
+        "ok": True,
+        "target_file": target_info["rel_path"],
+        "lines": target_info["lines"],
+        "chars": target_info["chars"],
+        "file_index": target_info["file_index"],
+        "total_files": target_info["total_files"],
+        "remaining_files": target_info["remaining_files"],
+        "allow_reorganize": bool(target_info["allow_reorganize"]),
+        "combined_text": combined_text,
+    }
+    attach_organize_options_to_response(resp, organize_opts, include_allow_rename=True)
+    return int(HTTPStatus.OK), resp
+
+def handle_organize_file_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+    """次の選択ファイルを新規チャットタブへ最新要約とともに引き継ぐレコードを作成する。"""
+    req_tab_id, tab_err_resp = validate_bridge_tab_request(bridge, payload)
+    if tab_err_resp is not None or req_tab_id is None:
+        return tab_err_resp or (int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": "tab_id が不正です"})
+
+    bridge_output_dir = getattr(bridge, "output_dir", None)
+    target_info, target_err = validate_organize_file_request(
+        bridge.project_root,
+        payload,
+        output_dir=bridge_output_dir,
+        default_allow_reorganize=resolve_bridge_allow_reorganize(bridge),
+    )
+    if target_err is not None or target_info is None:
+        body: Dict[str, object] = {"ok": False, "message": target_err or "対象ファイル指定が不正です"}
+        if target_err == EMPTY_ORGANIZE_SELECTION_MESSAGE:
+            body["skipped"] = True
+        return int(HTTPStatus.BAD_REQUEST), body
+
+    new_chat_url = normalize_new_chat_url(payload.get("new_chat_url"))
+    organize_opts = extract_target_info_organize_options(target_info)
+    with bridge._exec_lock:
+        try:
+            summary_text = load_project_summary_text(bridge.project_root)
+            combined_text = build_organize_file_combined_text(
+                bridge.project_root,
+                target_info,
+                summary_text,
+                output_dir=bridge_output_dir,
+                organize_options=organize_opts,
+            )
+        except (OSError, ValueError, RuntimeError) as e:
+            return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
+                "ok": False,
+                "message": f"自動整理プロンプトの生成に失敗しました: {e}",
+            }
+        reset_tab_state_for_handoff(bridge, req_tab_id, mode=HandoffKind.DIR_ORGANIZE.value)
+        max_tabs = bridge.get_patch_handoff_max_tabs()
+        source_notice, source_is_error = extract_source_notice(payload)
+        create_kwargs: Dict[str, Any] = {
+            "source_tab_id": "",
+            "new_chat_url": new_chat_url,
+            "response_text": "",
+            "summary_text": summary_text,
+            "remaining_auto_tabs": max_tabs,
+            "handoff_kind": HandoffKind.DIR_ORGANIZE,
+            "target_file": str(target_info["rel_path"]),
+            "raw_combined_text": combined_text,
+            "source_command_notice": source_notice,
+            "source_command_is_error": source_is_error,
+            "allow_rename": bool(target_info["allow_rename"]),
+        }
+        if organize_opts is not None:
+            create_kwargs["organize_options"] = organize_opts.to_dict()
+        handoff = bridge._handoff_manager.create(**create_kwargs)
+
+    resp: Dict[str, object] = {
+        "ok": True,
+        "skipped": False,
+        "remaining_auto_tabs": max_tabs,
+        "handoff_id": handoff.handoff_id,
+        "new_chat_url": handoff.new_chat_url,
+        "target_file": target_info["rel_path"],
+        "file_index": target_info["file_index"],
+        "total_files": target_info["total_files"],
+        "remaining_files": target_info["remaining_files"],
+        "allow_reorganize": bool(target_info["allow_reorganize"]),
+        "message": "次の選択ファイルの自動整理を新規タブへ引き継ぎます",
+    }
+    attach_organize_options_to_response(resp, organize_opts, include_allow_rename=True)
     return int(HTTPStatus.OK), resp

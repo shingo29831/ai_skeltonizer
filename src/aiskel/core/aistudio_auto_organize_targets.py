@@ -17,6 +17,14 @@ from .aistudio_bridge_types import (
     extract_target_selection_filter,
     normalize_target_rel_path,
 )
+from .aistudio_auto_organize_file_targets import (
+    OrganizeFileInfo,
+    OrganizeFileQueue,
+    build_organize_file_queue,
+    collect_organize_candidate_files,
+    format_organize_candidate_files_payload,
+    validate_organize_file_request,
+)
 from .bloat_detector import count_file_metrics, is_path_excluded
 from .scanner import get_target_files
 
