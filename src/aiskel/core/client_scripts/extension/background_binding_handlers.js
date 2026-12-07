@@ -41,9 +41,28 @@
       const modeSyncSeq = appModeMutationSeq;
       const storedReorg = await readStoredReorganizeState();
       const storedMode = await readStoredAppModeState();
+      const optHolder = {};
+      if (message.payload && typeof message.payload === 'object' && !Array.isArray(message.payload)) {
+        applyOrganizeOptionsFromSource(optHolder, message.payload, { isOrganizeContext: true });
+      }
+      applyOrganizeOptionsFromSource(optHolder, message, { isOrganizeContext: true });
+      if (optHolder.organize_options !== undefined) {
+        bindPayload.organize_options = optHolder.organize_options;
+      }
+      for (const key of ['allow_split', 'allow_rename', 'allow_move']) {
+        if (optHolder[key] !== undefined) {
+          bindPayload[key] = optHolder[key];
+        }
+      }
       const explicitAllowReorg = typeof message.allow_reorganize === 'boolean'
         ? message.allow_reorganize
-        : (message.payload && typeof message.payload.allow_reorganize === 'boolean' ? message.payload.allow_reorganize : undefined);
+        : (message.payload && typeof message.payload.allow_reorganize === 'boolean'
+          ? message.payload.allow_reorganize
+          : (typeof optHolder.allow_reorganize === 'boolean'
+            ? optHolder.allow_reorganize
+            : (typeof optHolder.allow_rename === 'boolean' && typeof optHolder.allow_move === 'boolean'
+              ? Boolean(optHolder.allow_rename || optHolder.allow_move)
+              : undefined)));
       const rawExplicitMode = message.current_mode || message.mode || message.app_mode
         || (message.payload && (message.payload.current_mode || message.payload.mode || message.payload.app_mode));
       const explicitMode = normalizeAppModeValue(rawExplicitMode);
@@ -102,7 +121,7 @@
             suppressedAutoBindTabIds.clear();
           }
           if (res.connected && res.data) {
-            const appliedByBind = typeof bindPayload.allow_reorganize === 'boolean' && (!isAutoBind || (res.data.bound && res.data.tab_id === tabIdStr));
+            const appliedByBind = (typeof bindPayload.allow_reorganize === 'boolean' || bindPayload.organize_options !== undefined) && (!isAutoBind || (res.data.bound && res.data.tab_id === tabIdStr));
             if (appliedByBind) {
               const confirmedAllow = typeof res.data.allow_reorganize === 'boolean'
                 ? res.data.allow_reorganize

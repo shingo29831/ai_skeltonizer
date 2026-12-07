@@ -72,6 +72,8 @@ def build_background_js(
             "__DEFAULT_AUTO_VERSION_ENABLED__": default_av_enabled_literal,
             "__DEFAULT_VERSION_FILE_PATH__": default_av_path_literal,
             "/* __BACKGROUND_AUTO_VERSION_SYNC_JS__ */\n": load_extension_script("background_auto_version_sync.js"),
+            "/* __BACKGROUND_STATE_SYNC_JS__ */\n": load_extension_script("background_state_sync.js"),
+            "/* __BACKGROUND_ORGANIZE_OPTIONS_JS__ */\n": load_extension_script("background_organize_options.js"),
             "/* __BACKGROUND_EXECUTION_JS__ */\n": build_background_execution_js(),
             "  /* __BACKGROUND_COMMAND_HANDLERS_JS__ */\n": build_background_command_handlers_js(),
             "  /* __BACKGROUND_BINDING_HANDLERS_JS__ */\n": build_background_binding_handlers_js(),

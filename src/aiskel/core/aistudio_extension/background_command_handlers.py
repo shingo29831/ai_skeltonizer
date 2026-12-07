@@ -7,6 +7,10 @@ def build_background_command_handlers_js() -> str:
     return (
         load_extension_script("background_command_handlers.js")
         + "\n"
+        + load_extension_script("background_mode_reorg_handlers.js")
+        + "\n"
+        + load_extension_script("background_prompt_handlers.js")
+        + "\n"
         + load_extension_script("background_auto_version_handlers.js")
         + "\n"
         + load_extension_script("background_config_handlers.js")
