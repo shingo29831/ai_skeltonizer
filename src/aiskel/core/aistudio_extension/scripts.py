@@ -9,11 +9,10 @@ from .network import (
     DEFAULT_BRIDGE_PORT,
     EXTENSION_VERSION,
     format_host_for_url,
+    read_extension_source_asset,
     resolve_client_host,
 )
 from .ui import (
-    build_extension_binding_transport_js,
-    build_extension_handoff_transport_js,
     build_userscript_binding_transport_js,
     build_userscript_handoff_transport_js,
 )
@@ -31,7 +30,9 @@ def build_userscript_js(
     """Tampermonkey/Violentmonkey専用の監視スクリプトを生成する(CSP回避のためGM_xmlhttpRequest必須)。"""
     client_host = resolve_client_host(host)
     url_host = format_host_for_url(client_host)
-    endpoint = f"http://{url_host}:{port}/api/execute"
+    normalized_port = int(port)
+    base_url = f"http://{url_host}:{normalized_port}"
+    endpoint = f"{base_url}/api/execute"
     endpoint_literal = json.dumps(endpoint)
     token_literal = json.dumps(token or "")
     # Userscript本体との区切り空行を確実に維持するため末尾改行を明示補完

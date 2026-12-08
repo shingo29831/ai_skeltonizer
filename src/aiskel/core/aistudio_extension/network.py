@@ -4,12 +4,13 @@ import ipaddress
 import json
 import os
 import secrets
+import site
 import sys
 import sysconfig
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional, Set, Union
 
-from aiskel.core.client_scripts import load_client_asset
+from aiskel.core.client_scripts import load_extension_asset
 
 DEFAULT_BRIDGE_HOST = "127.0.0.1"
 DEFAULT_BRIDGE_PORT = 18765
@@ -19,7 +20,7 @@ FIREFOX_DIR_SUFFIX = "_firefox"
 TOKEN_FILENAME = ".bridge_token"
 BRIDGE_CONFIG_FILENAME = "bridge_config.json"
 
-def _parse_ip_without_zone(raw_host: str) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+def _parse_ip_without_zone(raw_host: str) -> Optional[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
     """IPリテラルを解析し、ブラウザURLで非対応のIPv6ゾーンID(%...)を拒否する。"""
     try:
         addr = ipaddress.ip_address(raw_host)
@@ -82,7 +83,8 @@ def get_default_extension_dir(
 ) -> Path:
     """ポート競合を避ける拡張機能ファイルのデフォルト出力先パスを返す。"""
     base = home_dir if home_dir is not None else Path.home()
-    dir_name = EXTENSION_DIR_NAME if port == DEFAULT_BRIDGE_PORT else f"{EXTENSION_DIR_NAME}_{port}"
+    normalized_port = int(port)
+    dir_name = EXTENSION_DIR_NAME if normalized_port == DEFAULT_BRIDGE_PORT else f"{EXTENSION_DIR_NAME}_{normalized_port}"
     return base / ".aiskel" / "extensions" / dir_name
 
 def get_firefox_extension_dir(extension_dir: Path) -> Path:
@@ -112,20 +114,41 @@ def get_extension_source_dir(source_dir: Optional[Path] = None) -> Path:
     except Exception:
         pass
 
-    # wheelインストール環境ではdata-files配置先(share/aiskel/extensions/...)も探索
+    # wheel/user/venvインストール環境のdata-files配置先(share/aiskel/extensions/...)も探索
     data_roots = [Path(sys.prefix)]
+    base_prefix = getattr(sys, "base_prefix", None)
+    if base_prefix and base_prefix != sys.prefix:
+        data_roots.append(Path(base_prefix))
     try:
         sc_data = sysconfig.get_path("data")
         if sc_data:
             data_roots.append(Path(sc_data))
     except Exception:
         pass
+    try:
+        user_base = site.getuserbase()
+        if user_base:
+            data_roots.append(Path(user_base))
+    except Exception:
+        pass
     for root in data_roots:
         candidates.append(root / "share" / "aiskel" / "extensions" / EXTENSION_DIR_NAME)
 
+    seen: Set[Path] = set()
     for candidate in candidates:
-        if candidate.is_dir():
-            return candidate.resolve()
+        try:
+            resolved_candidate = candidate.resolve()
+        except OSError:
+            continue
+        if resolved_candidate in seen:
+            continue
+        seen.add(resolved_candidate)
+        # 空ディレクトリ誤認や権限エラー中断を防ぎ有効な静的アセット群のみ採用
+        try:
+            if resolved_candidate.is_dir() and any(resolved_candidate.iterdir()):
+                return resolved_candidate
+        except OSError:
+            continue
 
     raise FileNotFoundError(f"拡張機能ソースディレクトリ(extensions/{EXTENSION_DIR_NAME})が見つかりません")
 
@@ -133,18 +156,27 @@ def read_extension_source_asset(relative_path: str, source_dir: Optional[Path] =
     """静的ソースディレクトリ(extensions/aistudio_bridge)からアセット文字列を読み込む。"""
     normalized = relative_path.strip().replace("\\", "/").lstrip("/")
     parts = [part for part in normalized.split("/") if part and part != "."]
-    if not parts or any(part == ".." for part in parts):
+    # 親参照・ドライブ指定・NUL文字によるルート外アクセスを事前に遮断
+    if not parts or any(part == ".." or ":" in part or "\x00" in part for part in parts):
         raise ValueError(f"不正な拡張機能アセットパスです: {relative_path!r}")
     try:
         base_dir = get_extension_source_dir(source_dir)
-        target = (base_dir / Path(*parts)).resolve()
-        target.relative_to(base_dir)
-        if target.is_file():
-            return target.read_text(encoding="utf-8")
-    except (FileNotFoundError, ValueError, OSError):
+    except FileNotFoundError:
         if source_dir is not None:
             raise
-    return load_client_asset(f"extension/{'/'.join(parts)}")
+        return load_extension_asset("/".join(parts))
+
+    target = (base_dir / Path(*parts)).resolve()
+    try:
+        target.relative_to(base_dir)
+    except ValueError as exc:
+        raise ValueError(f"拡張機能ソースディレクトリ外への参照は許可されていません: {relative_path!r}") from exc
+
+    if target.is_file():
+        return target.read_text(encoding="utf-8")
+    if source_dir is not None:
+        raise FileNotFoundError(f"拡張機能アセットが見つかりません: {target}")
+    return load_extension_asset("/".join(parts))
 
 def build_bridge_config_json(
     host: str = DEFAULT_BRIDGE_HOST,
@@ -154,19 +186,34 @@ def build_bridge_config_json(
     """拡張機能Runtimeが読み込む動的ブリッジ接続設定(bridge_config.json)を生成する。"""
     client_host = resolve_client_host(host)
     url_host = format_host_for_url(client_host)
-    name_suffix = "" if port == DEFAULT_BRIDGE_PORT else f" (:{port})"
+    normalized_port = int(port)
+    name_suffix = "" if normalized_port == DEFAULT_BRIDGE_PORT else f" (:{normalized_port})"
     config: Dict[str, Any] = {
         "bridgeHost": client_host,
-        "bridgePort": int(port),
-        "bridgeBaseUrl": f"http://{url_host}:{int(port)}",
+        "bridgePort": normalized_port,
+        "bridgeBaseUrl": f"http://{url_host}:{normalized_port}",
         "bridgeToken": token.strip() if isinstance(token, str) else "",
         "baseActionTitle": f"aiskel AI Studio Bridge{name_suffix}",
     }
     return json.dumps(config, indent=2, ensure_ascii=False) + "\n"
 
+def _remove_symlink_safely(path: Path) -> None:
+    """シンボリックリンクを安全に解除する（Windowsのディレクトリリンクにも対応）。"""
+    try:
+        path.unlink()
+    except OSError:
+        # Windowsのディレクトリシンボリックリンクはunlink失敗時にrmdirで安全除去
+        if path.is_symlink() and path.is_dir():
+            path.rmdir()
+        else:
+            raise
+
 def _write_token_file(token_path: Path, token_value: str) -> None:
     content = token_value + "\n"
-    if token_path.is_file():
+    # 既存シンボリックリンク経由の外部上書きとchmod波及を防止
+    if token_path.is_symlink():
+        _remove_symlink_safely(token_path)
+    elif token_path.is_file():
         try:
             if token_path.read_text(encoding="utf-8") == content:
                 return
@@ -186,6 +233,10 @@ def load_or_create_bridge_token(
     resolved_dir = extension_dir.resolve()
     resolved_dir.mkdir(parents=True, exist_ok=True)
     token_path = resolved_dir / TOKEN_FILENAME
+
+    # 既存シンボリックリンク経由の外部ファイル誤読込・誤上書きを防止
+    if token_path.is_symlink():
+        _remove_symlink_safely(token_path)
 
     # 次回--token省略起動時の不整合を防ぐため明示トークンも永続化
     if explicit_token is not None and explicit_token.strip():

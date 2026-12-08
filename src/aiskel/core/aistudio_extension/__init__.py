@@ -1,12 +1,13 @@
 """Module: @role: Google AI Studio監視用Manifest V3生成・拡張機能出力および関連モジュールの公開ファサードを提供する。"""
 import json
+import os
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 
 from .background import build_background_js
-import os
 from .network import (
     BRIDGE_CONFIG_FILENAME,
+    _remove_symlink_safely,
     DEFAULT_BRIDGE_HOST,
     DEFAULT_BRIDGE_PORT,
     EXTENSION_DIR_NAME,
@@ -93,7 +94,8 @@ def build_manifest_json(
     """Google AI Studio監視用のManifest V3マニフェストをブラウザ種別に応じて生成する。"""
     target_browser = _normalize_browser_target(browser)
     url_host = format_host_for_url(resolve_client_host(host))
-    name_suffix = "" if port == DEFAULT_BRIDGE_PORT else f" (:{port})"
+    normalized_port = int(port)
+    name_suffix = "" if normalized_port == DEFAULT_BRIDGE_PORT else f" (:{normalized_port})"
     manifest: Dict[str, Any] = {
         "manifest_version": 3,
         "name": f"aiskel AI Studio Auto-Runner{name_suffix}",
@@ -101,7 +103,7 @@ def build_manifest_json(
         "description": "Google AI Studio / Gemini の対象タブをVSCodeと紐づけ、応答内の aiskel c コマンドをローカルのaiskelブリッジへ送信して自動実行します。",
         "permissions": ["tabs", "storage"],
         "host_permissions": [
-            f"http://{url_host}:{port}/*",
+            f"http://{url_host}:{normalized_port}/*",
         ],
         "action": {
             "default_title": f"aiskel AI Studio Bridge{name_suffix}",
@@ -113,8 +115,8 @@ def build_manifest_json(
         manifest["permissions"] = ["tabs", "cookies", "storage"]
         addon_id = (
             f"{FIREFOX_GECKO_ID_PREFIX}@aiskel.local"
-            if port == DEFAULT_BRIDGE_PORT
-            else f"{FIREFOX_GECKO_ID_PREFIX}-{port}@aiskel.local"
+            if normalized_port == DEFAULT_BRIDGE_PORT
+            else f"{FIREFOX_GECKO_ID_PREFIX}-{normalized_port}@aiskel.local"
         )
         # Firefox 140未満のエラー回避のためdata_collection_permissionsは含めず、IDと最小バージョンのみ宣言
         manifest["browser_specific_settings"] = {
@@ -162,12 +164,39 @@ _IGNORED_ASSET_NAMES = frozenset({
     "__pycache__",
 })
 
-def _write_if_changed(file_path: Path, content: str, *, mode: Optional[int] = None) -> bool:
+def _ensure_safe_parent_dir(file_path: Path, root_dir: Optional[Path] = None) -> bool:
+    """出力先の親ディレクトリ群のシンボリックリンクを解除し、ルート配下の実ディレクトリを保証する。"""
+    changed = False
+    if root_dir is not None:
+        rel_parent = file_path.parent.relative_to(root_dir)
+        current = root_dir
+        for part in rel_parent.parts:
+            current = current / part
+            # 親ディレクトリsymlink経由の出力先外書込と後続cleanup削除を防止
+            if current.is_symlink():
+                _remove_symlink_safely(current)
+                changed = True
+            current.mkdir(exist_ok=True)
+        file_path.parent.resolve().relative_to(root_dir)
+        return changed
     file_path.parent.mkdir(parents=True, exist_ok=True)
-    if file_path.exists():
+    return changed
+
+def _write_if_changed(
+    file_path: Path,
+    content: str,
+    *,
+    mode: Optional[int] = None,
+    root_dir: Optional[Path] = None,
+) -> bool:
+    parent_changed = _ensure_safe_parent_dir(file_path, root_dir=root_dir)
+    # 既存シンボリックリンク経由の外部上書きを防ぐためリンクを解除してから書き込む
+    if file_path.is_symlink():
+        _remove_symlink_safely(file_path)
+    elif file_path.exists():
         try:
             if file_path.read_text(encoding="utf-8") == content:
-                return False
+                return parent_changed
         except OSError:
             pass
     file_path.write_text(content, encoding="utf-8")
@@ -178,13 +207,21 @@ def _write_if_changed(file_path: Path, content: str, *, mode: Optional[int] = No
             pass
     return True
 
-def _copy_file_if_changed(src_path: Path, dst_path: Path) -> bool:
+def _copy_file_if_changed(
+    src_path: Path,
+    dst_path: Path,
+    *,
+    root_dir: Optional[Path] = None,
+) -> bool:
     src_bytes = src_path.read_bytes()
-    dst_path.parent.mkdir(parents=True, exist_ok=True)
-    if dst_path.is_file():
+    parent_changed = _ensure_safe_parent_dir(dst_path, root_dir=root_dir)
+    # 既存シンボリックリンク経由の外部上書きを防ぐためリンクを解除してから書き込む
+    if dst_path.is_symlink():
+        _remove_symlink_safely(dst_path)
+    elif dst_path.is_file():
         try:
             if dst_path.read_bytes() == src_bytes:
-                return False
+                return parent_changed
         except OSError:
             pass
     dst_path.write_bytes(src_bytes)
@@ -211,39 +248,57 @@ def export_browser_extension(
     resolved_dir = target_dir.resolve()
     resolved_dir.mkdir(parents=True, exist_ok=True)
     changed = False
-    expected_rel_paths = set()
+    expected_rel_paths: Set[Path] = set()
 
     for src_item in sorted(ext_source_dir.rglob("*")):
         if not src_item.is_file():
+            continue
+        # ソースディレクトリ外を指すシンボリックリンクの誤コピーを防止
+        try:
+            src_item.resolve().relative_to(ext_source_dir)
+        except (ValueError, OSError):
             continue
         rel_path = src_item.relative_to(ext_source_dir)
         if _should_skip_static_asset(rel_path):
             continue
         expected_rel_paths.add(rel_path)
-        changed |= _copy_file_if_changed(src_item, resolved_dir / rel_path)
+        changed |= _copy_file_if_changed(src_item, resolved_dir / rel_path, root_dir=resolved_dir)
 
     expected_rel_paths.add(Path("manifest.json"))
     changed |= _write_if_changed(
         resolved_dir / "manifest.json",
         build_manifest_json(host=host, port=port, browser=target_browser),
+        root_dir=resolved_dir,
     )
 
     expected_rel_paths.add(Path(BRIDGE_CONFIG_FILENAME))
     changed |= _write_if_changed(
         resolved_dir / BRIDGE_CONFIG_FILENAME,
         build_bridge_config_json(host=host, port=port, token=token),
+        root_dir=resolved_dir,
     )
 
     # トークン未指定時は古い認証トークンファイルが残存して設定と不整合になるのを防ぐ
     cleaned_token = token.strip() if isinstance(token, str) else ""
     if cleaned_token:
         expected_rel_paths.add(Path(TOKEN_FILENAME))
-        changed |= _write_if_changed(resolved_dir / TOKEN_FILENAME, cleaned_token + "\n", mode=0o600)
+        changed |= _write_if_changed(
+            resolved_dir / TOKEN_FILENAME,
+            cleaned_token + "\n",
+            mode=0o600,
+            root_dir=resolved_dir,
+        )
 
     # ソース側で削除された旧静的ファイルを出力先から除去
     for existing_item in sorted(resolved_dir.rglob("*"), reverse=True):
         rel_existing = existing_item.relative_to(resolved_dir)
-        if existing_item.is_file() and rel_existing not in expected_rel_paths:
+        if existing_item.is_symlink() and rel_existing not in expected_rel_paths:
+            try:
+                _remove_symlink_safely(existing_item)
+                changed = True
+            except OSError:
+                pass
+        elif existing_item.is_file() and rel_existing not in expected_rel_paths:
             try:
                 existing_item.unlink()
                 changed = True
