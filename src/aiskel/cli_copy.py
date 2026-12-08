@@ -1,5 +1,6 @@
 """Module: @role: copyサブコマンド(c/cp)のコード抽出、クリップボード保存、ブラウザ貼り付け連携およびエラー処理を担当する。"""
 import argparse
+import inspect
 import io
 import sys
 import time
@@ -8,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence, TextIO, Tuple, Union
 
 from .core.browser_focus import focus_default_browser_target
-from .core.browser_paste import paste_to_browser_prompt
+from .core.browser_paste import paste_to_browser_prompt, try_paste_via_bridge
 from .core.clipboard import set_clipboard_text
 from .core.code_extractor import extract_and_format_snippets
 
@@ -56,6 +57,17 @@ class CopyCommandResult:
     copied_chars: int = 0
     error_message: str = ""
 
+def _call_paste_fn_safe(paste_fn: Callable[..., Tuple[bool, str]], **kwargs: Any) -> Tuple[bool, str]:
+    """既存テストモック等のシグネチャ差異を吸収して貼り付け関数を呼び出す。"""
+    try:
+        sig = inspect.signature(paste_fn)
+        params = sig.parameters
+        if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            kwargs = {k: v for k, v in kwargs.items() if k in params}
+    except (TypeError, ValueError):
+        pass
+    return paste_fn(**kwargs)
+
 def focus_and_paste_clipboard(
     *,
     no_focus: bool,
@@ -65,10 +77,31 @@ def focus_and_paste_clipboard(
     browser_target_focuser: Optional[Callable[..., Optional[Union[int, str]]]] = None,
     prompt_paster: Optional[Callable[..., Any]] = None,
     paste_retry_delays: Sequence[float] = PASTE_RETRY_DELAYS,
+    paste_text: Optional[str] = None,
+    project_root: Optional[Path] = None,
+    bridge_paster: Optional[Callable[..., Tuple[bool, str]]] = None,
 ) -> Tuple[bool, str]:
     """クリップボード保存済みの内容をブラウザ入力欄へ貼り付け、(成功可否, 理由)を返す。"""
     if no_focus:
         return False, ""
+
+    # 紐づけ済みタブがある場合はフォーカスを奪わず拡張機能経由で貼り付ける
+    if not no_paste and paste_text:
+        can_try_bridge = bridge_paster is not None or (
+            browser_target_focuser is None and prompt_paster is None
+        )
+        if can_try_bridge:
+            if bridge_paster is not None:
+                bridge_ok, _ = bridge_paster(paste_text)
+            else:
+                bridge_ok, _ = try_paste_via_bridge(
+                    paste_text,
+                    project_root=project_root,
+                    interactive_only=True,
+                )
+            if bridge_ok:
+                print("   📝 紐づけ済みブラウザタブへ拡張機能経由で貼り付けました。")
+                return True, ""
     focuser = browser_target_focuser or focus_default_browser_target
     paster = prompt_paster or paste_to_browser_prompt
     target_window: Optional[Union[int, str]] = None
@@ -172,11 +205,14 @@ def handle_copy_parse_failure(
             copied_ok = False
 
     if copied_ok:
-        pasted, paste_reason = paster(
+        pasted, paste_reason = _call_paste_fn_safe(
+            paster,
             no_focus=no_focus,
             no_paste=no_paste,
             focus_browser=focus_browser,
             allowed_title_keywords=allowed_title_keywords,
+            paste_text=error_report,
+            project_root=Path.cwd(),
         )
 
     return CopyCommandResult(
@@ -217,11 +253,14 @@ def execute_copy_command(
         print(f"   - 推定トークン: 約 {est_tokens:,} tokens")
         print("   AIチャットへそのままペーストしてご利用いただけます。")
 
-        pasted, paste_reason = paster(
+        pasted, paste_reason = _call_paste_fn_safe(
+            paster,
             no_focus=no_focus,
             no_paste=no_paste,
             focus_browser=focus_browser,
             allowed_title_keywords=allowed_title_keywords,
+            paste_text=formatted_text,
+            project_root=project_root,
         )
         return CopyCommandResult(
             exit_code=0,
@@ -251,11 +290,14 @@ def execute_copy_command(
             except Exception:
                 copied_ok = False
         if copied_ok:
-            pasted, paste_reason = paster(
+            pasted, paste_reason = _call_paste_fn_safe(
+                paster,
                 no_focus=no_focus,
                 no_paste=no_paste,
                 focus_browser=focus_browser,
                 allowed_title_keywords=allowed_title_keywords,
+                paste_text=error_report,
+                project_root=project_root,
             )
         return CopyCommandResult(
             exit_code=1,
