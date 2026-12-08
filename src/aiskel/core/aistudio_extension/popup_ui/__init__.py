@@ -1,4 +1,4 @@
-"""Module: @role: Google AI Studio拡張機能ポップアップUIのHTML・スクリプト生成モジュール群および公開ファサードを提供する。"""
+"""Module: @role: Google AI Studio拡張機能ポップアップUIのHTML・スクリプト読込モジュール群および公開ファサードを提供する。"""
 
 from .controls_script import build_popup_controls_js
 from .html import build_popup_css, build_popup_html
@@ -13,14 +13,11 @@ from .state_script import (
     build_popup_state_js,
 )
 from .tabs_script import build_popup_tabs_js
+from ..network import read_extension_source_asset
 
 def build_popup_js() -> str:
-    """拡張機能ポップアップでAI Studioタブ一覧を取得・選択・紐づけ制御するスクリプトを生成する。"""
-    return (
-        build_popup_state_js()
-        + build_popup_tabs_js()
-        + build_popup_controls_js()
-    )
+    """静的ファイル(extensions/aistudio_bridge/popup.js)のポップアップスクリプトを返す。"""
+    return read_extension_source_asset("popup.js")
 
 __all__ = [
     "ALLOW_REORGANIZE_DIRTY_KEY",

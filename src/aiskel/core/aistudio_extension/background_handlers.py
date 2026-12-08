@@ -1,11 +1,10 @@
-"""Module: @role: 拡張機能Background Service Workerのタブ紐づけ・引き継ぎ制御メッセージハンドラJSスニペットを生成する。"""
-
-from aiskel.core.client_scripts import load_extension_script
+"""Module: @role: 拡張機能Background Service Workerのタブ紐づけ・引き継ぎ制御JS互換取得を提供する。"""
+from .network import read_extension_source_asset
 
 def build_background_binding_handlers_js() -> str:
-    """タブ紐づけ・解除・一覧・フォーカス・新規タブ起動のメッセージハンドラJSを返す。"""
-    return load_extension_script("background_binding_handlers.js")
+    """静的Background Service Worker(background.js)を返す互換ヘルパー。"""
+    return read_extension_source_asset("background.js")
 
 def build_background_handoff_handlers_js() -> str:
-    """パッチ/分割引き継ぎの新規タブ生成・取得・完了通知のメッセージハンドラJSを返す。"""
-    return load_extension_script("background_handoff_handlers.js")
+    """静的Background Service Worker(background.js)を返す互換ヘルパー。"""
+    return read_extension_source_asset("background.js")

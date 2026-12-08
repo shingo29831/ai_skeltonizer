@@ -1,7 +1,6 @@
-"""Module: @role: 拡張機能Background Service Workerの実行状態追跡・マージ・バッジ表示・タイマー制御JSスニペットを生成する。"""
-
-from aiskel.core.client_scripts import load_extension_script
+"""Module: @role: 拡張機能Background Service Workerの実行状態追跡JS互換取得を提供する。"""
+from .network import read_extension_source_asset
 
 def build_background_execution_js() -> str:
-    """ローカル/ブリッジ実行状態の正規化・統合・ツールバーバッジ更新・通知制御のJSコード群を返す。"""
-    return load_extension_script("background_execution.js")
+    """静的Background Service Worker(background.js)を返す互換ヘルパー。"""
+    return read_extension_source_asset("background.js")

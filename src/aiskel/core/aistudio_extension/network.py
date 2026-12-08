@@ -7,7 +7,9 @@ import secrets
 import sys
 import sysconfig
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Optional
+
+from aiskel.core.client_scripts import load_client_asset
 
 DEFAULT_BRIDGE_HOST = "127.0.0.1"
 DEFAULT_BRIDGE_PORT = 18765
@@ -126,6 +128,23 @@ def get_extension_source_dir(source_dir: Optional[Path] = None) -> Path:
             return candidate.resolve()
 
     raise FileNotFoundError(f"拡張機能ソースディレクトリ(extensions/{EXTENSION_DIR_NAME})が見つかりません")
+
+def read_extension_source_asset(relative_path: str, source_dir: Optional[Path] = None) -> str:
+    """静的ソースディレクトリ(extensions/aistudio_bridge)からアセット文字列を読み込む。"""
+    normalized = relative_path.strip().replace("\\", "/").lstrip("/")
+    parts = [part for part in normalized.split("/") if part and part != "."]
+    if not parts or any(part == ".." for part in parts):
+        raise ValueError(f"不正な拡張機能アセットパスです: {relative_path!r}")
+    try:
+        base_dir = get_extension_source_dir(source_dir)
+        target = (base_dir / Path(*parts)).resolve()
+        target.relative_to(base_dir)
+        if target.is_file():
+            return target.read_text(encoding="utf-8")
+    except (FileNotFoundError, ValueError, OSError):
+        if source_dir is not None:
+            raise
+    return load_client_asset(f"extension/{'/'.join(parts)}")
 
 def build_bridge_config_json(
     host: str = DEFAULT_BRIDGE_HOST,

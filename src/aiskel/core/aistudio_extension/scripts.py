@@ -20,15 +20,8 @@ from .ui import (
 from ..aistudio_monitor_script import build_monitor_core_js
 
 def build_content_js() -> str:
-    """Chrome拡張機能のContent Script用DOM監視スクリプトを生成する。"""
-    send_snippet = load_extension_script("content_send.js")
-    trigger_run_snippet = load_extension_script("content_trigger_run.js")
-    return build_monitor_core_js(
-        send_snippet,
-        binding_transport_snippet=build_extension_binding_transport_js(),
-        handoff_transport_snippet=build_extension_handoff_transport_js(),
-        trigger_run_snippet=trigger_run_snippet,
-    )
+    """静的ファイル(extensions/aistudio_bridge/content.js)のContent Scriptコードを返す。"""
+    return read_extension_source_asset("content.js")
 
 def build_userscript_js(
     host: str = DEFAULT_BRIDGE_HOST,
