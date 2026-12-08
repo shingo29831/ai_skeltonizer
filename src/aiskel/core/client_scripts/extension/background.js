@@ -30,6 +30,11 @@ let bridgeAppModeSynced = false;
 let appModeMutationSeq = 0;
 let bridgeAutoVersionSynced = false;
 let autoVersionMutationSeq = 0;
+const BRIDGE_PASTE_POLL_MS = 800;
+const BRIDGE_PASTE_IDLE_POLL_MS = 3000;
+let bridgePastePollTimer = null;
+let bridgePasteDrainInFlight = false;
+let bridgePasteReachable = true;
 
 /* __BACKGROUND_AUTO_VERSION_SYNC_JS__ */
 /* __BACKGROUND_STATE_SYNC_JS__ */
@@ -102,6 +107,91 @@ function createTabPreservingContext(baseProps, senderTab, cb) {
 function formatTabId(tabId) {
   const raw = String(tabId);
   return raw.startsWith('chrome-tab:') ? raw : ('chrome-tab:' + raw);
+}
+
+function parseChromeTabId(tabIdStr) {
+  if (typeof tabIdStr === 'number' && Number.isInteger(tabIdStr) && tabIdStr >= 0) {
+    return tabIdStr;
+  }
+  if (typeof tabIdStr !== 'string') return null;
+  const match = tabIdStr.trim().match(/^(?:chrome-tab:)?(\d+)$/);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isInteger(num) && num >= 0 ? num : null;
+}
+
+function sendPasteToTab(numericTabId, paste) {
+  return new Promise((resolve) => {
+    try {
+      chrome.tabs.sendMessage(
+        numericTabId,
+        { type: 'AISKEL_BRIDGE_PASTE', paste },
+        (resp) => {
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, error: chrome.runtime.lastError.message || 'sendMessage failed' });
+            return;
+          }
+          resolve(resp && typeof resp === 'object' ? resp : { ok: true });
+        }
+      );
+    } catch (err) {
+      resolve({ ok: false, error: String(err) });
+    }
+  });
+}
+
+async function drainPendingBridgePastes(hintTabId) {
+  if (bridgePasteDrainInFlight) return;
+  bridgePasteDrainInFlight = true;
+  try {
+    let targetTabId = typeof hintTabId === 'string' && hintTabId.trim() ? hintTabId.trim() : '';
+    if (!targetTabId) {
+      const statusRes = await bridgeRequest('/api/paste/status', 'GET');
+      bridgePasteReachable = Boolean(statusRes && statusRes.reachable);
+      if (!statusRes.connected || !statusRes.data || !statusRes.data.has_pending_paste) {
+        return;
+      }
+      targetTabId = typeof statusRes.data.pending_paste_tab_id === 'string'
+        ? statusRes.data.pending_paste_tab_id.trim()
+        : '';
+    }
+    const numericTabId = parseChromeTabId(targetTabId);
+    if (numericTabId === null) return;
+
+    for (let i = 0; i < 5; i += 1) {
+      const claimRes = await bridgeRequest('/api/paste/claim', 'POST', { tab_id: targetTabId });
+      bridgePasteReachable = Boolean(claimRes && claimRes.reachable);
+      if (!claimRes.connected || !claimRes.data || !claimRes.data.has_paste || !claimRes.data.paste) {
+        break;
+      }
+      await sendPasteToTab(numericTabId, claimRes.data.paste);
+      if (!claimRes.data.pending_count || claimRes.data.pending_count <= 0) {
+        break;
+      }
+    }
+  } catch (_err) {
+    bridgePasteReachable = false;
+  } finally {
+    bridgePasteDrainInFlight = false;
+  }
+}
+
+function scheduleBridgePastePoll(delayMs) {
+  if (bridgePastePollTimer !== null) {
+    clearTimeout(bridgePastePollTimer);
+    bridgePastePollTimer = null;
+  }
+  const waitMs = typeof delayMs === 'number' && delayMs >= 100
+    ? delayMs
+    : (bridgePasteReachable ? BRIDGE_PASTE_POLL_MS : BRIDGE_PASTE_IDLE_POLL_MS);
+  bridgePastePollTimer = setTimeout(() => {
+    bridgePastePollTimer = null;
+    drainPendingBridgePastes('')
+      .catch(() => {})
+      .finally(() => {
+        scheduleBridgePastePoll();
+      });
+  }, waitMs);
 }
 
 function getSenderTabId(sender) {
@@ -243,11 +333,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await syncAutoVersionFromBridgeBinding(res, initAvSyncSeq);
       }
       syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
+      if (res.connected && res.data && res.data.has_pending_paste) {
+        drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || '');
+      }
     })
     .catch(() => {
       bridgeReorganizeSynced = false;
       bridgeAppModeSynced = false;
       bridgeAutoVersionSynced = false;
       syncBridgeExecutionState(false, null);
+    })
+    .finally(() => {
+      scheduleBridgePastePoll();
     });
 })();

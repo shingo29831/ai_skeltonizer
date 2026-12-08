@@ -114,6 +114,9 @@ if (message.type === 'AISKEL_EXECUTE') {
         if (res.connected) {
           res.data.is_tab_active = isTabActive;
           res.data.auto_bind_suppressed = Boolean(currentTabId && suppressedAutoBindTabIds.has(currentTabId));
+          if (res.data.has_pending_paste) {
+            drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || '');
+          }
         } else {
           const storedReorg = await readStoredReorganizeState();
           const storedMode = await readStoredAppModeState();

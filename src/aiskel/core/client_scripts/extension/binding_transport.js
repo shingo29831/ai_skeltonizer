@@ -334,3 +334,54 @@
     onStartConfigInfer: (handler) => registerBindingAsyncListener('AISKEL_START_CONFIG_INFER', handler),
     onReverify: (handler) => registerBindingAsyncListener('AISKEL_REVERIFY_RESPONSE', handler),
   };
+
+  function resolveBridgePasteInputElement() {
+    if (typeof findPromptInput === 'function') {
+      const found = findPromptInput();
+      if (found) return found;
+    }
+    const selectors = [
+      'rich-textarea .ql-editor[contenteditable="true"]:not(.ql-clipboard)',
+      '.ql-editor[contenteditable="true"]:not(.ql-clipboard)',
+      'textarea[aria-label*="prompt" i]',
+      'textarea[placeholder*="prompt" i]',
+      'textarea:not([disabled]):not([readonly])',
+      '[contenteditable="true"][role="textbox"]:not(.ql-clipboard)',
+    ];
+    for (const sel of selectors) {
+      try {
+        const el = document.querySelector(sel);
+        if (el && el.isConnected) return el;
+      } catch (_e) {}
+    }
+    return null;
+  }
+
+  registerBindingAsyncListener('AISKEL_BRIDGE_PASTE', (msg, reply) => {
+    const paste = msg && msg.paste && typeof msg.paste === 'object' ? msg.paste : msg;
+    const text = paste && typeof paste.text === 'string' ? paste.text : '';
+    if (!text) {
+      reply({ ok: false, pasted: false, error: '貼り付けテキストが空です' });
+      return;
+    }
+    const maxAttempts = 6;
+    let attempt = 0;
+    const tryPaste = () => {
+      attempt += 1;
+      const inputEl = resolveBridgePasteInputElement();
+      if (inputEl && typeof pasteTextIntoPromptInput === 'function') {
+        // ブリッジ経由の貼り付けは既存autorunと競合しないようDOM反映のみ行い自動送信しない
+        const pasted = Boolean(pasteTextIntoPromptInput(inputEl, text));
+        if (pasted) {
+          reply({ ok: true, pasted: true, paste_id: String((paste && paste.paste_id) || '') });
+          return;
+        }
+      }
+      if (attempt < maxAttempts) {
+        window.setTimeout(tryPaste, 200);
+        return;
+      }
+      reply({ ok: false, pasted: false, error: 'プロンプト入力欄が見つかりませんでした' });
+    };
+    tryPaste();
+  });
