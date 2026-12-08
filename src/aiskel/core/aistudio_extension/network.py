@@ -152,7 +152,12 @@ def get_extension_source_dir(source_dir: Optional[Path] = None) -> Path:
 
     raise FileNotFoundError(f"拡張機能ソースディレクトリ(extensions/{EXTENSION_DIR_NAME})が見つかりません")
 
-def read_extension_source_asset(relative_path: str, source_dir: Optional[Path] = None) -> str:
+def read_extension_source_asset(
+    relative_path: str,
+    source_dir: Optional[Path] = None,
+    *,
+    allow_package_fallback: bool = True,
+) -> str:
     """静的ソースディレクトリ(extensions/aistudio_bridge)からアセット文字列を読み込む。"""
     normalized = relative_path.strip().replace("\\", "/").lstrip("/")
     parts = [part for part in normalized.split("/") if part and part != "."]
@@ -162,7 +167,7 @@ def read_extension_source_asset(relative_path: str, source_dir: Optional[Path] =
     try:
         base_dir = get_extension_source_dir(source_dir)
     except FileNotFoundError:
-        if source_dir is not None:
+        if source_dir is not None or not allow_package_fallback:
             raise
         return load_extension_asset("/".join(parts))
 
@@ -174,7 +179,7 @@ def read_extension_source_asset(relative_path: str, source_dir: Optional[Path] =
 
     if target.is_file():
         return target.read_text(encoding="utf-8")
-    if source_dir is not None:
+    if source_dir is not None or not allow_package_fallback:
         raise FileNotFoundError(f"拡張機能アセットが見つかりません: {target}")
     return load_extension_asset("/".join(parts))
 
