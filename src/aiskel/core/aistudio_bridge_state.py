@@ -28,6 +28,13 @@ from .aistudio_bridge_trackers import (
     _infer_stop_category,
     sanitize_console_text,
 )
+from .aistudio_bridge_paste import (
+    DEFAULT_PASTE_SOURCE,
+    PendingPasteQueue,
+    claim_paste_for_binding,
+    empty_paste_status,
+    enqueue_paste_for_binding,
+)
 from .aistudio_bridge_types import (
     DEFAULT_ALLOW_REORGANIZE,
     MAX_COMMAND_KIND_CHARS,
@@ -149,6 +156,7 @@ class TabBindingManager:
         self._binding: Optional[TabBindingInfo] = None
         self._execution_tracker = CommandExecutionTracker()
         self._recovery_tracker = RecoveryStateTracker()
+        self._paste_queue = PendingPasteQueue()
         self._target_selections: Dict[str, TargetSelectionState] = {}
         self._allow_reorganize: bool = allow_reorganize
         self._organize_options: Optional[OrganizeOptions] = organize_options
@@ -194,7 +202,50 @@ class TabBindingManager:
         exec_status = self._execution_tracker.get_status()
         info["command_running"] = bool(exec_status["running"])
         info["running_command"] = exec_status
+        bound_tab_id = info.get("tab_id") if isinstance(info.get("tab_id"), str) else None
+        paste_status = self._paste_queue.get_status(tab_id=bound_tab_id) if bound_tab_id else empty_paste_status()
+        info["has_pending_paste"] = bool(paste_status["has_pending_paste"])
+        info["pending_paste_count"] = int(paste_status["pending_paste_count"])
         return info
+
+    def enqueue_paste(
+        self,
+        text: str,
+        *,
+        auto_run: bool = False,
+        source: str = DEFAULT_PASTE_SOURCE,
+    ) -> Dict[str, object]:
+        """現在の紐づけタブ宛てに貼り付けリクエストを登録する（未紐づけ時は未配信を返す）。"""
+        # タブ切替・解除時のキュークリアとの競合を防ぐため紐づけロック内で登録する
+        with self._lock:
+            return enqueue_paste_for_binding(
+                self._paste_queue,
+                self._binding,
+                text,
+                auto_run=auto_run,
+                source=source,
+            )
+
+    def claim_paste(self, tab_id: str) -> Dict[str, object]:
+        """指定タブが現在の紐づけタブと一致する場合に未消費貼り付けリクエストを1件取り出す。"""
+        normalized_id = self._normalize_tab_id(tab_id)
+        with self._lock:
+            return claim_paste_for_binding(self._paste_queue, self._binding, normalized_id)
+
+    def get_paste_status(self, tab_id: Optional[str] = None) -> Dict[str, object]:
+        """指定タブまたは現在の紐づけタブの未消費貼り付け状態を返す。"""
+        resolved_tab_id = tab_id
+        if resolved_tab_id is None:
+            with self._lock:
+                if self._binding is not None:
+                    resolved_tab_id = self._binding.tab_id
+        if not resolved_tab_id:
+            return empty_paste_status()
+        return self._paste_queue.get_status(tab_id=resolved_tab_id)
+
+    def clear_pending_pastes(self, tab_id: Optional[str] = None) -> int:
+        """未消費の貼り付けリクエストをクリアする。"""
+        return self._paste_queue.clear(tab_id=tab_id)
 
     def begin_command(self, kind: str, command: str, tab_id: str = "") -> str:
         """実行中コマンドの開始を登録し、実行IDを返す。"""
@@ -357,9 +408,10 @@ class TabBindingManager:
             bound_at=datetime.now().isoformat(timespec="seconds"),
         )
         with self._lock:
-            # タブ切り替え時に旧タブの候補選択状態が残留するのを防ぐ
+            # タブ切り替え時に旧タブの候補選択状態や未消費貼り付けが残留するのを防ぐ
             if self._binding is not None and self._binding.tab_id != normalized_id:
                 self._target_selections.clear()
+                self._paste_queue.clear()
             self._binding = info
             if organize_options is not None:
                 self._organize_options = organize_options
@@ -441,6 +493,7 @@ class TabBindingManager:
             else:
                 self._binding = None
                 self._target_selections.clear()
+                self._paste_queue.clear()
                 built = self._build_info_locked()
                 changed = True
         return changed, self._with_execution_status(built)

@@ -15,6 +15,12 @@ from .aistudio_bridge_handler_routes import (
     get_bridge_mode_status,
     get_bridge_recovery_status,
 )
+from .aistudio_bridge_paste import (
+    handle_get_paste_status,
+    handle_post_paste_claim,
+    handle_post_paste_enqueue,
+    resolve_bridge_paste_status,
+)
 from .aistudio_bridge_state import sanitize_console_text
 from .aistudio_bridge_types import (
     build_auto_version_summary_fields,
@@ -42,6 +48,7 @@ def _handle_get_status(handler: Any, bridge: Any) -> None:
     recovery_status = get_bridge_recovery_status(bridge)
     mode_status = get_bridge_mode_status(bridge)
     auto_version_status = get_bridge_auto_version_status(bridge, use_git_cache=True)
+    paste_status = resolve_bridge_paste_status(bridge)
     bridge_opts = resolve_bridge_organize_options(bridge)
     status_body: Dict[str, object] = {
         **exec_status,
@@ -50,6 +57,8 @@ def _handle_get_status(handler: Any, bridge: Any) -> None:
         "running_command": exec_status,
         "recovery_stopped": bool(recovery_status.get("stopped")),
         "recovery": recovery_status,
+        "has_pending_paste": bool(paste_status.get("has_pending_paste")),
+        "pending_paste_count": int(paste_status.get("pending_paste_count") or 0),
         "mode": mode_status["mode"],
         "current_mode": mode_status["current_mode"],
         "mode_label": mode_status["mode_label"],
@@ -210,6 +219,7 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
         mode_status["mode"] = resolved_mode
         mode_status["current_mode"] = resolved_mode
         mode_status["mode_label"] = APP_MODE_LABELS.get(resolved_mode, resolved_mode)
+    paste_status = resolve_bridge_paste_status(bridge)
     bridge_opts = resolve_bridge_organize_options(bridge)
     embedded_opts = binding_info.get("organize_options") if isinstance(binding_info, dict) else None
     health_body: Dict[str, object] = {
@@ -221,6 +231,8 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
         "running_command": exec_status,
         "recovery_stopped": bool(recovery_status.get("stopped")),
         "recovery": recovery_status,
+        "has_pending_paste": bool(paste_status.get("has_pending_paste")),
+        "pending_paste_count": int(paste_status.get("pending_paste_count") or 0),
         "mode": mode_status["mode"],
         "current_mode": mode_status["current_mode"],
         "mode_label": mode_status["mode_label"],
@@ -254,6 +266,11 @@ def handle_bridge_get_request(handler: Any, bridge: Any, raw_path: str) -> None:
         if not handler.verify_access():
             return
         _handle_get_status(handler, bridge)
+        return
+    if req_path == "/api/paste/status":
+        if not handler.verify_access():
+            return
+        handle_get_paste_status(handler, bridge, parsed.query)
         return
     if req_path == "/api/recovery":
         if not handler.verify_access():
@@ -502,6 +519,12 @@ def handle_bridge_post_request(
         return
     if req_path in ("/api/config", "/config"):
         _handle_post_config(handler, bridge)
+        return
+    if req_path == "/api/paste":
+        handle_post_paste_enqueue(handler, bridge, max_handoff_payload_bytes)
+        return
+    if req_path == "/api/paste/claim":
+        handle_post_paste_claim(handler, bridge)
         return
 
     route = JSON_POST_ROUTES.get(req_path)

@@ -101,6 +101,9 @@ def build_landing_info_payload() -> Dict[str, object]:
             "recovery_clear": "/api/recovery/clear",
             "execute": "/api/execute",
             "run_command": "/api/run_command",
+            "paste": "/api/paste",
+            "paste_claim": "/api/paste/claim",
+            "paste_status": "/api/paste/status",
         },
     }
 
