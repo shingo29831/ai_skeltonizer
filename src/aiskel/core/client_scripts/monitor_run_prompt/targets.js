@@ -244,5 +244,94 @@
       'textarea',
       '[contenteditable]:not([contenteditable="false"])[role="textbox"]',
     ];
-    const scopes = root
+    const scopes = root ? [root, document] : [document];
+    for (const scope of scopes) {
+      for (const sel of selectors) {
+        const nodes = scope.querySelectorAll(sel);
+        for (const rawNode of nodes) {
+          const node = normalizeRunPromptInputElement(rawNode);
+          if (!node) continue;
+          if (node.disabled || node.readOnly) continue;
+          if (node.getAttribute && (node.getAttribute('aria-disabled') === 'true' || node.getAttribute('aria-readonly') === 'true')) continue;
+          if (isAllowedInputNode(node)) return node;
+        }
+      }
+    }
+    return null;
+  }
 ```
+
+
+  function isExplicitButtonDisabled(el) {
+    if (!el || !isElementVisible(el)) return true;
+    return Boolean(
+      el.disabled ||
+      (el.hasAttribute && el.hasAttribute('disabled')) ||
+      (el.getAttribute && el.getAttribute('aria-disabled') === 'true') ||
+      (el.classList && el.classList.contains('disabled'))
+    );
+  }
+
+
+  function resolveActiveRunTargets(runHost, submitBtn) {
+    const isGemini = isGeminiRunPromptContext();
+    const isUsableEl = (el) => Boolean(el && el.isConnected && (typeof isElementVisible !== 'function' || isElementVisible(el)));
+    // DOMに接続されたまま非表示化された旧ボタンを保持し続けて再探索を阻害するのを防止
+    let activeHost = isUsableEl(runHost) ? runHost : null;
+    let activeBtn = isUsableEl(submitBtn) ? submitBtn : null;
+    if (isGemini) {
+      if (activeBtn && isGeminiMicButtonTarget(activeBtn)) activeBtn = null;
+      if (activeHost && isGeminiMicButtonTarget(activeHost)) activeHost = null;
+      if (!activeBtn && typeof findPromptRunButton === 'function') {
+        let found = findPromptRunButton();
+        if (found && found.closest) {
+          const clickable = found.closest('button, [role="button"]');
+          if (clickable && isUsableEl(clickable)) found = clickable;
+        }
+        if (found && isUsableEl(found) && !isGeminiMicButtonTarget(found)) activeBtn = found;
+      }
+      if (!activeBtn) {
+        activeBtn = findFallbackGeminiSendButtonForRunPrompt();
+      }
+      if (activeBtn && activeBtn.closest) {
+        const clickable = activeBtn.closest('button, [role="button"]');
+        if (clickable && isUsableEl(clickable) && !isGeminiMicButtonTarget(clickable)) activeBtn = clickable;
+      }
+      if (activeBtn) {
+        activeHost = activeBtn;
+      }
+      return { activeHost, activeBtn };
+    }
+    if (activeBtn && !activeHost && typeof activeBtn.closest === 'function') {
+      activeHost = activeBtn.closest('ms-run-button');
+    }
+    if (!activeBtn && activeHost && typeof findSubmitButtonInRunHost === 'function') {
+      activeBtn = findSubmitButtonInRunHost(activeHost, null);
+    }
+    if (!activeBtn && typeof findPromptRunButton === 'function') {
+      activeBtn = findPromptRunButton();
+      if (activeBtn && !activeHost && typeof activeBtn.closest === 'function') {
+        activeHost = activeBtn.closest('ms-run-button');
+      }
+    }
+    return { activeHost, activeBtn };
+  }
+
+
+  function isTargetSendableForManualBypass(activeHost, activeBtn) {
+    const targetBtn = activeBtn || activeHost;
+    if (!targetBtn) return false;
+    if (isGeminiRunPromptContext() && isGeminiMicButtonTarget(targetBtn)) return false;
+    if (hasRunPromptStopSignal(targetBtn, activeHost)) return false;
+    if (activeHost) {
+      if (isExplicitButtonDisabled(activeHost)) return false;
+      if (activeBtn && activeBtn !== activeHost) {
+        if (isExplicitButtonDisabled(activeBtn)) return false;
+      } else if (typeof isRunButtonDisabled === 'function' && isRunButtonDisabled(activeHost)) {
+        return false;
+      }
+    } else if (isExplicitButtonDisabled(targetBtn)) {
+      return false;
+    }
+    return true;
+  }
