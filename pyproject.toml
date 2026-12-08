@@ -53,3 +53,33 @@ aiskel = [
     "core/client_scripts/**/*.css",
     "core/client_scripts/*.css",
 ]
+
+[tool.setuptools.data-files]
+"share/aiskel/extensions/aistudio_bridge" = [
+    "extensions/aistudio_bridge/background.js",
+    "extensions/aistudio_bridge/bridge_config.json",
+    "extensions/aistudio_bridge/content.js",
+    "extensions/aistudio_bridge/manifest.json",
+    "extensions/aistudio_bridge/options.css",
+    "extensions/aistudio_bridge/options.html",
+    "extensions/aistudio_bridge/options.js",
+    "extensions/aistudio_bridge/popup.css",
+    "extensions/aistudio_bridge/popup.html",
+    "extensions/aistudio_bridge/popup.js",
+]
+"share/aiskel/extensions/aistudio_bridge/background" = [
+    "extensions/aistudio_bridge/background/config.js",
+    "extensions/aistudio_bridge/background/execution.js",
+    "extensions/aistudio_bridge/background/organize_options.js",
+    "extensions/aistudio_bridge/background/state.js",
+    "extensions/aistudio_bridge/background/state_sync.js",
+    "extensions/aistudio_bridge/background/tabs.js",
+]
+"share/aiskel/extensions/aistudio_bridge/content" = [
+    "extensions/aistudio_bridge/content/binding_transport.js",
+    "extensions/aistudio_bridge/content/handoff_transport.js",
+    "extensions/aistudio_bridge/content/tab_binding_ui.css",
+]
+"share/aiskel/extensions/aistudio_bridge/options" = [
+    "extensions/aistudio_bridge/options/controls.js",
+]

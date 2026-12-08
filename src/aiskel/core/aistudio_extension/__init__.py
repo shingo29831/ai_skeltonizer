@@ -4,15 +4,19 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from .background import build_background_js
+import os
 from .network import (
+    BRIDGE_CONFIG_FILENAME,
     DEFAULT_BRIDGE_HOST,
     DEFAULT_BRIDGE_PORT,
     EXTENSION_DIR_NAME,
     EXTENSION_VERSION,
     FIREFOX_DIR_SUFFIX,
     TOKEN_FILENAME,
+    build_bridge_config_json,
     format_host_for_url,
     get_default_extension_dir,
+    get_extension_source_dir,
     get_firefox_extension_dir,
     is_loopback_host,
     load_or_create_bridge_token,
@@ -37,6 +41,7 @@ FIREFOX_GECKO_ID_PREFIX = "aiskel-aistudio-bridge"
 FIREFOX_MIN_VERSION = "109.0"
 
 __all__ = [
+    "BRIDGE_CONFIG_FILENAME",
     "DEFAULT_BRIDGE_HOST",
     "DEFAULT_BRIDGE_PORT",
     "EXTENSION_DIR_NAME",
@@ -46,6 +51,7 @@ __all__ = [
     "FIREFOX_MIN_VERSION",
     "TOKEN_FILENAME",
     "build_background_js",
+    "build_bridge_config_json",
     "build_content_js",
     "build_extension_binding_transport_js",
     "build_extension_handoff_transport_js",
@@ -62,6 +68,7 @@ __all__ = [
     "export_browser_extension",
     "format_host_for_url",
     "get_default_extension_dir",
+    "get_extension_source_dir",
     "get_firefox_extension_dir",
     "is_loopback_host",
     "load_or_create_bridge_token",
@@ -144,7 +151,19 @@ def build_manifest_json(
     ]
     return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
 
-def _write_if_changed(file_path: Path, content: str) -> bool:
+_DYNAMIC_EXTENSION_FILES = frozenset({
+    "manifest.json",
+    BRIDGE_CONFIG_FILENAME,
+    TOKEN_FILENAME,
+})
+_IGNORED_ASSET_NAMES = frozenset({
+    ".DS_Store",
+    "Thumbs.db",
+    "__pycache__",
+})
+
+def _write_if_changed(file_path: Path, content: str, *, mode: Optional[int] = None) -> bool:
+    file_path.parent.mkdir(parents=True, exist_ok=True)
     if file_path.exists():
         try:
             if file_path.read_text(encoding="utf-8") == content:
@@ -152,8 +171,31 @@ def _write_if_changed(file_path: Path, content: str) -> bool:
         except OSError:
             pass
     file_path.write_text(content, encoding="utf-8")
+    if mode is not None:
+        try:
+            os.chmod(file_path, mode)
+        except OSError:
+            pass
     return True
 
+def _copy_file_if_changed(src_path: Path, dst_path: Path) -> bool:
+    src_bytes = src_path.read_bytes()
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    if dst_path.is_file():
+        try:
+            if dst_path.read_bytes() == src_bytes:
+                return False
+        except OSError:
+            pass
+    dst_path.write_bytes(src_bytes)
+    return True
+
+def _should_skip_static_asset(rel_path: Path) -> bool:
+    if any(part in _IGNORED_ASSET_NAMES or part.endswith((".pyc", ".pyo")) for part in rel_path.parts):
+        return True
+    if len(rel_path.parts) == 1 and rel_path.name in _DYNAMIC_EXTENSION_FILES:
+        return True
+    return False
 
 def export_browser_extension(
     target_dir: Path,
@@ -161,21 +203,58 @@ def export_browser_extension(
     port: int = DEFAULT_BRIDGE_PORT,
     token: Optional[str] = None,
     browser: str = "chrome",
+    source_dir: Optional[Path] = None,
 ) -> Tuple[Path, bool]:
-    """指定ブラウザ向けManifest V3拡張機能一式を出力し、(出力ディレクトリ, 内容変更有無)を返す。"""
+    """指定ブラウザ向けManifest V3拡張機能一式を静的アセットコピーと動的設定生成で出力し、(出力ディレクトリ, 内容変更有無)を返す。"""
     target_browser = _normalize_browser_target(browser)
+    ext_source_dir = get_extension_source_dir(source_dir)
     resolved_dir = target_dir.resolve()
     resolved_dir.mkdir(parents=True, exist_ok=True)
     changed = False
+    expected_rel_paths = set()
+
+    for src_item in sorted(ext_source_dir.rglob("*")):
+        if not src_item.is_file():
+            continue
+        rel_path = src_item.relative_to(ext_source_dir)
+        if _should_skip_static_asset(rel_path):
+            continue
+        expected_rel_paths.add(rel_path)
+        changed |= _copy_file_if_changed(src_item, resolved_dir / rel_path)
+
+    expected_rel_paths.add(Path("manifest.json"))
     changed |= _write_if_changed(
         resolved_dir / "manifest.json",
         build_manifest_json(host=host, port=port, browser=target_browser),
     )
-    changed |= _write_if_changed(resolved_dir / "background.js", build_background_js(host=host, port=port, token=token))
-    changed |= _write_if_changed(resolved_dir / "content.js", build_content_js())
-    changed |= _write_if_changed(resolved_dir / "popup.html", build_popup_html())
-    changed |= _write_if_changed(resolved_dir / "popup.js", build_popup_js())
-    changed |= _write_if_changed(resolved_dir / "options.html", build_options_html())
-    changed |= _write_if_changed(resolved_dir / "options.css", build_options_css())
-    changed |= _write_if_changed(resolved_dir / "options.js", build_options_js())
+
+    expected_rel_paths.add(Path(BRIDGE_CONFIG_FILENAME))
+    changed |= _write_if_changed(
+        resolved_dir / BRIDGE_CONFIG_FILENAME,
+        build_bridge_config_json(host=host, port=port, token=token),
+    )
+
+    # トークン未指定時は古い認証トークンファイルが残存して設定と不整合になるのを防ぐ
+    cleaned_token = token.strip() if isinstance(token, str) else ""
+    if cleaned_token:
+        expected_rel_paths.add(Path(TOKEN_FILENAME))
+        changed |= _write_if_changed(resolved_dir / TOKEN_FILENAME, cleaned_token + "\n", mode=0o600)
+
+    # ソース側で削除された旧静的ファイルを出力先から除去
+    for existing_item in sorted(resolved_dir.rglob("*"), reverse=True):
+        rel_existing = existing_item.relative_to(resolved_dir)
+        if existing_item.is_file() and rel_existing not in expected_rel_paths:
+            try:
+                existing_item.unlink()
+                changed = True
+            except OSError:
+                pass
+        elif existing_item.is_dir():
+            try:
+                if not any(existing_item.iterdir()):
+                    existing_item.rmdir()
+                    changed = True
+            except OSError:
+                pass
+
     return resolved_dir, changed

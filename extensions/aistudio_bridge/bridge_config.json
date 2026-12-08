@@ -1,0 +1,7 @@
+{
+  "bridgeHost": "127.0.0.1",
+  "bridgePort": 18765,
+  "bridgeBaseUrl": "http://127.0.0.1:18765",
+  "bridgeToken": "",
+  "baseActionTitle": "aiskel AI Studio Bridge"
+}
