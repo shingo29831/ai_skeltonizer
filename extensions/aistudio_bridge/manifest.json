@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "aiskel AI Studio Auto-Runner",
+  "version": "1.3.0",
+  "description": "Google AI Studio / Gemini の対象タブをVSCodeと紐づけ、応答内の aiskel c コマンドをローカルのaiskelブリッジへ送信して自動実行します。",
+  "permissions": [
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:18765/*"
+  ],
+  "action": {
+    "default_title": "aiskel AI Studio Bridge",
+    "default_popup": "popup.html"
+  },
+  "options_page": "options.html",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://aistudio.google.com/*",
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

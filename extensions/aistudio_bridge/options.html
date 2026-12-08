@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>aiskel Config Settings</title>
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand-row">
+        <span class="brand">aiskel Config Settings</span>
+        <span id="status-badge" class="badge">読み込み中...</span>
+      </div>
+      <div id="project-path" class="project-path" title="">プロジェクト: 取得中...</div>
+    </div>
+    <div class="topbar-actions">
+      <button id="reload-btn" type="button" class="btn-secondary">再読み込み</button>
+      <button id="reset-btn" type="button" class="btn-secondary" disabled>変更を破棄</button>
+      <button id="save-btn" type="button" class="btn-primary" disabled>設定を保存</button>
+    </div>
+  </header>
+
+  <div id="status-banner" class="status-banner hidden" role="status" aria-live="polite"></div>
+
+  <div class="workspace">
+    <aside class="sidebar" aria-label="設定カテゴリ">
+      <div class="sidebar-title">カテゴリ</div>
+      <nav id="category-nav" class="category-nav"></nav>
+    </aside>
+
+    <main class="content">
+      <div id="loading-state" class="state-card">
+        <div class="spinner" aria-hidden="true"></div>
+        <span>config.json を読み込んでいます...</span>
+      </div>
+
+      <div id="error-state" class="state-card state-error hidden">
+        <div id="error-message" class="error-message">設定の読み込みに失敗しました。</div>
+        <button id="retry-btn" type="button" class="btn-primary">再試行</button>
+      </div>
+
+      <form id="config-form" class="config-form hidden" novalidate>
+        <div id="sections-container" class="sections-container"></div>
+
+        <details id="raw-json-section" class="config-card raw-json-card">
+          <summary class="raw-json-summary">
+            <span>高度な編集（JSON直接編集）</span>
+            <span class="field-hint">マウスで操作できない詳細項目やカスタム設定用</span>
+          </summary>
+          <div class="raw-json-body">
+            <textarea id="raw-json-input" class="code-textarea" rows="14" spellcheck="false" aria-label="config.json の生JSON"></textarea>
+            <div class="raw-json-actions">
+              <button id="format-raw-json-btn" type="button" class="btn-secondary">JSON整形</button>
+              <button id="apply-raw-json-btn" type="button" class="btn-secondary">フォームへ反映</button>
+            </div>
+          </div>
+        </details>
+      </form>
+    </main>
+  </div>
+
+  <footer class="footer-bar">
+    <div id="dirty-indicator" class="dirty-indicator">変更はありません</div>
+    <div class="footer-actions">
+      <button id="footer-save-btn" type="button" class="btn-primary" disabled>設定を保存</button>
+    </div>
+  </footer>
+
+  <script src="options.js"></script>
+</body>
+</html>
