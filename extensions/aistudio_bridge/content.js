@@ -2088,7 +2088,7 @@
     if (document.querySelector('ms-account-switcher, ms-model-selector, ms-prompt-box, ms-chat-turn, ms-run-button')) {
       return false;
     }
-    return Boolean(document.querySelector('infinite-scroller[data-test-id="chat-history-container"], #chat-history, user-query, model-response, input-area-v2, input-container, chat-app, bard-sidenav'));
+    return Boolean(document.querySelector('infinite-scroller[data-test-id="chat-history-container"], #chat-history, user-query, model-response, input-area-v2, input-container, fieldset.input-area-fieldset, [data-test-id="send-button-container"], simplified-input-menu, chat-app, bard-sidenav'));
   }
 
   function getGeminiFilteredTextLength(node) {
@@ -2188,26 +2188,121 @@
 
   function hasGeminiComposerStopSignal() {
     const stopCandidates = document.querySelectorAll(
-      '.send-button-container button, .send-button-container [role="button"], button.send-button, button.stop, button.stop-button, [data-test-id="send-button"], [data-test-id="stop-button"], input-area-v2 [data-test-id*="stop"], input-container [data-test-id*="stop"], .input-area-container [data-test-id*="stop"], input-area-v2 button[aria-label*="停止"], input-container button[aria-label*="停止"], input-area-v2 button[aria-label*="Stop" i], input-container button[aria-label*="Stop" i]'
+      [
+        '[data-test-id="send-button-container"] button',
+        '[data-test-id="send-button-container"] [role="button"]',
+        '.send-button-container button',
+        '.send-button-container [role="button"]',
+        'button.send-button',
+        'button.stop',
+        'button.stop-button',
+        '[data-test-id="send-button"]',
+        '[data-test-id="stop-button"]',
+        'input-area-v2 [data-test-id*="stop"]',
+        'input-container [data-test-id*="stop"]',
+        '.input-area-container [data-test-id*="stop"]',
+        '.input-area-fieldset [data-test-id*="stop"]',
+        'input-area-v2 button[aria-label*="停止"]',
+        'input-container button[aria-label*="停止"]',
+        '.input-area-fieldset button[aria-label*="停止"]',
+        'input-area-v2 button[aria-label*="Stop" i]',
+        'input-container button[aria-label*="Stop" i]',
+        '.input-area-fieldset button[aria-label*="Stop" i]',
+      ].join(', ')
     );
     const isStopIconVisible = (icon, hostBtn) => (
       typeof isIconElementVisible === 'function' ? isIconElementVisible(icon, hostBtn) : isElementVisible(icon)
     );
+    const isStopIconElement = (icon) => {
+      if (!icon) return false;
+      if (icon.matches && icon.matches('.stop-icon, mat-icon[fonticon="stop"], mat-icon[fonticon="stop_circle"], mat-icon[data-mat-icon-name="stop"], mat-icon[data-mat-icon-name="stop_circle"]')) {
+        return true;
+      }
+      const name = (icon.getAttribute('fonticon') || icon.getAttribute('data-mat-icon-name') || icon.textContent || '').trim().toLowerCase();
+      return name === 'stop' || name === 'stop_circle';
+    };
+    const isSendIconElement = (icon) => {
+      if (!icon) return false;
+      const name = (icon.getAttribute('fonticon') || icon.getAttribute('data-mat-icon-name') || icon.textContent || '').trim().toLowerCase();
+      return name === 'send' || name === 'arrow_upward';
+    };
+    // 送信ボタンコンテナ自体にpersistent-micが付く新UIを誤除外しないようマイク専用要素のみ除外
+    const excludedAncestorSelector = 'ms-chat-turn, user-query, model-response, speech-dictation-mic-button, .mic-button-container, [data-aiskel-ui="true"]';
+    const isExplicitMicControl = (el) => {
+      if (!el || el.nodeType !== 1) return true;
+      if (el.closest(excludedAncestorSelector)) return true;
+      if (el.matches('button.mic-button, button.speech_dictation_mic_button, [data-test-id*="mic"]')) return true;
+      if (typeof isGeminiMicActionButton === 'function' && isGeminiMicActionButton(el)) return true;
+      return false;
+    };
     for (const btn of stopCandidates) {
-      if (btn.closest('ms-chat-turn, user-query, model-response, speech-dictation-mic-button, .mic-button-container, .persistent-mic, [data-aiskel-ui="true"]')) continue;
-      if (typeof isGeminiMicActionButton === 'function' && isGeminiMicActionButton(btn)) continue;
-      if (btn.matches('button.mic-button, button.speech_dictation_mic_button, .persistent-mic, [data-test-id*="mic"]')) continue;
+      if (isExplicitMicControl(btn)) continue;
       if (!isElementVisible(btn)) continue;
+      const icons = Array.from(btn.querySelectorAll('.stop-icon, mat-icon, .google-symbols, .material-symbols-outlined, .material-icons, .material-icons-outlined'));
       // 非表示のままDOMに常駐するstop-iconによる誤検知を防ぐため可視アイコンのみ判定
-      const hasVisibleStopIcon = Array.from(
-        btn.querySelectorAll('.stop-icon, mat-icon[fonticon="stop"], mat-icon[fonticon="stop_circle"], mat-icon[data-mat-icon-name="stop"], mat-icon[data-mat-icon-name="stop_circle"]')
-      ).some((icon) => isStopIconVisible(icon, btn));
-      if (btn.matches('.stop, .stop-button, [data-test-id*="stop"]') || hasVisibleStopIcon) {
+      const hasVisibleStopIcon = icons.some((icon) => isStopIconElement(icon) && isStopIconVisible(icon, btn));
+      const hasVisibleSendIcon = !hasVisibleStopIcon && icons.some((icon) => isSendIconElement(icon) && isStopIconVisible(icon, btn));
+      const hasStopHostClass = !hasVisibleSendIcon && (
+        btn.matches('.stop, .stop-button, [data-test-id*="stop"]') ||
+        Boolean(btn.closest('gem-icon-button.stop, .send-button.stop'))
+      );
+      if (hasStopHostClass || hasVisibleStopIcon) {
         return true;
       }
       const lbl = (btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '');
       if (lbl && STOP_BUTTON_LABEL_RE.test(lbl)) return true;
       if (!isRunButtonDisabled(btn) && hasRunButtonStopSignal(btn, btn)) return true;
+    }
+    const composerStopIcons = document.querySelectorAll(
+      [
+        '[data-test-id="send-button-container"] .stop-icon',
+        '[data-test-id="send-button-container"] mat-icon[fonticon="stop"]',
+        '[data-test-id="send-button-container"] mat-icon[fonticon="stop_circle"]',
+        '[data-test-id="send-button-container"] mat-icon[data-mat-icon-name="stop"]',
+        '[data-test-id="send-button-container"] mat-icon[data-mat-icon-name="stop_circle"]',
+        '.send-button-container .stop-icon',
+        '.send-button-container mat-icon[fonticon="stop"]',
+        '.send-button-container mat-icon[fonticon="stop_circle"]',
+        '.send-button-container mat-icon[data-mat-icon-name="stop"]',
+        '.send-button-container mat-icon[data-mat-icon-name="stop_circle"]',
+        '.input-area-fieldset .stop-icon',
+        '.input-area-fieldset mat-icon[fonticon="stop"]',
+        '.input-area-fieldset mat-icon[fonticon="stop_circle"]',
+        '.input-area-fieldset mat-icon[data-mat-icon-name="stop"]',
+        '.input-area-fieldset mat-icon[data-mat-icon-name="stop_circle"]',
+        'input-area-v2 .stop-icon',
+        'input-area-v2 mat-icon[fonticon="stop"]',
+        'input-area-v2 mat-icon[fonticon="stop_circle"]',
+        'input-area-v2 mat-icon[data-mat-icon-name="stop"]',
+        'input-area-v2 mat-icon[data-mat-icon-name="stop_circle"]',
+        'input-container .stop-icon',
+        'input-container mat-icon[fonticon="stop"]',
+        'input-container mat-icon[fonticon="stop_circle"]',
+        'input-container mat-icon[data-mat-icon-name="stop"]',
+        'input-container mat-icon[data-mat-icon-name="stop_circle"]',
+        '.input-area-container .stop-icon',
+        '.input-area-container mat-icon[fonticon="stop"]',
+        '.input-area-container mat-icon[fonticon="stop_circle"]',
+        '.input-area-container mat-icon[data-mat-icon-name="stop"]',
+        '.input-area-container mat-icon[data-mat-icon-name="stop_circle"]',
+      ].join(', ')
+    );
+    for (const icon of composerStopIcons) {
+      if (icon.closest(excludedAncestorSelector)) continue;
+      const hostBtn = icon.closest('button, [role="button"], gem-icon-button');
+      if (hostBtn) {
+        if (isExplicitMicControl(hostBtn)) continue;
+        if (!isElementVisible(hostBtn)) continue;
+        if (!isStopIconVisible(icon, hostBtn)) continue;
+      } else {
+        if (!isStopIconVisible(icon)) continue;
+        const st = window.getComputedStyle(icon);
+        if (st && st.display !== 'contents') {
+          const r = icon.getBoundingClientRect();
+          if (!r || r.width <= 0 || r.height <= 0) continue;
+        }
+      }
+      return true;
     }
     return false;
   }
@@ -2222,8 +2317,10 @@
       : [];
     const isGeminiContext = Boolean((loc && loc.origin && loc.origin.toLowerCase().includes('gemini.google.com')) || hasGeminiDomElements());
     if (!geminiTurns.length) {
-      if (isGeminiContext && ctx && ctx.userTurnCount > 0) {
-        _geminiWaitingBaseline = { threadKey, userTurnCount: ctx.userTurnCount };
+      if (isGeminiContext) {
+        if (ctx && ctx.userTurnCount > 0) {
+          _geminiWaitingBaseline = { threadKey, userTurnCount: ctx.userTurnCount };
+        }
         if (hasGeminiComposerStopSignal()) return true;
       }
       return false;
@@ -2276,19 +2373,22 @@
     entry.lastLength = mainLen;
     entry.lastThoughtLength = thoughtLen;
     entry.lastCheckedAt = nowMs;
+    if (increased) {
+      entry.lastIncreaseAt = nowMs;
+    }
+    // 停止アイコン可視時は完了マーカー先行出現時も推論中として監視を継続する
+    if (hasGeminiComposerStopSignal()) {
+      return true;
+    }
     // 完了マーカー(.response-footer.complete)存在時は安定待ち残余で生成中と誤認しない
     if (isComplete) {
       entry.lastIncreaseAt = null;
       return false;
     }
     if (increased) {
-      entry.lastIncreaseAt = nowMs;
       return true;
     }
     if (entry.lastIncreaseAt !== null && (nowMs - entry.lastIncreaseAt) < stabilityMs) {
-      return true;
-    }
-    if (hasGeminiComposerStopSignal()) {
       return true;
     }
     // 応答完了済みのaria-busy="false"状態で残存するprocessing-state-visibleやアバタースピナーを無視
@@ -2713,25 +2813,53 @@
 
   function isGeminiMicActionButton(btn) {
     if (!btn || btn.nodeType !== 1) return false;
-    if (btn.closest && btn.closest('speech-dictation-mic-button, .mic-button-container, .persistent-mic')) return true;
-    if (btn.matches && btn.matches('button.mic-button, button.speech_dictation_mic_button, .persistent-mic, [data-test-id*="mic"]')) return true;
-    const icon = btn.querySelector && btn.querySelector('mat-icon, .material-symbols-outlined');
-    if (icon) {
-      const fontIcon = (icon.getAttribute('fonticon') || icon.getAttribute('data-mat-icon-name') || '').trim().toLowerCase();
-      const iconText = (icon.textContent || '').trim().toLowerCase();
-      if (
-        fontIcon === 'mic' || fontIcon === 'mic_none' || fontIcon === 'settings_voice' || fontIcon === 'keyboard_voice' ||
-        iconText === 'mic' || iconText === 'mic_none' || iconText === 'settings_voice' || iconText === 'keyboard_voice'
-      ) return true;
+    if (btn.closest && btn.closest('speech-dictation-mic-button, .speech_dictation_mic_button, .mic-button-container')) return true;
+    if (btn.matches && btn.matches('button.mic-button, button.speech_dictation_mic_button, [data-test-id*="mic"]')) return true;
+    const isIconVis = (icon) => (
+      typeof isIconElementVisible === 'function'
+        ? isIconElementVisible(icon, btn)
+        : isElementVisible(icon)
+    );
+    // .persistent-mic配下の送信・停止ボタンが親クラスだけで誤除外されないよう先に確定する
+    if (btn.matches && btn.matches('button.send-button, [role="button"].send-button, [data-test-id="send-button"], .stop, .stop-button, [data-test-id="stop-button"]')) {
+      return false;
     }
+    let hasVisibleMicIcon = false;
+    if (btn.querySelectorAll) {
+      const icons = btn.querySelectorAll('.send-button-icon, .send-icon, .stop-icon, mat-icon, .material-symbols-outlined, .material-icons, .material-icons-outlined, .google-symbols');
+      for (const icon of icons) {
+        if (!isIconVis(icon)) continue;
+        if (icon.matches && icon.matches('.send-button-icon, .send-icon, .stop-icon')) return false;
+        const fontIcon = (icon.getAttribute('fonticon') || icon.getAttribute('data-mat-icon-name') || '').trim().toLowerCase();
+        const iconText = (icon.textContent || '').trim().toLowerCase();
+        if (
+          fontIcon === 'send' || fontIcon === 'arrow_upward' || fontIcon === 'stop' || fontIcon === 'stop_circle' || fontIcon === 'progress_activity' || fontIcon === 'cancel' ||
+          iconText === 'send' || iconText === 'arrow_upward' || iconText === 'stop' || iconText === 'stop_circle' || iconText === 'progress_activity' || iconText === 'cancel'
+        ) {
+          return false;
+        }
+        if (
+          fontIcon === 'mic' || fontIcon === 'mic_none' || fontIcon === 'settings_voice' || fontIcon === 'keyboard_voice' ||
+          iconText === 'mic' || iconText === 'mic_none' || iconText === 'settings_voice' || iconText === 'keyboard_voice'
+        ) {
+          hasVisibleMicIcon = true;
+        }
+      }
+    }
+    if (hasVisibleMicIcon) return true;
     const lbl = [
       btn.getAttribute('aria-label') || '',
       btn.getAttribute('title') || '',
       btn.getAttribute('mattooltip') || '',
+      btn.getAttribute('data-tooltip') || '',
     ].join(' ').trim();
-    if (!lbl) return false;
-    const hasSendOrStop = /(?:^|\b)(?:send|submit|run|stop|cancel)(?:\b|$)|送信|実行|停止|中止/i.test(lbl);
-    return !hasSendOrStop && /(?:^|\b)(?:mic|microphone|dictat\w*|voice\s*(?:input|search|chat)?)(?:\b|$)|マイク|音声(?:入力)?/i.test(lbl);
+    const isMicLabel = Boolean(lbl && /(?:^|\b)(?:mic|microphone|dictat\w*|voice\s*(?:input|search|chat)?)(?:\b|$)|マイク|音声(?:入力)?/i.test(lbl));
+    const hasSendOrStop = Boolean(lbl && /(?:^|\b)(?:send|submit|run|stop|cancel)(?:\b|$)|送信|実行|停止|中止/i.test(lbl));
+    if (isMicLabel && !/(?:^|\b)(?:send|submit)(?:\b|$)|送信/i.test(lbl)) return true;
+    if (hasSendOrStop) return false;
+    if (btn.matches && btn.matches('.persistent-mic')) return true;
+    if (btn.closest && btn.closest('.persistent-mic')) return true;
+    return false;
   }
 
   function findSubmitButtonInRunHost(runHost, eventTarget) {
@@ -3598,26 +3726,29 @@
       'input-area-v2 button[aria-label*="プロンプトを送信"], input-area-v2 button[aria-label*="送信"], input-area-v2 button[aria-label*="Send message" i], input-area-v2 button[aria-label*="Send prompt" i], input-area-v2 button[aria-label="Send" i], input-container button[aria-label*="プロンプトを送信"], input-container button[aria-label*="送信"], input-container button[aria-label*="Send message" i], input-container button[aria-label*="Send prompt" i], input-container button[aria-label="Send" i], .input-area-container button[aria-label*="プロンプトを送信"], .input-area-container button[aria-label*="送信"], .input-area-container button[aria-label*="Send message" i], .input-area-container button[aria-label*="Send prompt" i], .input-area-container button[aria-label="Send" i]',
     ];
     const isMenuFree = (btn) => (!btn.getAttribute('aria-haspopup') || btn.getAttribute('aria-haspopup') === 'false');
+    const isIconVisible = (icon, hostBtn) => (
+      typeof isIconElementVisible === 'function' ? isIconElementVisible(icon, hostBtn) : isElementVisible(icon)
+    );
     for (const sel of selectors) {
       const nodes = document.querySelectorAll(sel);
       let fallbackBtn = null;
       for (const btn of nodes) {
-        if (btn.closest('ms-chat-turn, ms-system-instructions, user-query, model-response, speech-dictation-mic-button, .mic-button-container, .persistent-mic, [data-aiskel-ui="true"]')) continue;
+        if (btn.closest('ms-chat-turn, ms-system-instructions, user-query, model-response, speech-dictation-mic-button, .mic-button-container, [data-aiskel-ui="true"]')) continue;
         if (btn.closest('#chat-history, infinite-scroller[data-test-id="chat-history-container"]') && !btn.closest('input-area-v2, .input-area-container, input-container')) continue;
         if (typeof isGeminiMicActionButton === 'function' && isGeminiMicActionButton(btn)) continue;
-        if (btn.matches('button.mic-button, button.speech_dictation_mic_button, .persistent-mic, [data-test-id*="mic"]') || btn.querySelector('mat-icon[fonticon="mic"], mat-icon[fonticon="mic_none"], mat-icon[fonticon="settings_voice"], mat-icon[fonticon="keyboard_voice"], mat-icon[data-mat-icon-name="mic"], mat-icon[data-mat-icon-name="mic_none"], mat-icon[data-mat-icon-name="settings_voice"], mat-icon[data-mat-icon-name="keyboard_voice"]')) continue;
+        if (
+          btn.matches('button.mic-button, button.speech_dictation_mic_button, [data-test-id*="mic"]') ||
+          Array.from(btn.querySelectorAll('mat-icon[fonticon="mic"], mat-icon[fonticon="mic_none"], mat-icon[fonticon="settings_voice"], mat-icon[fonticon="keyboard_voice"], mat-icon[data-mat-icon-name="mic"], mat-icon[data-mat-icon-name="mic_none"], mat-icon[data-mat-icon-name="settings_voice"], mat-icon[data-mat-icon-name="keyboard_voice"]')).some((icon) => isIconVisible(icon, btn))
+        ) continue;
         if (!isElementVisible(btn)) continue;
         if (isMenuFree(btn)) return btn;
         if (!fallbackBtn) fallbackBtn = btn;
       }
       if (fallbackBtn) return fallbackBtn;
     }
-    const isIconVisible = (icon, hostBtn) => (
-      typeof isIconElementVisible === 'function' ? isIconElementVisible(icon, hostBtn) : isElementVisible(icon)
-    );
     const composerBtns = document.querySelectorAll('input-area-v2 button, input-area-v2 [role="button"], input-container button, input-container [role="button"], .input-area-container button, .input-area-container [role="button"]');
     for (const btn of composerBtns) {
-      if (btn.closest('ms-chat-turn, ms-system-instructions, user-query, model-response, speech-dictation-mic-button, .mic-button-container, .persistent-mic, [data-aiskel-ui="true"]')) continue;
+      if (btn.closest('ms-chat-turn, ms-system-instructions, user-query, model-response, speech-dictation-mic-button, .mic-button-container, [data-aiskel-ui="true"]')) continue;
       if (typeof isGeminiMicActionButton === 'function' && isGeminiMicActionButton(btn)) continue;
       if (!isElementVisible(btn) || !isMenuFree(btn)) continue;
       const actionIcon = btn.querySelector('mat-icon[fonticon="send"], mat-icon[data-mat-icon-name="send"], mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"], .send-button-icon');
@@ -13935,7 +14066,7 @@
         subtree: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ['class', 'style', 'hidden', 'aria-hidden'],
+        attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'data-mat-icon-name', 'fonticon', 'aria-label', 'aria-disabled', 'aria-busy', 'data-streaming'],
       });
       if (bindingUi && typeof bindingUi.ensureMounted === 'function') {
         bindingUi.ensureMounted({ force: true });

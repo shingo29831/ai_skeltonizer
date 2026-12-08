@@ -55,26 +55,29 @@
       'input-area-v2 button[aria-label*="プロンプトを送信"], input-area-v2 button[aria-label*="送信"], input-area-v2 button[aria-label*="Send message" i], input-area-v2 button[aria-label*="Send prompt" i], input-area-v2 button[aria-label="Send" i], input-container button[aria-label*="プロンプトを送信"], input-container button[aria-label*="送信"], input-container button[aria-label*="Send message" i], input-container button[aria-label*="Send prompt" i], input-container button[aria-label="Send" i], .input-area-container button[aria-label*="プロンプトを送信"], .input-area-container button[aria-label*="送信"], .input-area-container button[aria-label*="Send message" i], .input-area-container button[aria-label*="Send prompt" i], .input-area-container button[aria-label="Send" i]',
     ];
     const isMenuFree = (btn) => (!btn.getAttribute('aria-haspopup') || btn.getAttribute('aria-haspopup') === 'false');
+    const isIconVisible = (icon, hostBtn) => (
+      typeof isIconElementVisible === 'function' ? isIconElementVisible(icon, hostBtn) : isElementVisible(icon)
+    );
     for (const sel of selectors) {
       const nodes = document.querySelectorAll(sel);
       let fallbackBtn = null;
       for (const btn of nodes) {
-        if (btn.closest('ms-chat-turn, ms-system-instructions, user-query, model-response, speech-dictation-mic-button, .mic-button-container, .persistent-mic, [data-aiskel-ui="true"]')) continue;
+        if (btn.closest('ms-chat-turn, ms-system-instructions, user-query, model-response, speech-dictation-mic-button, .mic-button-container, [data-aiskel-ui="true"]')) continue;
         if (btn.closest('#chat-history, infinite-scroller[data-test-id="chat-history-container"]') && !btn.closest('input-area-v2, .input-area-container, input-container')) continue;
         if (typeof isGeminiMicActionButton === 'function' && isGeminiMicActionButton(btn)) continue;
-        if (btn.matches('button.mic-button, button.speech_dictation_mic_button, .persistent-mic, [data-test-id*="mic"]') || btn.querySelector('mat-icon[fonticon="mic"], mat-icon[fonticon="mic_none"], mat-icon[fonticon="settings_voice"], mat-icon[fonticon="keyboard_voice"], mat-icon[data-mat-icon-name="mic"], mat-icon[data-mat-icon-name="mic_none"], mat-icon[data-mat-icon-name="settings_voice"], mat-icon[data-mat-icon-name="keyboard_voice"]')) continue;
+        if (
+          btn.matches('button.mic-button, button.speech_dictation_mic_button, [data-test-id*="mic"]') ||
+          Array.from(btn.querySelectorAll('mat-icon[fonticon="mic"], mat-icon[fonticon="mic_none"], mat-icon[fonticon="settings_voice"], mat-icon[fonticon="keyboard_voice"], mat-icon[data-mat-icon-name="mic"], mat-icon[data-mat-icon-name="mic_none"], mat-icon[data-mat-icon-name="settings_voice"], mat-icon[data-mat-icon-name="keyboard_voice"]')).some((icon) => isIconVisible(icon, btn))
+        ) continue;
         if (!isElementVisible(btn)) continue;
         if (isMenuFree(btn)) return btn;
         if (!fallbackBtn) fallbackBtn = btn;
       }
       if (fallbackBtn) return fallbackBtn;
     }
-    const isIconVisible = (icon, hostBtn) => (
-      typeof isIconElementVisible === 'function' ? isIconElementVisible(icon, hostBtn) : isElementVisible(icon)
-    );
     const composerBtns = document.querySelectorAll('input-area-v2 button, input-area-v2 [role="button"], input-container button, input-container [role="button"], .input-area-container button, .input-area-container [role="button"]');
     for (const btn of composerBtns) {
-      if (btn.closest('ms-chat-turn, ms-system-instructions, user-query, model-response, speech-dictation-mic-button, .mic-button-container, .persistent-mic, [data-aiskel-ui="true"]')) continue;
+      if (btn.closest('ms-chat-turn, ms-system-instructions, user-query, model-response, speech-dictation-mic-button, .mic-button-container, [data-aiskel-ui="true"]')) continue;
       if (typeof isGeminiMicActionButton === 'function' && isGeminiMicActionButton(btn)) continue;
       if (!isElementVisible(btn) || !isMenuFree(btn)) continue;
       const actionIcon = btn.querySelector('mat-icon[fonticon="send"], mat-icon[data-mat-icon-name="send"], mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"], .send-button-icon');

@@ -245,7 +245,7 @@ def build_monitor_lifecycle_observer_js() -> str:
         "        subtree: true,\n"
         "        characterData: true,\n"
         "        attributes: true,\n"
-        "        attributeFilter: ['class', 'style', 'hidden', 'aria-hidden'],\n"
+        "        attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'data-mat-icon-name', 'fonticon', 'aria-label', 'aria-disabled', 'aria-busy', 'data-streaming'],\n"
         "      });\n"
         "      if (bindingUi && typeof bindingUi.ensureMounted === 'function') {\n"
         "        bindingUi.ensureMounted({ force: true });\n"

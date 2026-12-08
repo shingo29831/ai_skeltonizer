@@ -8,25 +8,53 @@
 
   function isGeminiMicActionButton(btn) {
     if (!btn || btn.nodeType !== 1) return false;
-    if (btn.closest && btn.closest('speech-dictation-mic-button, .mic-button-container, .persistent-mic')) return true;
-    if (btn.matches && btn.matches('button.mic-button, button.speech_dictation_mic_button, .persistent-mic, [data-test-id*="mic"]')) return true;
-    const icon = btn.querySelector && btn.querySelector('mat-icon, .material-symbols-outlined');
-    if (icon) {
-      const fontIcon = (icon.getAttribute('fonticon') || icon.getAttribute('data-mat-icon-name') || '').trim().toLowerCase();
-      const iconText = (icon.textContent || '').trim().toLowerCase();
-      if (
-        fontIcon === 'mic' || fontIcon === 'mic_none' || fontIcon === 'settings_voice' || fontIcon === 'keyboard_voice' ||
-        iconText === 'mic' || iconText === 'mic_none' || iconText === 'settings_voice' || iconText === 'keyboard_voice'
-      ) return true;
+    if (btn.closest && btn.closest('speech-dictation-mic-button, .speech_dictation_mic_button, .mic-button-container')) return true;
+    if (btn.matches && btn.matches('button.mic-button, button.speech_dictation_mic_button, [data-test-id*="mic"]')) return true;
+    const isIconVis = (icon) => (
+      typeof isIconElementVisible === 'function'
+        ? isIconElementVisible(icon, btn)
+        : isElementVisible(icon)
+    );
+    // .persistent-mic配下の送信・停止ボタンが親クラスだけで誤除外されないよう先に確定する
+    if (btn.matches && btn.matches('button.send-button, [role="button"].send-button, [data-test-id="send-button"], .stop, .stop-button, [data-test-id="stop-button"]')) {
+      return false;
     }
+    let hasVisibleMicIcon = false;
+    if (btn.querySelectorAll) {
+      const icons = btn.querySelectorAll('.send-button-icon, .send-icon, .stop-icon, mat-icon, .material-symbols-outlined, .material-icons, .material-icons-outlined, .google-symbols');
+      for (const icon of icons) {
+        if (!isIconVis(icon)) continue;
+        if (icon.matches && icon.matches('.send-button-icon, .send-icon, .stop-icon')) return false;
+        const fontIcon = (icon.getAttribute('fonticon') || icon.getAttribute('data-mat-icon-name') || '').trim().toLowerCase();
+        const iconText = (icon.textContent || '').trim().toLowerCase();
+        if (
+          fontIcon === 'send' || fontIcon === 'arrow_upward' || fontIcon === 'stop' || fontIcon === 'stop_circle' || fontIcon === 'progress_activity' || fontIcon === 'cancel' ||
+          iconText === 'send' || iconText === 'arrow_upward' || iconText === 'stop' || iconText === 'stop_circle' || iconText === 'progress_activity' || iconText === 'cancel'
+        ) {
+          return false;
+        }
+        if (
+          fontIcon === 'mic' || fontIcon === 'mic_none' || fontIcon === 'settings_voice' || fontIcon === 'keyboard_voice' ||
+          iconText === 'mic' || iconText === 'mic_none' || iconText === 'settings_voice' || iconText === 'keyboard_voice'
+        ) {
+          hasVisibleMicIcon = true;
+        }
+      }
+    }
+    if (hasVisibleMicIcon) return true;
     const lbl = [
       btn.getAttribute('aria-label') || '',
       btn.getAttribute('title') || '',
       btn.getAttribute('mattooltip') || '',
+      btn.getAttribute('data-tooltip') || '',
     ].join(' ').trim();
-    if (!lbl) return false;
-    const hasSendOrStop = /(?:^|\b)(?:send|submit|run|stop|cancel)(?:\b|$)|送信|実行|停止|中止/i.test(lbl);
-    return !hasSendOrStop && /(?:^|\b)(?:mic|microphone|dictat\w*|voice\s*(?:input|search|chat)?)(?:\b|$)|マイク|音声(?:入力)?/i.test(lbl);
+    const isMicLabel = Boolean(lbl && /(?:^|\b)(?:mic|microphone|dictat\w*|voice\s*(?:input|search|chat)?)(?:\b|$)|マイク|音声(?:入力)?/i.test(lbl));
+    const hasSendOrStop = Boolean(lbl && /(?:^|\b)(?:send|submit|run|stop|cancel)(?:\b|$)|送信|実行|停止|中止/i.test(lbl));
+    if (isMicLabel && !/(?:^|\b)(?:send|submit)(?:\b|$)|送信/i.test(lbl)) return true;
+    if (hasSendOrStop) return false;
+    if (btn.matches && btn.matches('.persistent-mic')) return true;
+    if (btn.closest && btn.closest('.persistent-mic')) return true;
+    return false;
   }
 
   function findSubmitButtonInRunHost(runHost, eventTarget) {
