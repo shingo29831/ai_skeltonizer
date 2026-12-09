@@ -209,7 +209,9 @@ class _PatchHandoffDiscoveryMixin:
             queue = self._discovery_queue
             is_queue = isinstance(queue, DiscoveryTaskQueue)
             in_flight = self._discovery_execution_active or self._discovery_resume_in_progress or has_handoff
-            can_resume = bool(is_queue and not in_flight and queue.has_resumable_tasks())
+            has_resumable = queue.has_resumable_tasks() if is_queue else False
+            can_resume = bool(is_queue and not in_flight and has_resumable)
+            can_force_resume = bool(is_queue and not self._discovery_resume_in_progress and has_resumable)
             return {
                 "execution_active": self._discovery_execution_active,
                 "resume_in_progress": self._discovery_resume_in_progress,
@@ -220,8 +222,9 @@ class _PatchHandoffDiscoveryMixin:
                 "total_tasks": queue.total_tasks if is_queue else 0,
                 "queue_status": queue.status if is_queue else None,
                 "stop_reason": queue.stop_reason if is_queue else "",
-                "has_resumable_tasks": queue.has_resumable_tasks() if is_queue else False,
+                "has_resumable_tasks": has_resumable,
                 "can_resume": can_resume,
+                "can_force_resume": can_force_resume,
             }
 
     def begin_discovery_task_execution(
@@ -386,6 +389,7 @@ class _PatchHandoffDiscoveryMixin:
         clear_patch: bool = False,
         clear_when_done: bool = True,
         persist: Optional[bool] = None,
+        force: bool = False,
     ) -> TaskResumePreparation:
         """停止または現在タスク完了状態から残タスクの再開準備を排他的に開始する。"""
         clean_tid = (tab_id or "").strip()
@@ -400,10 +404,15 @@ class _PatchHandoffDiscoveryMixin:
                 self._prune_expired_locked(now)
                 if self._discovery_resume_in_progress:
                     return TaskResumePreparation(ok=False, error="resume_in_progress")
-                if self._discovery_execution_active:
-                    return TaskResumePreparation(ok=False, error="task_already_running")
-                if any(item.handoff_kind == HandoffKind.DISCOVERY.value for item in self._entries.values()):
-                    return TaskResumePreparation(ok=False, error="handoff_in_progress")
+                if force:
+                    # 停滞した実行中フラグと未消費DISCOVERY引き継ぎを原子的に解除して強制再開する
+                    self._clear_discovery_execution_locked()
+                    self._clear_pending_discovery_handoffs_locked()
+                else:
+                    if self._discovery_execution_active:
+                        return TaskResumePreparation(ok=False, error="task_already_running")
+                    if any(item.handoff_kind == HandoffKind.DISCOVERY.value for item in self._entries.values()):
+                        return TaskResumePreparation(ok=False, error="handoff_in_progress")
                 queue = self._sync_discovery_queue_locked(disk_queue)
                 if not isinstance(queue, DiscoveryTaskQueue):
                     return TaskResumePreparation(ok=False, error="no_pending_queue")
