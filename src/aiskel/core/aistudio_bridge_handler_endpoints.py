@@ -15,6 +15,10 @@ from .aistudio_bridge_handler_routes import (
     get_bridge_mode_status,
     get_bridge_recovery_status,
 )
+from .aistudio_bridge_handoff_flow import (
+    get_bridge_discovery_task_status,
+    resume_discovery_task_handoff,
+)
 from .aistudio_bridge_paste import (
     handle_get_paste_status,
     handle_post_paste_claim,
@@ -50,6 +54,7 @@ def _handle_get_status(handler: Any, bridge: Any) -> None:
     auto_version_status = get_bridge_auto_version_status(bridge, use_git_cache=True)
     paste_status = resolve_bridge_paste_status(bridge)
     bridge_opts = resolve_bridge_organize_options(bridge)
+    discovery_tasks = get_bridge_discovery_task_status(bridge)
     status_body: Dict[str, object] = {
         **exec_status,
         "ok": True,
@@ -57,6 +62,7 @@ def _handle_get_status(handler: Any, bridge: Any) -> None:
         "running_command": exec_status,
         "recovery_stopped": bool(recovery_status.get("stopped")),
         "recovery": recovery_status,
+        "discovery_tasks": discovery_tasks,
         "has_pending_paste": bool(paste_status.get("has_pending_paste")),
         "pending_paste_count": int(paste_status.get("pending_paste_count") or 0),
         "mode": mode_status["mode"],
@@ -222,6 +228,7 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
     paste_status = resolve_bridge_paste_status(bridge)
     bridge_opts = resolve_bridge_organize_options(bridge)
     embedded_opts = binding_info.get("organize_options") if isinstance(binding_info, dict) else None
+    discovery_tasks = get_bridge_discovery_task_status(bridge)
     health_body: Dict[str, object] = {
         "ok": True,
         "project_root": str(bridge.project_root),
@@ -231,6 +238,7 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
         "running_command": exec_status,
         "recovery_stopped": bool(recovery_status.get("stopped")),
         "recovery": recovery_status,
+        "discovery_tasks": discovery_tasks,
         "has_pending_paste": bool(paste_status.get("has_pending_paste")),
         "pending_paste_count": int(paste_status.get("pending_paste_count") or 0),
         "mode": mode_status["mode"],
@@ -525,6 +533,23 @@ def handle_bridge_post_request(
         return
     if req_path == "/api/paste/claim":
         handle_post_paste_claim(handler, bridge)
+        return
+    if req_path == "/api/tasks/resume":
+        if not handler.verify_access():
+            return
+        payload = handler.read_json_body(allow_empty=True)
+        if payload is None:
+            return
+        try:
+            dispatch_fn = getattr(bridge, "_dispatch_tasks_resume_payload", None)
+            if callable(dispatch_fn):
+                status_code, body = dispatch_fn(payload)
+            else:
+                status_code, body = resume_discovery_task_handoff(bridge, payload)
+            handler.send_json(status_code, body)
+        except Exception as e:
+            print(f"✖ タスク継続再開中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+            handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
         return
 
     route = JSON_POST_ROUTES.get(req_path)

@@ -231,7 +231,7 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             recovery=recovery_state if isinstance(recovery_state, dict) else None,
         )
 
-    force_exec = payload.get("force") is True
+    force_exec = (payload.get("force") is True) or (payload.get("reverify") is True)
     # タブ切替直後の同一ターン位置・同一コマンドの誤スキップを防ぐためtab_idで重複キーを分離
     dedup_key = f"{req_tab_id}::{turn_id}::{display_cmd}" if turn_id else ""
 
@@ -240,6 +240,9 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
     focus_browser = (not effective_no_focus) and (page_focused is not True)
 
     with bridge._exec_lock:
+        # 強制再検証時は排他ロック内で停止状態を解除してから再実行する
+        if force_exec and callable(clear_stop_fn):
+            clear_stop_fn(req_tab_id)
         if (not force_exec) and dedup_key and dedup_key in bridge._recent_keys:
             return int(HTTPStatus.OK), BridgeExecutionResult(
                 ok=True,
@@ -348,6 +351,15 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         if exit_code == 0:
             status_msg = "コマンドを実行しました"
             if (not paste_suppressed) and (not pasted) and exec_paste_reason:
+                if tab_mode == HandoffKind.DISCOVERY.value:
+                    mark_stopped_fn = getattr(bridge._handoff_manager, "mark_discovery_task_stopped", None)
+                    if callable(mark_stopped_fn):
+                        mark_stopped_fn(
+                            project_root=getattr(bridge, "project_root", None),
+                            output_dir=getattr(bridge, "output_dir", None),
+                            tab_id=req_tab_id,
+                            reason=f"execute_paste_failed: {exec_paste_reason}",
+                        )
                 if callable(rec_stop_fn):
                     res_rec = rec_stop_fn(
                         tab_id=req_tab_id,
@@ -361,8 +373,12 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                     )
                     if isinstance(res_rec, dict):
                         recovery_state = res_rec
-            elif callable(clear_stop_fn):
-                clear_stop_fn(req_tab_id)
+            else:
+                finish_exec_fn = getattr(bridge._handoff_manager, "finish_discovery_task_execution", None)
+                if callable(finish_exec_fn):
+                    finish_exec_fn(tab_id=req_tab_id)
+                if callable(clear_stop_fn):
+                    clear_stop_fn(req_tab_id)
         else:
             detail = (
                 extract_error_detail(tee_stderr.getvalue())
@@ -388,6 +404,15 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             error_report = retry_prompt
             if not paste_text:
                 paste_text = retry_prompt
+            if tab_mode == HandoffKind.DISCOVERY.value:
+                mark_stopped_fn = getattr(bridge._handoff_manager, "mark_discovery_task_stopped", None)
+                if callable(mark_stopped_fn):
+                    mark_stopped_fn(
+                        project_root=getattr(bridge, "project_root", None),
+                        output_dir=getattr(bridge, "output_dir", None),
+                        tab_id=req_tab_id,
+                        reason=f"execute_failed: {detail or exit_code}",
+                    )
             if callable(rec_stop_fn):
                 res_rec = rec_stop_fn(
                     tab_id=req_tab_id,
