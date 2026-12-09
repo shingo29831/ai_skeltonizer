@@ -100,6 +100,50 @@ def _summarize_existing_slides_json(json_path: Path) -> str:
     list_part = f" [{', '.join(titles)}{suffix}]" if titles else ""
     return f"既存あり ({title_part}スライド数={len(slides)}件){list_part}"
 
+def _make_markdown_fence(text: str, min_len: int = 3) -> str:
+    max_run = 0
+    current = 0
+    for ch in text:
+        if ch == "`":
+            current += 1
+            if current > max_run:
+                max_run = current
+        else:
+            current = 0
+    return "`" * max(min_len, max_run + 1)
+
+def _build_existing_slides_data_section(json_path: Path, slides_json_rel: str) -> str:
+    if not json_path.is_file():
+        return ""
+    try:
+        raw = json_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return (
+            f"[既存スライドデータ ({slides_json_rel})]\n"
+            f"※ ファイルは存在しますが読み込みに失敗しました ({e})。"
+        )
+    if not raw.strip():
+        return (
+            f"[既存スライドデータ ({slides_json_rel})]\n"
+            "（既存ファイルは空です。有効なスライドJSONとして新規作成・更新してください）"
+        )
+    parse_note = ""
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            parse_note = "※ 注意: ルートがJSONオブジェクトではありません。有効なオブジェクト構造へ修正してください。\n"
+    except (ValueError, TypeError) as e:
+        parse_note = f"※ 注意: 既存ファイルにJSON構文エラーがあります ({e})。修正して有効なJSONとして出力してください。\n"
+    # なぜ必要か: 要素内のMarkdownコード片によるフェンス崩れを防ぐため動的長フェンスを使用
+    fence = _make_markdown_fence(raw)
+    lang = "json" if not parse_note else "text"
+    body = raw.rstrip("\r\n")
+    return (
+        f"[既存スライドデータ ({slides_json_rel})]\n"
+        f"{parse_note}"
+        f"{fence}{lang}\n{body}\n{fence}"
+    )
+
 def _read_existing_bundle_text(project_root: Path, output_dir: Optional[Path]) -> str:
     meta_dir = resolve_meta_output_dir(project_root, output_dir).resolve()
     configured = load_bundle_filename_from_meta(project_root, meta_dir)
@@ -182,10 +226,18 @@ def build_slide_project_overview(
         except (OSError, ValueError, RuntimeError):
             context_text = f"プロジェクトルート: {resolved_root.name}"
 
-    return (
-        f"[ai_meta メタ情報]\n{meta_overview}\n\n"
-        f"[プロジェクト構成・要約コンテキスト]\n{context_text}"
+    json_abs, slides_json_rel, _, _ = _resolve_slide_display_and_abs_paths(
+        resolved_root,
+        output_dir,
     )
+    existing_slide_section = _build_existing_slides_data_section(json_abs, slides_json_rel)
+    sections = [
+        f"[ai_meta メタ情報]\n{meta_overview}",
+        f"[プロジェクト構成・要約コンテキスト]\n{context_text}",
+    ]
+    if existing_slide_section:
+        sections.append(existing_slide_section)
+    return "\n\n".join(sections)
 
 def build_slide_combined_prompt(
     project_root: Path,
