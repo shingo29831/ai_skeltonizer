@@ -316,6 +316,7 @@ def get_bridge_discovery_task_status(bridge: Any) -> Dict[str, object]:
             "has_active_handoff": False,
             "has_resumable_tasks": False,
             "can_resume": False,
+            "can_force_resume": False,
             "total_tasks": 0,
         }
     sync_latest_discovery_queue(bridge)
@@ -330,6 +331,7 @@ def get_bridge_discovery_task_status(bridge: Any) -> Dict[str, object]:
         "has_active_handoff": False,
         "has_resumable_tasks": False,
         "can_resume": False,
+        "can_force_resume": False,
         "total_tasks": 0,
     }
 
@@ -367,28 +369,20 @@ def resume_discovery_task_handoff(
     output_dir = getattr(bridge, "output_dir", None)
     auto_tab_limit = _resolve_auto_tab_limit(bridge)
 
-    # 実行中フラグや未消費ハンドオフが停滞した状態でも強制再検証・継続指示で復帰できるようにする
-    if force_resume:
-        is_running_fn = getattr(handoff_manager, "is_discovery_task_running", None)
-        mark_stopped_fn = getattr(handoff_manager, "mark_discovery_task_stopped", None)
-        if callable(is_running_fn) and is_running_fn() and callable(mark_stopped_fn):
-            mark_stopped_fn(
-                project_root=project_root,
-                output_dir=output_dir,
-                tab_id=req_tab_id,
-                reason="force_resume_reset",
-                clear_pending_handoffs=True,
-            )
-
-    prep = begin_resume_fn(
-        project_root=project_root,
-        output_dir=output_dir,
-        tab_id=req_tab_id,
-        allow_reorganize=resolve_bridge_allow_reorganize(bridge),
-        auto_tab_limit=auto_tab_limit,
-        clear_patch=clear_patch,
-        clear_when_done=True,
-    )
+    # 完了済みキューをstoppedへ誤上書きせず停滞フラグ・未消費ハンドオフのみ原子解除するためforceを渡す
+    resume_kwargs: Dict[str, object] = {
+        "project_root": project_root,
+        "output_dir": output_dir,
+        "tab_id": req_tab_id,
+        "allow_reorganize": resolve_bridge_allow_reorganize(bridge),
+        "auto_tab_limit": auto_tab_limit,
+        "clear_patch": clear_patch,
+        "clear_when_done": True,
+    }
+    try:
+        prep = begin_resume_fn(**resume_kwargs, force=force_resume)
+    except TypeError:
+        prep = begin_resume_fn(**resume_kwargs)
 
     if not prep.ok:
         err = str(prep.error or "resume_failed")
