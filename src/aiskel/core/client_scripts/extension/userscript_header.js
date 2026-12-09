@@ -8,5 +8,6 @@
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        GM_openInTab
+// @grant        GM_setClipboard
 // @connect      __CLIENT_HOST__
 // ==/UserScript==

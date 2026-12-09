@@ -336,22 +336,49 @@
   };
 
   function resolveBridgePasteInputElement() {
-    if (typeof findPromptInput === 'function') {
-      const found = findPromptInput();
-      if (found) return found;
+    const directFinders = [
+      typeof findAutoRunPromptInputElement === 'function' ? findAutoRunPromptInputElement : null,
+      typeof findPromptInputElement === 'function' ? findPromptInputElement : null,
+      typeof findPromptInput === 'function' ? findPromptInput : null,
+    ];
+    for (const finder of directFinders) {
+      if (!finder) continue;
+      try {
+        const found = finder();
+        const resolved = typeof resolvePromptEditableTarget === 'function'
+          ? resolvePromptEditableTarget(found)
+          : found;
+        if (resolved && resolved.isConnected && (typeof isElementVisible !== 'function' || isElementVisible(resolved))) {
+          return resolved;
+        }
+      } catch (_e) {}
     }
+    const excludedSelector = 'ms-chat-turn, model-response, user-query, ms-system-instructions, [data-aiskel-ui="true"]';
     const selectors = [
-      'rich-textarea .ql-editor[contenteditable="true"]:not(.ql-clipboard)',
-      '.ql-editor[contenteditable="true"]:not(.ql-clipboard)',
-      'textarea[aria-label*="prompt" i]',
-      'textarea[placeholder*="prompt" i]',
+      'rich-textarea .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
+      '.ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
+      '.ql-editor[role="textbox"]:not([contenteditable="false"]):not(.ql-clipboard)',
+      'textarea[aria-label*="prompt" i]:not([disabled]):not([readonly])',
+      'textarea[placeholder*="prompt" i]:not([disabled]):not([readonly])',
       'textarea:not([disabled]):not([readonly])',
-      '[contenteditable="true"][role="textbox"]:not(.ql-clipboard)',
+      '[contenteditable]:not([contenteditable="false"])[role="textbox"]:not(.ql-clipboard)',
     ];
     for (const sel of selectors) {
       try {
-        const el = document.querySelector(sel);
-        if (el && el.isConnected) return el;
+        const nodes = document.querySelectorAll(sel);
+        for (const node of nodes) {
+          if (!node || !node.isConnected) continue;
+          if (node.closest && (node.closest('.ql-clipboard') || node.closest(excludedSelector))) continue;
+          if (node.disabled || node.readOnly) continue;
+          if (node.getAttribute && (node.getAttribute('aria-disabled') === 'true' || node.getAttribute('aria-readonly') === 'true')) continue;
+          if (typeof isElementVisible === 'function' && !isElementVisible(node)) continue;
+          const resolved = typeof resolvePromptEditableTarget === 'function'
+            ? resolvePromptEditableTarget(node)
+            : node;
+          if (resolved && resolved.isConnected && (typeof isElementVisible !== 'function' || isElementVisible(resolved))) {
+            return resolved;
+          }
+        }
       } catch (_e) {}
     }
     return null;
@@ -369,10 +396,16 @@
     const tryPaste = () => {
       attempt += 1;
       const inputEl = resolveBridgePasteInputElement();
-      if (inputEl && typeof pasteTextIntoPromptInput === 'function') {
+      const pasteFn = typeof pastePromptValue === 'function'
+        ? pastePromptValue
+        : (typeof pasteTextIntoPromptInput === 'function' ? pasteTextIntoPromptInput : null);
+      if (inputEl && pasteFn) {
         // ブリッジ経由の貼り付けは既存autorunと競合しないようDOM反映のみ行い自動送信しない
-        const pasted = Boolean(pasteTextIntoPromptInput(inputEl, text));
+        const pasted = Boolean(pasteFn(inputEl, text));
         if (pasted) {
+          if (typeof pasteEventSeq === 'number') {
+            pasteEventSeq += 1;
+          }
           reply({ ok: true, pasted: true, paste_id: String((paste && paste.paste_id) || '') });
           return;
         }
