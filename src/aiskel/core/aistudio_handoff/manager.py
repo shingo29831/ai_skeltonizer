@@ -3,6 +3,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Union
 
@@ -222,24 +223,7 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
                 next_entry_balance = prev_entry_balance + delta
                 self._entry_balances[hid] = next_entry_balance
                 next_rem = max(0, next_entry_balance)
-                self._entries[hid] = TabHandoffPayload(
-                    handoff_id=item.handoff_id,
-                    source_tab_id=item.source_tab_id,
-                    new_chat_url=item.new_chat_url,
-                    response_text=item.response_text,
-                    summary_text=item.summary_text,
-                    combined_text=item.combined_text,
-                    created_at=item.created_at,
-                    assigned_tab_id=item.assigned_tab_id,
-                    remaining_auto_tabs=next_rem,
-                    handoff_kind=item.handoff_kind,
-                    target_file=item.target_file,
-                    source_command_notice=item.source_command_notice,
-                    source_command_is_error=item.source_command_is_error,
-                    allow_rename=item.allow_rename,
-                    config_infer_target=item.config_infer_target,
-                    organize_options=item.organize_options,
-                )
+                self._entries[hid] = replace(item, remaining_auto_tabs=next_rem)
 
     def _prune_expired_locked(self, now: float) -> None:
         expired = [
@@ -391,24 +375,8 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
             existing = self._entries.get(clean_hid)
             if existing is None:
                 return None
-            updated = TabHandoffPayload(
-                handoff_id=existing.handoff_id,
-                source_tab_id=existing.source_tab_id,
-                new_chat_url=existing.new_chat_url,
-                response_text=existing.response_text,
-                summary_text=existing.summary_text,
-                combined_text=existing.combined_text,
-                created_at=existing.created_at,
-                assigned_tab_id=clean_tid,
-                remaining_auto_tabs=existing.remaining_auto_tabs,
-                handoff_kind=existing.handoff_kind,
-                target_file=existing.target_file,
-                source_command_notice=existing.source_command_notice,
-                source_command_is_error=existing.source_command_is_error,
-                allow_rename=existing.allow_rename,
-                config_infer_target=existing.config_infer_target,
-                organize_options=existing.organize_options,
-            )
+            # 新規タブ起動遅延による貼付前失効を防ぐため割当時にTTLを延長
+            updated = replace(existing, assigned_tab_id=clean_tid, created_at=now)
             self._entries[clean_hid] = updated
             # unbind・リロード後も自動生成タブの残り回数を保持するため記録
             self._record_claimed_tab_metadata_locked(clean_tid, updated)
@@ -427,55 +395,24 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
                     return None
                 if item.assigned_tab_id and clean_tid and item.assigned_tab_id != clean_tid:
                     return None
-                if not item.assigned_tab_id and clean_tid:
-                    item = TabHandoffPayload(
-                        handoff_id=item.handoff_id,
-                        source_tab_id=item.source_tab_id,
-                        new_chat_url=item.new_chat_url,
-                        response_text=item.response_text,
-                        summary_text=item.summary_text,
-                        combined_text=item.combined_text,
-                        created_at=item.created_at,
-                        assigned_tab_id=clean_tid,
-                        remaining_auto_tabs=item.remaining_auto_tabs,
-                        handoff_kind=item.handoff_kind,
-                        target_file=item.target_file,
-                        source_command_notice=item.source_command_notice,
-                        source_command_is_error=item.source_command_is_error,
-                        allow_rename=item.allow_rename,
-                        config_infer_target=item.config_infer_target,
-                        organize_options=item.organize_options,
-                    )
-                    self._entries[clean_hid] = item
+                # 貼付リトライ中のTTL失効を防ぐためclaim成功時に有効期限を延長
+                next_tid = clean_tid if (not item.assigned_tab_id and clean_tid) else item.assigned_tab_id
+                item = replace(item, assigned_tab_id=next_tid, created_at=now)
+                self._entries[clean_hid] = item
                 if clean_tid:
                     self._record_claimed_tab_metadata_locked(clean_tid, item)
                 return item
             if clean_tid:
-                for item in reversed(list(self._entries.values())):
+                for hid, item in reversed(list(self._entries.items())):
                     if item.assigned_tab_id == clean_tid:
-                        self._record_claimed_tab_metadata_locked(clean_tid, item)
-                        return item
+                        refreshed = replace(item, created_at=now)
+                        self._entries[hid] = refreshed
+                        self._record_claimed_tab_metadata_locked(clean_tid, refreshed)
+                        return refreshed
                 # SPAのhash除去やリダイレクトでhandoff_idが欠落した場合、未割当の最新引き継ぎを回収する
                 for hid, item in reversed(list(self._entries.items())):
                     if not item.assigned_tab_id and item.source_tab_id != clean_tid:
-                        updated = TabHandoffPayload(
-                            handoff_id=item.handoff_id,
-                            source_tab_id=item.source_tab_id,
-                            new_chat_url=item.new_chat_url,
-                            response_text=item.response_text,
-                            summary_text=item.summary_text,
-                            combined_text=item.combined_text,
-                            created_at=item.created_at,
-                            assigned_tab_id=clean_tid,
-                            remaining_auto_tabs=item.remaining_auto_tabs,
-                            handoff_kind=item.handoff_kind,
-                            target_file=item.target_file,
-                            source_command_notice=item.source_command_notice,
-                            source_command_is_error=item.source_command_is_error,
-                            allow_rename=item.allow_rename,
-                            config_infer_target=item.config_infer_target,
-                            organize_options=item.organize_options,
-                        )
+                        updated = replace(item, assigned_tab_id=clean_tid, created_at=now)
                         self._entries[hid] = updated
                         self._record_claimed_tab_metadata_locked(clean_tid, updated)
                         return updated
