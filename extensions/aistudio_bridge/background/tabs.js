@@ -106,6 +106,41 @@ export function sendPasteToTab(numericTabId, paste) {
   });
 }
 
+export function getTabStatusSafe(numericTabId) {
+  return new Promise((resolve) => {
+    try {
+      chrome.tabs.get(numericTabId, (tab) => {
+        if (chrome.runtime.lastError || !tab) {
+          resolve(null);
+          return;
+        }
+        resolve(tab);
+      });
+    } catch (_e) {
+      resolve(null);
+    }
+  });
+}
+
+export async function sendPasteToTabWithRetry(numericTabId, paste) {
+  let lastRes = { ok: false, error: 'sendMessage failed' };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    lastRes = await sendPasteToTab(numericTabId, paste);
+    if (lastRes && lastRes.ok) {
+      return lastRes;
+    }
+    if (attempt < 2) {
+      const tab = await getTabStatusSafe(numericTabId);
+      if (!tab) {
+        break;
+      }
+      const waitMs = tab.status === 'loading' ? 600 : 300;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+  return lastRes;
+}
+
 export async function drainPendingBridgePastes(hintTabId) {
   if (backgroundState.bridgePasteDrainInFlight) return;
   backgroundState.bridgePasteDrainInFlight = true;
@@ -117,9 +152,9 @@ export async function drainPendingBridgePastes(hintTabId) {
       if (!statusRes.connected || !statusRes.data || !statusRes.data.has_pending_paste) {
         return;
       }
-      targetTabId = typeof statusRes.data.pending_paste_tab_id === 'string'
+      targetTabId = typeof statusRes.data.pending_paste_tab_id === 'string' && statusRes.data.pending_paste_tab_id.trim()
         ? statusRes.data.pending_paste_tab_id.trim()
-        : '';
+        : (typeof statusRes.data.tab_id === 'string' ? statusRes.data.tab_id.trim() : '');
     }
     const numericTabId = parseChromeTabId(targetTabId);
     if (numericTabId === null) return;
@@ -130,7 +165,10 @@ export async function drainPendingBridgePastes(hintTabId) {
       if (!claimRes.connected || !claimRes.data || !claimRes.data.has_paste || !claimRes.data.paste) {
         break;
       }
-      await sendPasteToTab(numericTabId, claimRes.data.paste);
+      const sendRes = await sendPasteToTabWithRetry(numericTabId, claimRes.data.paste);
+      if (!sendRes || !sendRes.ok) {
+        break;
+      }
       if (!claimRes.data.pending_count || claimRes.data.pending_count <= 0) {
         break;
       }

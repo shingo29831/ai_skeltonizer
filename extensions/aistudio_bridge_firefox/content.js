@@ -699,22 +699,49 @@
   };
 
   function resolveBridgePasteInputElement() {
-    if (typeof findPromptInput === 'function') {
-      const found = findPromptInput();
-      if (found) return found;
+    const directFinders = [
+      typeof findAutoRunPromptInputElement === 'function' ? findAutoRunPromptInputElement : null,
+      typeof findPromptInputElement === 'function' ? findPromptInputElement : null,
+      typeof findPromptInput === 'function' ? findPromptInput : null,
+    ];
+    for (const finder of directFinders) {
+      if (!finder) continue;
+      try {
+        const found = finder();
+        const resolved = typeof resolvePromptEditableTarget === 'function'
+          ? resolvePromptEditableTarget(found)
+          : found;
+        if (resolved && resolved.isConnected && (typeof isElementVisible !== 'function' || isElementVisible(resolved))) {
+          return resolved;
+        }
+      } catch (_e) {}
     }
+    const excludedSelector = 'ms-chat-turn, model-response, user-query, ms-system-instructions, [data-aiskel-ui="true"]';
     const selectors = [
-      'rich-textarea .ql-editor[contenteditable="true"]:not(.ql-clipboard)',
-      '.ql-editor[contenteditable="true"]:not(.ql-clipboard)',
-      'textarea[aria-label*="prompt" i]',
-      'textarea[placeholder*="prompt" i]',
+      'rich-textarea .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
+      '.ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
+      '.ql-editor[role="textbox"]:not([contenteditable="false"]):not(.ql-clipboard)',
+      'textarea[aria-label*="prompt" i]:not([disabled]):not([readonly])',
+      'textarea[placeholder*="prompt" i]:not([disabled]):not([readonly])',
       'textarea:not([disabled]):not([readonly])',
-      '[contenteditable="true"][role="textbox"]:not(.ql-clipboard)',
+      '[contenteditable]:not([contenteditable="false"])[role="textbox"]:not(.ql-clipboard)',
     ];
     for (const sel of selectors) {
       try {
-        const el = document.querySelector(sel);
-        if (el && el.isConnected) return el;
+        const nodes = document.querySelectorAll(sel);
+        for (const node of nodes) {
+          if (!node || !node.isConnected) continue;
+          if (node.closest && (node.closest('.ql-clipboard') || node.closest(excludedSelector))) continue;
+          if (node.disabled || node.readOnly) continue;
+          if (node.getAttribute && (node.getAttribute('aria-disabled') === 'true' || node.getAttribute('aria-readonly') === 'true')) continue;
+          if (typeof isElementVisible === 'function' && !isElementVisible(node)) continue;
+          const resolved = typeof resolvePromptEditableTarget === 'function'
+            ? resolvePromptEditableTarget(node)
+            : node;
+          if (resolved && resolved.isConnected && (typeof isElementVisible !== 'function' || isElementVisible(resolved))) {
+            return resolved;
+          }
+        }
       } catch (_e) {}
     }
     return null;
@@ -732,10 +759,16 @@
     const tryPaste = () => {
       attempt += 1;
       const inputEl = resolveBridgePasteInputElement();
-      if (inputEl && typeof pasteTextIntoPromptInput === 'function') {
+      const pasteFn = typeof pastePromptValue === 'function'
+        ? pastePromptValue
+        : (typeof pasteTextIntoPromptInput === 'function' ? pasteTextIntoPromptInput : null);
+      if (inputEl && pasteFn) {
         // ブリッジ経由の貼り付けは既存autorunと競合しないようDOM反映のみ行い自動送信しない
-        const pasted = Boolean(pasteTextIntoPromptInput(inputEl, text));
+        const pasted = Boolean(pasteFn(inputEl, text));
         if (pasted) {
+          if (typeof pasteEventSeq === 'number') {
+            pasteEventSeq += 1;
+          }
           reply({ ok: true, pasted: true, paste_id: String((paste && paste.paste_id) || '') });
           return;
         }
@@ -3191,28 +3224,41 @@
     ) || resolved;
     if (!targetEl || !targetEl.isConnected) return false;
     if (targetEl.matches && (targetEl.matches('.ql-clipboard') || targetEl.closest('.ql-clipboard'))) return false;
-    if (targetEl.getAttribute && (targetEl.getAttribute('contenteditable') === 'false' || targetEl.getAttribute('aria-readonly') === 'true')) return false;
+    if (targetEl.disabled || targetEl.readOnly) return false;
+    if (targetEl.getAttribute && (targetEl.getAttribute('contenteditable') === 'false' || targetEl.getAttribute('aria-readonly') === 'true' || targetEl.getAttribute('aria-disabled') === 'true')) return false;
     const tag = (targetEl.tagName || '').toUpperCase();
     // .ql-editor未解決のrich-textareaホスト自体をDOM操作で破壊しない
     if (tag === 'RICH-TEXTAREA' && !targetEl.isContentEditable) return false;
-    try { targetEl.focus(); } catch (_e) {}
+    try {
+      targetEl.focus({ preventScroll: true });
+    } catch (_e) {
+      try { targetEl.focus(); } catch (_e2) {}
+    }
+    // macOS等でブラウザウィンドウ非フォーカス時にDOM貼り付けしてもAngularが活性化するようfocusinを補完
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+      try {
+        targetEl.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+      } catch (_e) {}
+    }
+    const rawText = String(text == null ? '' : text);
     if (tag === 'TEXTAREA' || tag === 'INPUT') {
       const proto = tag === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
       const desc = Object.getOwnPropertyDescriptor(proto, 'value');
       if (desc && typeof desc.set === 'function') {
-        desc.set.call(targetEl, text);
+        desc.set.call(targetEl, rawText);
       } else {
-        targetEl.value = text;
+        targetEl.value = rawText;
       }
+      const evData = rawText.length <= 256 ? rawText : null;
       try {
-        targetEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertFromPaste', data: text }));
+        targetEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertFromPaste', data: evData }));
       } catch (_e) {
-        targetEl.dispatchEvent(new Event('input', { bubbles: true }));
+        targetEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       }
-      targetEl.dispatchEvent(new Event('change', { bubbles: true }));
+      targetEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
       try {
         if (typeof targetEl.setSelectionRange === 'function') {
-          targetEl.setSelectionRange(text.length, text.length);
+          targetEl.setSelectionRange(rawText.length, rawText.length);
         }
         targetEl.scrollTop = targetEl.scrollHeight;
       } catch (_e) {}
@@ -3222,14 +3268,33 @@
       (targetEl.classList && targetEl.classList.contains('ql-editor')) ||
       (targetEl.closest && targetEl.closest('rich-textarea'))
     );
-    const rawText = String(text || '');
     const hasVisiblePromptText = (val) => (
       typeof stripInvisiblePromptChars === 'function'
         ? Boolean(stripInvisiblePromptChars(val))
         : Boolean(String(val || '').replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/g, '').trim())
     );
+    const expectedNonEmpty = hasVisiblePromptText(rawText);
     const applyFallbackNodes = () => {
-      while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
+      let dt = null;
+      if (expectedNonEmpty && typeof DataTransfer === 'function') {
+        try {
+          dt = new DataTransfer();
+          dt.setData('text/plain', rawText);
+        } catch (_e) {
+          dt = null;
+        }
+      }
+      try {
+        targetEl.dispatchEvent(new InputEvent('beforeinput', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          inputType: expectedNonEmpty ? 'insertFromPaste' : 'deleteContentBackward',
+          data: null,
+          dataTransfer: dt,
+        }));
+      } catch (_e) {}
+      const frag = document.createDocumentFragment();
       const lines = rawText.split(/\r?\n/);
       if (isQuillEditor) {
         // Quillの行構造(<p>ブロック)を維持してAngular側の入力検知と同期する
@@ -3240,23 +3305,33 @@
           } else {
             p.appendChild(document.createElement('br'));
           }
-          targetEl.appendChild(p);
+          frag.appendChild(p);
         }
+        while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
+        targetEl.appendChild(frag);
         if (targetEl.classList) {
-          targetEl.classList.toggle('ql-blank', !hasVisiblePromptText(rawText));
+          targetEl.classList.toggle('ql-blank', !expectedNonEmpty);
         }
         return;
       }
       for (let i = 0; i < lines.length; i += 1) {
-        if (i > 0) targetEl.appendChild(document.createElement('br'));
-        if (lines[i]) targetEl.appendChild(document.createTextNode(lines[i]));
+        if (i > 0) frag.appendChild(document.createElement('br'));
+        if (lines[i]) frag.appendChild(document.createTextNode(lines[i]));
       }
+      while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
+      targetEl.appendChild(frag);
     };
-    const normLines = (val) => String(val || '').replace(/\r\n?/g, '\n').replace(/\n+/g, '\n').trim();
+    const normLines = (val) => {
+      const cleaned = typeof stripInvisiblePromptChars === 'function'
+        ? stripInvisiblePromptChars(val)
+        : String(val || '').replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/g, '');
+      // contenteditableが半角空白をNBSPへ変換する環境差で有効なexecCommand結果を破棄しない
+      return cleaned.replace(/\u00A0/g, ' ').replace(/\r\n?/g, '\n').replace(/\n+/g, '\n').trim();
+    };
     const readEditableText = (node) => (
       typeof getEditableInputText === 'function' ? getEditableInputText(node) : (node.textContent || '')
     );
-    const beforeText = readEditableText(targetEl);
+    let usedFallback = false;
     try {
       const sel = window.getSelection();
       if (sel) {
@@ -3265,24 +3340,31 @@
         sel.removeAllRanges();
         sel.addRange(range);
       }
-      const inserted = Boolean(document.execCommand && document.execCommand('insertText', false, rawText));
+      const inserted = Boolean(
+        document.execCommand && (
+          expectedNonEmpty
+            ? document.execCommand('insertText', false, rawText)
+            : (document.execCommand('delete', false) || document.execCommand('insertText', false, ''))
+        )
+      );
       const afterInsertText = readEditableText(targetEl);
       const onlyPlaceholder = typeof isPlaceholderOnlyInputText === 'function' && isPlaceholderOnlyInputText(targetEl, afterInsertText);
-      // 非アクティブタブ等でexecCommandが既存テキスト置換や空クリアを無視した場合はDOMフォールバックへ切替
-      const failedClear = !hasVisiblePromptText(rawText) && hasVisiblePromptText(afterInsertText) && !onlyPlaceholder;
-      const failedReplace = Boolean(
-        hasVisiblePromptText(rawText) &&
-        (hasVisiblePromptText(beforeText) || !document.hasFocus()) &&
+      // execCommandの部分挿入・置換失敗・空クリア無視を検知してDOMフォールバックへ切替
+      const failedClear = !expectedNonEmpty && hasVisiblePromptText(afterInsertText) && !onlyPlaceholder;
+      const failedInsertOrReplace = Boolean(
+        expectedNonEmpty &&
         normLines(afterInsertText) !== normLines(rawText)
       );
-      if (!inserted || failedClear || failedReplace || (hasVisiblePromptText(rawText) && (!hasVisiblePromptText(afterInsertText) || onlyPlaceholder))) {
+      if (!inserted || failedClear || failedInsertOrReplace || (expectedNonEmpty && (!hasVisiblePromptText(afterInsertText) || onlyPlaceholder))) {
         applyFallbackNodes();
+        usedFallback = true;
       }
     } catch (_e) {
       applyFallbackNodes();
+      usedFallback = true;
     }
     if (isQuillEditor && targetEl.classList) {
-      const currentText = getEditableInputText(targetEl);
+      const currentText = readEditableText(targetEl);
       const isEmptyNow = !hasVisiblePromptText(currentText) || (typeof isPlaceholderOnlyInputText === 'function' && isPlaceholderOnlyInputText(targetEl, currentText));
       targetEl.classList.toggle('ql-blank', isEmptyNow);
     }
@@ -3290,18 +3372,28 @@
       const sel = window.getSelection();
       if (sel) {
         const range = document.createRange();
-        range.selectNodeContents(targetEl);
+        const lastChild = targetEl.lastChild;
+        // 末尾の<br>等void要素内部へキャレットが配置されるのを防止
+        const anchorNode = (
+          lastChild &&
+          (lastChild.nodeType === 3 || (lastChild.nodeType === 1 && lastChild.tagName !== 'BR'))
+        ) ? lastChild : targetEl;
+        range.selectNodeContents(anchorNode);
         range.collapse(false);
         sel.removeAllRanges();
         sel.addRange(range);
       }
     } catch (_e) {}
+    const syncInputType = !expectedNonEmpty
+      ? 'deleteContentBackward'
+      : (usedFallback && isQuillEditor ? 'insertText' : 'insertFromPaste');
+    const syncData = syncInputType === 'insertText' && rawText.length <= 256 ? rawText : null;
     try {
-      targetEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertFromPaste', data: rawText }));
+      targetEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: syncInputType, data: syncData }));
     } catch (_e) {
-      targetEl.dispatchEvent(new Event('input', { bubbles: true }));
+      targetEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     }
-    targetEl.dispatchEvent(new Event('change', { bubbles: true }));
+    targetEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
     return true;
   }
 
@@ -7280,6 +7372,122 @@
       settled = true;
       if (onDone) onDone(ok, data || null);
     };
+    const resolveExecuteFallbackInputElement = () => {
+      const finders = [
+        typeof findAutoRunPromptInputElement === 'function' ? findAutoRunPromptInputElement : null,
+        typeof findPromptInputElement === 'function' ? findPromptInputElement : null,
+        typeof findPromptInput === 'function' ? findPromptInput : null,
+      ];
+      for (const finder of finders) {
+        if (!finder) continue;
+        try {
+          const found = finder();
+          const resolved = typeof resolvePromptEditableTarget === 'function'
+            ? resolvePromptEditableTarget(found)
+            : found;
+          if (resolved && resolved.isConnected && (typeof isElementVisible !== 'function' || isElementVisible(resolved))) {
+            return resolved;
+          }
+        } catch (_e) {}
+      }
+      const excludedSelector = 'ms-chat-turn, model-response, user-query, ms-system-instructions, [data-aiskel-ui="true"]';
+      const selectors = [
+        'rich-textarea .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
+        '.ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
+        '.ql-editor[role="textbox"]:not([contenteditable="false"]):not(.ql-clipboard)',
+        'textarea[aria-label*="prompt" i]:not([disabled]):not([readonly])',
+        'textarea[placeholder*="prompt" i]:not([disabled]):not([readonly])',
+        'textarea:not([disabled]):not([readonly])',
+        '[contenteditable]:not([contenteditable="false"])[role="textbox"]:not(.ql-clipboard)',
+      ];
+      for (const sel of selectors) {
+        try {
+          const nodes = document.querySelectorAll(sel);
+          for (const node of nodes) {
+            if (!node || !node.isConnected) continue;
+            if (node.closest && (node.closest('.ql-clipboard') || node.closest(excludedSelector))) continue;
+            if (node.disabled || node.readOnly) continue;
+            if (node.getAttribute && (node.getAttribute('aria-disabled') === 'true' || node.getAttribute('aria-readonly') === 'true')) continue;
+            if (typeof isElementVisible === 'function' && !isElementVisible(node)) continue;
+            const resolved = typeof resolvePromptEditableTarget === 'function'
+              ? resolvePromptEditableTarget(node)
+              : node;
+            if (resolved && resolved.isConnected && (typeof isElementVisible !== 'function' || isElementVisible(resolved))) {
+              return resolved;
+            }
+          }
+        } catch (_e) {}
+      }
+      return null;
+    };
+    const isExecuteFallbackTargetEmpty = (inputEl) => {
+      if (typeof isPromptInputEmpty === 'function') {
+        return isPromptInputEmpty(inputEl);
+      }
+      const curText = typeof getEditableInputText === 'function'
+        ? getEditableInputText(inputEl)
+        : (typeof inputEl.value === 'string' ? inputEl.value : (inputEl.textContent || ''));
+      const onlyPh = typeof isPlaceholderOnlyInputText === 'function' && isPlaceholderOnlyInputText(inputEl, curText);
+      return !String(curText || '').trim() || onlyPh;
+    };
+    const tryExecuteFallbackDomPaste = (pasteText) => {
+      if (typeof isInferring === 'function' && isInferring()) return false;
+      if (
+        typeof isThreadLocationCompatible === 'function' &&
+        payload &&
+        payload.source_url &&
+        !isThreadLocationCompatible(payload.source_url, window.location.href)
+      ) {
+        return false;
+      }
+      const inputEl = resolveExecuteFallbackInputElement();
+      const pasteFn = typeof pastePromptValue === 'function'
+        ? pastePromptValue
+        : (typeof pasteTextIntoPromptInput === 'function' ? pasteTextIntoPromptInput : null);
+      if (!inputEl || !pasteFn) return false;
+      // 既存の下書きや添付チップを上書き破壊しないよう空欄時のみDOM貼り付けを行う
+      if (!isExecuteFallbackTargetEmpty(inputEl)) return false;
+      try {
+        if (!pasteFn(inputEl, pasteText)) return false;
+        if (typeof isHandoffTextPresent === 'function') {
+          const afterText = typeof getEditableInputText === 'function'
+            ? getEditableInputText(inputEl)
+            : (typeof inputEl.value === 'string' ? inputEl.value : (inputEl.textContent || ''));
+          return isHandoffTextPresent(afterText, pasteText);
+        }
+        return true;
+      } catch (_e) {
+        return false;
+      }
+    };
+    const tryExecuteFallbackClipboardCopy = (pasteText) => {
+      const execCopyFallback = () => {
+        try {
+          if (!document.body || typeof document.execCommand !== 'function') return;
+          const prevFocus = document.activeElement;
+          const ta = document.createElement('textarea');
+          ta.value = pasteText;
+          ta.setAttribute('readonly', '');
+          ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            document.execCommand('copy');
+          } catch (_e) {}
+          ta.remove();
+          if (prevFocus && typeof prevFocus.focus === 'function') {
+            try { prevFocus.focus({ preventScroll: true }); } catch (_e) {}
+          }
+        } catch (_e) {}
+      };
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(pasteText).catch(execCopyFallback);
+          return;
+        }
+      } catch (_e) {}
+      execCopyFallback();
+    };
     try {
       chrome.runtime.sendMessage({ type: 'AISKEL_EXECUTE', payload }, (res) => {
         if (!isMonitoringActive()) {
@@ -7294,16 +7502,55 @@
         }
         const data = res.data || {};
         const succeeded = Boolean(data.ok);
+        const canFallbackPaste = Boolean(
+          !data.pasted &&
+          !data.skipped &&
+          !data.no_paste &&
+          !data.paste_disabled &&
+          res.status !== 409 &&
+          typeof data.paste_text === 'string' &&
+          data.paste_text.length > 0
+        );
+        if (canFallbackPaste) {
+          // macOS等でOS側貼り付けがスキップ・失敗した場合にブラウザDOM直接貼付へフォールバック
+          if (tryExecuteFallbackDomPaste(data.paste_text)) {
+            if (typeof pasteEventSeq === 'number') pasteEventSeq += 1;
+            data.pasted = true;
+            data.dom_pasted = true;
+            if (!data.paste_method) data.paste_method = 'dom_fallback';
+            // OS貼付失敗時はサーバー応答のauto_run系フラグがfalse固定のためクライアント同期状態から補完
+            const allowFallbackAutoRun = Boolean(
+              data.auto_run_allowed || (typeof autoRunAllowed === 'boolean' && autoRunAllowed)
+            );
+            if (allowFallbackAutoRun) {
+              data.auto_run_allowed = true;
+              const isAutoTabNow = Boolean(
+                typeof bindingState === 'object' && bindingState && bindingState.isAutoGeneratedTab
+              );
+              const serverDefaultNow = Boolean(
+                typeof autoRunServerDefault === 'boolean' && autoRunServerDefault
+              );
+              data.auto_run = Boolean(data.auto_run || serverDefaultNow || isAutoTabNow);
+            }
+          } else if (!data.ok && document.hasFocus()) {
+            tryExecuteFallbackClipboardCopy(data.paste_text);
+          }
+        }
         finish(succeeded, data);
         if (data.ok && data.skipped) return;
+        const copyFallbackText = typeof data.paste_text === 'string' && data.paste_text.length > 0 ? data.paste_text : '';
         if (data.ok) {
           if (data.pasted) {
             clearErrorPanel();
-            showToast('aiskel 自動実行完了: ' + (data.command || ''), false);
+            showToast(
+              (data.dom_pasted ? 'aiskel 自動実行完了 (ブラウザ貼付): ' : 'aiskel 自動実行完了: ') + (data.command || ''),
+              false
+            );
           } else if (data.paste_reason) {
             reportBridgeError(
               'aiskel 自動貼り付けスキップ',
-              data.paste_reason + '\nコマンド: ' + (data.command || '')
+              data.paste_reason + '\nコマンド: ' + (data.command || ''),
+              copyFallbackText
             );
           } else {
             showToast('aiskel 自動実行完了: ' + (data.command || ''), false);
@@ -7320,7 +7567,7 @@
           const reasonParts = [data.message || res.error || ('HTTP ' + res.status)];
           if (data.paste_reason) reasonParts.push('貼付失敗: ' + data.paste_reason);
           if (data.command) reasonParts.push('コマンド: ' + data.command);
-          reportBridgeError('aiskel 実行エラー', reasonParts.join('\n'));
+          reportBridgeError('aiskel 実行エラー', reasonParts.join('\n'), copyFallbackText);
         }
       });
     } catch (err) {
@@ -7350,6 +7597,94 @@
         payload.tab_id = localTabId;
       }
     }
+    const tryDomShortcutSubmitFallback = (errMsg) => {
+      if (!isMonitoringActive() || (typeof isInferring === 'function' && isInferring())) {
+        if (onDone) onDone(false, errMsg);
+        return;
+      }
+      if (!document.hasFocus() || document.visibilityState !== 'visible') {
+        if (onDone) onDone(false, errMsg);
+        return;
+      }
+      const activeFallback = (
+        document.activeElement &&
+        typeof isEditableInputElement === 'function' &&
+        isEditableInputElement(document.activeElement)
+      ) ? document.activeElement : null;
+      const rawEl = (
+        (typeof findAutoRunPromptInputElement === 'function' && findAutoRunPromptInputElement()) ||
+        (typeof findPromptInputElement === 'function' && findPromptInputElement()) ||
+        activeFallback
+      );
+      const inputEl = typeof resolvePromptEditableTarget === 'function'
+        ? resolvePromptEditableTarget(rawEl)
+        : rawEl;
+      if (
+        !inputEl ||
+        !inputEl.isConnected ||
+        (inputEl.closest && inputEl.closest('[data-aiskel-ui="true"]')) ||
+        (typeof isPromptInputEmpty === 'function' && isPromptInputEmpty(inputEl))
+      ) {
+        if (onDone) onDone(false, errMsg);
+        return;
+      }
+      const preUserTurnCount = typeof getTurnContext === 'function' ? getTurnContext().userTurnCount : 0;
+      const navPlatform = (typeof navigator !== 'undefined' && ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent)) || '';
+      const isMac = /mac/i.test(navPlatform);
+      const isGemini = typeof isGeminiAutoRunContext === 'function'
+        ? isGeminiAutoRunContext()
+        : (typeof isGeminiRunPromptContext === 'function' && isGeminiRunPromptContext());
+      const keyInit = {
+        key: 'Enter',
+        code: 'Enter',
+        keyCode: 13,
+        which: 13,
+        charCode: 13,
+        view: typeof window !== 'undefined' ? window : undefined,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      };
+      if (!isGemini) {
+        const prefersCtrlOnMac = isMac &&
+          !document.querySelector('ms-run-button button.cmd-enter-submits, ms-run-button button.meta-enter-submits') &&
+          Boolean(document.querySelector('ms-run-button button.ctrl-enter-submits'));
+        if (isMac && !prefersCtrlOnMac) keyInit.metaKey = true;
+        else keyInit.ctrlKey = true;
+      }
+      try {
+        if (typeof inputEl.focus === 'function') {
+          try { inputEl.focus({ preventScroll: true }); } catch (_e) { inputEl.focus(); }
+        }
+        const downNotCanceled = inputEl.dispatchEvent(new KeyboardEvent('keydown', keyInit));
+        if (downNotCanceled) {
+          inputEl.dispatchEvent(new KeyboardEvent('keypress', keyInit));
+        }
+        inputEl.dispatchEvent(new KeyboardEvent('keyup', keyInit));
+      } catch (_e) {
+        if (onDone) onDone(false, errMsg);
+        return;
+      }
+      window.setTimeout(() => {
+        if (!isMonitoringActive()) {
+          if (onDone) onDone(false, 'タブが未紐づけのため送信を中止しました');
+          return;
+        }
+        const runBtnNow = typeof findPromptRunButton === 'function' ? findPromptRunButton() : null;
+        const started = Boolean(
+          (typeof isInferring === 'function' && isInferring()) ||
+          (isGemini && typeof hasGeminiComposerStopSignal === 'function' && hasGeminiComposerStopSignal()) ||
+          (runBtnNow && typeof hasRunButtonStopSignal === 'function' && hasRunButtonStopSignal(runBtnNow)) ||
+          (typeof getTurnContext === 'function' && getTurnContext().userTurnCount > preUserTurnCount) ||
+          (inputEl.isConnected && typeof isPromptInputEmpty === 'function' && isPromptInputEmpty(inputEl))
+        );
+        if (started) {
+          if (onDone) onDone(true, 'ブラウザショートカット送信を実行しました');
+          return;
+        }
+        if (onDone) onDone(false, errMsg);
+      }, 350);
+    };
     try {
       chrome.runtime.sendMessage({ type: 'AISKEL_TRIGGER_RUN', payload }, (res) => {
         if (!isMonitoringActive()) {
@@ -7357,11 +7692,22 @@
           return;
         }
         if (chrome.runtime.lastError || !res || !res.reachable) {
-          if (onDone) onDone(false, (chrome.runtime.lastError && chrome.runtime.lastError.message) || 'ブリッジ通信失敗');
+          const errMsg = (chrome.runtime.lastError && chrome.runtime.lastError.message) || 'ブリッジ通信失敗';
+          tryDomShortcutSubmitFallback(errMsg);
           return;
         }
         const data = res.data || {};
-        if (onDone) onDone(Boolean(data.ok), String(data.message || res.error || ''));
+        if (data.ok) {
+          if (onDone) onDone(true, String(data.message || ''));
+          return;
+        }
+        const errMsg = String(data.message || res.error || '');
+        if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 409) {
+          if (onDone) onDone(false, errMsg);
+          return;
+        }
+        // macOSのOS権限不足等で/api/trigger_runが失敗した場合にプラットフォーム別DOMショートカットを試行
+        tryDomShortcutSubmitFallback(errMsg);
       });
     } catch (err) {
       if (onDone) onDone(false, String(err));

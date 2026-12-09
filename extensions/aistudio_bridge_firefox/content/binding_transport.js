@@ -349,25 +349,57 @@
   };
 
   function resolveBridgePasteInputElement() {
-    const finder = typeof ns.findPromptInput === 'function'
-      ? ns.findPromptInput
-      : (typeof globalScope.findPromptInput === 'function' ? globalScope.findPromptInput : null);
-    if (finder) {
-      const found = finder();
-      if (found) return found;
+    const resolveTarget = typeof ns.resolvePromptEditableTarget === 'function'
+      ? ns.resolvePromptEditableTarget
+      : (typeof globalScope.resolvePromptEditableTarget === 'function' ? globalScope.resolvePromptEditableTarget : null);
+    const checkVisible = typeof ns.isElementVisible === 'function'
+      ? ns.isElementVisible
+      : (typeof globalScope.isElementVisible === 'function' ? globalScope.isElementVisible : null);
+    const directFinders = [
+      typeof ns.findAutoRunPromptInputElement === 'function'
+        ? ns.findAutoRunPromptInputElement
+        : (typeof globalScope.findAutoRunPromptInputElement === 'function' ? globalScope.findAutoRunPromptInputElement : null),
+      typeof ns.findPromptInputElement === 'function'
+        ? ns.findPromptInputElement
+        : (typeof globalScope.findPromptInputElement === 'function' ? globalScope.findPromptInputElement : null),
+      typeof ns.findPromptInput === 'function'
+        ? ns.findPromptInput
+        : (typeof globalScope.findPromptInput === 'function' ? globalScope.findPromptInput : null),
+    ];
+    for (const finder of directFinders) {
+      if (!finder) continue;
+      try {
+        const found = finder();
+        const resolved = resolveTarget ? resolveTarget(found) : found;
+        if (resolved && resolved.isConnected && (!checkVisible || checkVisible(resolved))) {
+          return resolved;
+        }
+      } catch (_e) {}
     }
+    const excludedSelector = 'ms-chat-turn, model-response, user-query, ms-system-instructions, [data-aiskel-ui="true"]';
     const selectors = [
-      'rich-textarea .ql-editor[contenteditable="true"]:not(.ql-clipboard)',
-      '.ql-editor[contenteditable="true"]:not(.ql-clipboard)',
-      'textarea[aria-label*="prompt" i]',
-      'textarea[placeholder*="prompt" i]',
+      'rich-textarea .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
+      '.ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
+      '.ql-editor[role="textbox"]:not([contenteditable="false"]):not(.ql-clipboard)',
+      'textarea[aria-label*="prompt" i]:not([disabled]):not([readonly])',
+      'textarea[placeholder*="prompt" i]:not([disabled]):not([readonly])',
       'textarea:not([disabled]):not([readonly])',
-      '[contenteditable="true"][role="textbox"]:not(.ql-clipboard)',
+      '[contenteditable]:not([contenteditable="false"])[role="textbox"]:not(.ql-clipboard)',
     ];
     for (const sel of selectors) {
       try {
-        const el = document.querySelector(sel);
-        if (el && el.isConnected) return el;
+        const nodes = document.querySelectorAll(sel);
+        for (const node of nodes) {
+          if (!node || !node.isConnected) continue;
+          if (node.closest && (node.closest('.ql-clipboard') || node.closest(excludedSelector))) continue;
+          if (node.disabled || node.readOnly) continue;
+          if (node.getAttribute && (node.getAttribute('aria-disabled') === 'true' || node.getAttribute('aria-readonly') === 'true')) continue;
+          if (checkVisible && !checkVisible(node)) continue;
+          const resolved = resolveTarget ? resolveTarget(node) : node;
+          if (resolved && resolved.isConnected && (!checkVisible || checkVisible(resolved))) {
+            return resolved;
+          }
+        }
       } catch (_e) {}
     }
     return null;
@@ -385,9 +417,13 @@
     const tryPaste = () => {
       attempt += 1;
       const inputEl = resolveBridgePasteInputElement();
-      const pasteFn = typeof ns.pasteTextIntoPromptInput === 'function'
-        ? ns.pasteTextIntoPromptInput
-        : (typeof globalScope.pasteTextIntoPromptInput === 'function' ? globalScope.pasteTextIntoPromptInput : null);
+      const pasteFn = typeof ns.pastePromptValue === 'function'
+        ? ns.pastePromptValue
+        : (typeof globalScope.pastePromptValue === 'function'
+          ? globalScope.pastePromptValue
+          : (typeof ns.pasteTextIntoPromptInput === 'function'
+            ? ns.pasteTextIntoPromptInput
+            : (typeof globalScope.pasteTextIntoPromptInput === 'function' ? globalScope.pasteTextIntoPromptInput : null)));
       if (inputEl && pasteFn) {
         // ブリッジ経由の貼り付けは既存autorunと競合しないようDOM反映のみ行い自動送信しない
         const pasted = Boolean(pasteFn(inputEl, text));

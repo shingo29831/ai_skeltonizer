@@ -14,7 +14,7 @@ if (message.type === 'AISKEL_EXECUTE') {
     bridgeRequest('/api/execute', 'POST', payload)
       .then((res) => {
         finishCommand();
-        if (res && res.connected && res.data && (res.data.has_pending_paste || res.data.pasted)) {
+        if (res && res.reachable && res.data && (res.data.has_pending_paste || res.data.pasted)) {
           drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || payload.tab_id || '');
         }
         sendResponse(res);
