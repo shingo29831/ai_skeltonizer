@@ -11,7 +11,11 @@ from ..config import (
     WRITE_PATHS_SAMPLE_FILENAME,
     SkeletonConfig,
 )
-from ..meta_config import load_slide_paths_from_meta
+from ..meta_config import (
+    DEFAULT_SUMMARY_CACHE_DIR_NAME,
+    DEFAULT_SUMMARY_CACHE_REL_PATH,
+    load_slide_paths_from_meta,
+)
 from .aistudio_prompt_loader import get_meta_prompt_relative_paths
 from .bundle_builder import TokenStats, build_bundle_file
 from .token_counter import estimate_tokens
@@ -74,6 +78,7 @@ class ProjectSyncer:
             *DENIED_WRITE_PATH_TXT_FILES,
         }
         protected_rel_paths: Set[str] = set(get_meta_prompt_relative_paths())
+        protected_rel_paths.add(DEFAULT_SUMMARY_CACHE_REL_PATH)
 
         # なぜ必要か: カスタム配置のスライドJSON/HTMLが同期時に誤削除されるのを防ぐため
         try:
@@ -116,6 +121,8 @@ class ProjectSyncer:
                 if (
                     dest_path.name in protected_filenames
                     or rel_path in protected_rel_paths
+                    or rel_path == DEFAULT_SUMMARY_CACHE_DIR_NAME
+                    or rel_path.startswith(f"{DEFAULT_SUMMARY_CACHE_DIR_NAME}/")
                     or dest_path.name.startswith("architecture_bundle")
                     or dest_path.name.startswith("directory_index")
                     or dest_path.name.startswith("phase")
