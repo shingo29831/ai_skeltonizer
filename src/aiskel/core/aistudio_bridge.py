@@ -364,6 +364,8 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
         allow_rename: Optional[bool] = None,
         config_infer_target: Optional[str] = None,
         organize_options: Optional[OrganizeOptions] = None,
+        is_organize_mode: bool = False,
+        force_reverify: bool = False,
     ) -> Tuple[int, Dict[str, object]]:
         kwargs: Dict[str, object] = {
             "req_tab_id": req_tab_id,
@@ -379,6 +381,10 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
         }
         if organize_options is not None:
             kwargs["organize_options"] = organize_options
+        if is_organize_mode:
+            kwargs["is_organize_mode"] = True
+        if force_reverify:
+            kwargs["force_reverify"] = True
         return _run_terminal_auto_apply_impl(self, **kwargs)
 
     def begin_terminal_apply(self) -> None:

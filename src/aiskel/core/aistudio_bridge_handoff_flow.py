@@ -15,7 +15,10 @@ from .aistudio_bridge_types import (
     normalize_new_chat_url,
     resolve_bridge_allow_reorganize,
 )
-from .aistudio_discovery_handoff import advance_next_discovery_task_handoff
+from .aistudio_discovery_handoff import (
+    advance_next_discovery_task_handoff,
+    should_advance_discovery_task_for_tab,
+)
 from .aistudio_handoff import HandoffKind
 from .aistudio_prompts import (
     PATCH_HANDOFF_STOP_SIGNAL,
@@ -124,6 +127,8 @@ def _handle_stop_without_patch(
     is_organize_mode: bool = False,
     response_text: str = "",
     turn_id: str = "",
+    force_reverify: bool = False,
+    organize_options: Optional[OrganizeOptions] = None,
 ) -> Tuple[int, Dict[str, object]]:
     tab_mode = (
         bridge._handoff_manager.get_tab_mode(req_tab_id)
@@ -131,21 +136,28 @@ def _handle_stop_without_patch(
         else None
     )
     next_task_info: Dict[str, object] = {}
-    if (
-        not config_infer_target
-        and not is_organize_mode
-        and allow_rename is None
-        and tab_mode == HandoffKind.DISCOVERY.value
+    if should_advance_discovery_task_for_tab(
+        bridge,
+        tab_id=req_tab_id,
+        tab_mode=tab_mode,
+        is_organize_mode=is_organize_mode,
+        allow_rename=allow_rename,
+        config_infer_target=config_infer_target,
+        organize_options=organize_options,
+        force_reverify=force_reverify,
+        response_text=response_text,
     ):
         try:
-            next_task_info = advance_next_discovery_task_handoff(
-                bridge,
-                source_tab_id=req_tab_id,
-                prev_apply_message="変更なし完了（完了合図検知）",
-                prev_test_failed=False,
-                store_pending_external=False,
-                prev_task_outcome="no_change",
-            )
+            adv_kwargs: Dict[str, Any] = {
+                "source_tab_id": req_tab_id,
+                "prev_apply_message": "変更なし完了（完了合図検知）",
+                "prev_test_failed": False,
+                "store_pending_external": False,
+                "prev_task_outcome": "no_change",
+            }
+            if force_reverify:
+                adv_kwargs["reuse_existing_handoff"] = True
+            next_task_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs)
         except Exception as e:
             next_task_info = {
                 "has_queue": True,
@@ -167,7 +179,7 @@ def _handle_stop_without_patch(
             if hasattr(bridge._handoff_manager, "clear_task_handoff_xml"):
                 bridge._handoff_manager.clear_task_handoff_xml(req_tab_id)
         clear_recovery_stop_safe(bridge, req_tab_id)
-        if dedup_key:
+        if dedup_key and dedup_key not in bridge._recent_keys:
             bridge._recent_keys.append(dedup_key)
     else:
         err_text = str(next_task_info["error"])
@@ -254,6 +266,8 @@ def _handle_auto_tab_limit_reached(
     config_infer_target: Optional[str],
     dedup_key: str,
     organize_options: Optional[OrganizeOptions] = None,
+    is_organize_mode: bool = False,
+    force_reverify: bool = False,
 ) -> Tuple[int, Dict[str, object]]:
     if ignored_self_stop:
         timestamp = datetime.now().strftime("%H:%M:%S")
@@ -274,9 +288,17 @@ def _handle_auto_tab_limit_reached(
         "allow_rename": allow_rename,
         "config_infer_target": config_infer_target,
     }
+    if is_organize_mode:
+        apply_kwargs["is_organize_mode"] = True
     if organize_options is not None:
         apply_kwargs["organize_options"] = organize_options
-    status_code, body = bridge._run_terminal_auto_apply(**apply_kwargs)
+    if force_reverify:
+        try:
+            status_code, body = bridge._run_terminal_auto_apply(**apply_kwargs, force_reverify=True)
+        except TypeError:
+            status_code, body = bridge._run_terminal_auto_apply(**apply_kwargs)
+    else:
+        status_code, body = bridge._run_terminal_auto_apply(**apply_kwargs)
     body["self_stop_ignored"] = ignored_self_stop
     if body.get("next_task_error"):
         mark_stopped_fn = getattr(bridge._handoff_manager, "mark_discovery_task_stopped", None)
@@ -287,7 +309,7 @@ def _handle_auto_tab_limit_reached(
                 tab_id=req_tab_id,
                 reason=f"next_task_handoff_error: {body['next_task_error']}",
             )
-    if dedup_key and not body.get("next_task_error"):
+    if dedup_key and not body.get("next_task_error") and dedup_key not in bridge._recent_keys:
         bridge._recent_keys.append(dedup_key)
     return status_code, body
 

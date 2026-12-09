@@ -3,13 +3,14 @@ from datetime import datetime
 from http import HTTPStatus
 from typing import Any, Dict, Tuple
 
+from .aistudio_bridge_handoff_apply import resolve_organize_options_policy
 from .aistudio_bridge_prompts import analyze_code_block_stop_response
 from .aistudio_bridge_state import sync_latest_discovery_queue
-from .aistudio_bridge_types import BridgeStopReason
 from .aistudio_command import extract_aiskel_copy_commands
 from .aistudio_discovery_handoff import (
     advance_next_discovery_task_handoff,
     capture_task_handoff_xml_from_response,
+    should_advance_discovery_task_for_tab,
 )
 from .aistudio_handoff.text import (
     extract_discovery_tasks,
@@ -23,16 +24,18 @@ from .aistudio_no_patch_helpers import (
     NON_DISCOVERY_TASK_MODES,
     VALID_NO_PATCH_MODES,
     _DISCOVERY_TASK_TAG_RE,
+    _append_recent_key_once,
     _attach_next_task_fields,
     _build_no_patch_retry_report,
     _clear_recovery_stop_safe,
     _clear_tab_task_state,
+    _handle_no_patch_completion_mode,
+    _handle_no_patch_exhausted,
     _is_organize_task_context,
     _record_recovery_stop_safe,
     _resolve_no_patch_config_target,
     _resolve_no_patch_organize_policy,
 )
-from .aistudio_prompts import NO_OUTPUT_STOP_SIGNAL, PATCH_HANDOFF_STOP_SIGNAL
 
 __all__ = [
     "DEFAULT_NO_PATCH_MAX_RETRIES",
@@ -108,6 +111,7 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
     has_apply_command_mention = payload.get("has_apply_command_mention") is True
     allow_advance_on_exhausted = payload.get("allow_advance_on_exhausted") is True
     store_pending_external = payload.get("store_pending_external") is True
+    force_reverify = (payload.get("force") is True) or (payload.get("reverify") is True)
     turn_id = str(payload.get("turn_id") or "").strip()
     dedup_key = f"NO_PATCH::{req_tab_id}::{effective_mode}::{turn_id}" if turn_id else ""
 
@@ -131,7 +135,7 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                     "message": "応答テキストに探索ディレクティブ(<dirs>)が含まれているため /api/handoff を使用してください",
                 }
 
-        if dedup_key and dedup_key in bridge._recent_keys:
+        if (not force_reverify) and dedup_key and dedup_key in bridge._recent_keys:
             return int(HTTPStatus.OK), {
                 "ok": True,
                 "skipped": True,
@@ -139,9 +143,16 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 "message": "同一ターンの未出力完了通知は処理済みのためスキップしました",
             }
 
+        resolved_organize_opts, org_err = resolve_organize_options_policy(bridge, payload, req_tab_id)
+        if org_err is not None:
+            return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": org_err}
         is_organize_mode, allow_rename = _resolve_no_patch_organize_policy(bridge, payload, req_tab_id)
+        if is_organize_mode and allow_rename is None and resolved_organize_opts is not None:
+            allow_rename = resolved_organize_opts.allow_rename
         if is_organize_mode and allow_rename is not None and req_tab_id:
             bridge._handoff_manager.set_tab_organize_policy(req_tab_id, allow_rename)
+        if resolved_organize_opts is not None and req_tab_id and hasattr(bridge._handoff_manager, "set_tab_organize_options"):
+            bridge._handoff_manager.set_tab_organize_options(req_tab_id, resolved_organize_opts)
         config_infer_target = _resolve_no_patch_config_target(bridge, payload, req_tab_id)
         if config_infer_target and req_tab_id:
             bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, config_infer_target)
@@ -151,12 +162,7 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         has_queue = queue is not None
         has_next_task = bool(queue is not None and queue.has_next())
         is_first_stage_discovery = payload.get("discovery_mode") is True
-        tab_organize_opts = (
-            bridge._handoff_manager.get_tab_organize_options(req_tab_id)
-            if req_tab_id and hasattr(bridge._handoff_manager, "get_tab_organize_options")
-            else None
-        )
-        is_auto_organize_tab = (tab_mode is None) and (tab_organize_opts is not None)
+        is_auto_organize_tab = (tab_mode is None) and (resolved_organize_opts is not None)
         is_discovery_tab_eligible = (
             (tab_mode not in NON_DISCOVERY_TASK_MODES)
             and (not is_organize_mode)
@@ -171,8 +177,7 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             if req_tab_id and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
                 bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
             _clear_recovery_stop_safe(bridge, req_tab_id)
-            if dedup_key:
-                bridge._recent_keys.append(dedup_key)
+            _append_recent_key_once(bridge, dedup_key)
             timestamp = datetime.now().strftime("%H:%M:%S")
             print(
                 f"\n[{timestamp}] ✅ 1度目探索の終了合図を検知 -> タスク分割を行わず正常終了しました",
@@ -192,133 +197,49 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             }
 
         if effective_mode in ("no_change", "skip"):
-            if effective_mode == "no_change" and pending_patch:
-                return int(HTTPStatus.BAD_REQUEST), {
-                    "ok": False,
-                    "message": "保留中の適用対象パッチが存在するため、完了合図の適用には /api/handoff を使用してください",
-                }
-
-            if (
-                has_queue
-                and is_discovery_tab_eligible
-                and (tab_mode == HandoffKind.DISCOVERY.value or raw_mode in ("no_change", "skip"))
-            ):
-                outcome_kind = "skipped" if effective_mode == "skip" else "no_change"
-                if outcome_kind != "skipped" and response_text.strip():
-                    capture_task_handoff_xml_from_response(
-                        bridge,
-                        tab_id=req_tab_id,
-                        response_text=response_text,
-                    )
-                prev_msg = "タスクをスキップしました" if outcome_kind == "skipped" else "変更なし完了（パッチ出力なし）"
-                next_info = advance_next_discovery_task_handoff(
-                    bridge,
-                    source_tab_id=req_tab_id,
-                    prev_apply_message=prev_msg,
-                    prev_test_failed=False,
-                    store_pending_external=store_pending_external,
-                    prev_task_outcome=outcome_kind,
-                )
-                has_error = bool(next_info.get("error"))
-                if not has_error:
-                    _clear_tab_task_state(bridge, req_tab_id)
-                    _clear_recovery_stop_safe(bridge, req_tab_id)
-                    if effective_mode == "skip" and pending_patch:
-                        bridge._handoff_manager.consume_detected_patch(req_tab_id, pending_patch)
-                    if dedup_key:
-                        bridge._recent_keys.append(dedup_key)
-                else:
-                    _record_recovery_stop_safe(
-                        bridge,
-                        tab_id=req_tab_id,
-                        reason=BridgeStopReason.HANDOFF_ERROR.value,
-                        message=f"次タスク引き継ぎに失敗しました: {next_info.get('error', '')}",
-                        detail=str(next_info.get("error") or ""),
-                        response_text=response_text,
-                        tab_mode=tab_mode or "",
-                        turn_id=turn_id,
-                        can_skip_task=True,
-                        has_pending_patch=bool(pending_patch),
-                    )
-                action = (
-                    "advanced"
-                    if next_info.get("advanced")
-                    else ("completed" if next_info.get("all_tasks_completed") else "error")
-                )
-                resp_body: Dict[str, object] = {
-                    "ok": True,
-                    "action": action,
-                    "should_retry": False,
-                    "exhausted": False,
-                    "has_queue": True,
-                    "no_change_completed": (not has_error) and (outcome_kind == "no_change"),
-                    "task_skipped": (not has_error) and (outcome_kind == "skipped"),
-                    "stop_signal_detected": stop_signal_detected,
-                    "next_task_handoff": bool(next_info.get("advanced")),
-                    "all_tasks_completed": bool(next_info.get("all_tasks_completed")),
-                    "message": (
-                        f"タスク {next_info.get('task_index')}/{next_info.get('total_tasks')} へ進行します"
-                        if next_info.get("advanced")
-                        else (
-                            f"分割タスク全 {next_info.get('total_tasks')} 件が完了しました"
-                            if next_info.get("all_tasks_completed")
-                            else f"次タスク引き継ぎに失敗しました: {next_info.get('error', '')}"
-                        )
-                    ),
-                }
-                _attach_next_task_fields(resp_body, next_info)
-                return int(HTTPStatus.OK), resp_body
-
-            _clear_tab_task_state(bridge, req_tab_id)
-            _clear_recovery_stop_safe(bridge, req_tab_id)
-            if effective_mode == "skip" and pending_patch:
-                bridge._handoff_manager.consume_detected_patch(req_tab_id, pending_patch)
-            if dedup_key:
-                bridge._recent_keys.append(dedup_key)
-            # 自動整理中の変更不要応答は全体停止ではなく1ファイル完了として次へ継続させる
-            if _is_organize_task_context(
+            can_advance_discovery = is_discovery_tab_eligible and should_advance_discovery_task_for_tab(
+                bridge,
+                tab_id=req_tab_id,
                 tab_mode=tab_mode,
                 is_organize_mode=is_organize_mode,
-                tab_organize_opts=tab_organize_opts,
+                allow_rename=allow_rename,
+                config_infer_target=config_infer_target,
+                organize_options=resolved_organize_opts,
+                is_first_stage_discovery=is_first_stage_discovery,
+                force_reverify=force_reverify,
+                raw_mode=raw_mode,
+                response_text=response_text,
+            )
+            return _handle_no_patch_completion_mode(
+                bridge,
                 payload=payload,
-            ):
-                outcome_kind = "skipped" if effective_mode == "skip" else "no_change"
-                timestamp = datetime.now().strftime("%H:%M:%S")
-                print(
-                    f"\n[{timestamp}] ✅ 自動整理タスク1件を変更なし完了（{outcome_kind}）-> 次の対象へ継続可能",
-                    flush=True,
-                )
-                return int(HTTPStatus.OK), {
-                    "ok": True,
-                    "action": "organize_task_completed",
-                    "skipped": False,
-                    "should_retry": False,
-                    "exhausted": False,
-                    "has_queue": has_queue,
-                    "organize_mode": True,
-                    "continue_auto_organize": True,
-                    "no_change_completed": outcome_kind == "no_change",
-                    "task_skipped": outcome_kind == "skipped",
-                    "stop_signal_detected": stop_signal_detected,
-                    "has_apply_command_mention": has_apply_command_mention,
-                    "tab_mode": tab_mode or HandoffKind.DIR_ORGANIZE.value,
-                    "message": (
-                        "自動整理タスクをスキップしました（次の対象へ継続します）"
-                        if outcome_kind == "skipped"
-                        else "変更不要のため自動整理タスク1件を完了しました（次の対象へ継続します）"
-                    ),
-                }
-            return int(HTTPStatus.OK), {
-                "ok": True,
-                "action": "no_op",
-                "skipped": True,
-                "should_retry": False,
-                "exhausted": False,
-                "has_queue": has_queue,
-                "stop_signal_detected": stop_signal_detected,
-                "has_apply_command_mention": has_apply_command_mention,
-                "message": "待機中の次タスクがないためスキップしました",
-            }
+                req_tab_id=req_tab_id,
+                effective_mode=effective_mode,
+                tab_mode=tab_mode,
+                pending_patch=pending_patch,
+                has_queue=has_queue,
+                can_advance_discovery=can_advance_discovery,
+                is_organize_mode=is_organize_mode,
+                tab_organize_opts=resolved_organize_opts,
+                response_text=response_text,
+                stop_signal_detected=stop_signal_detected,
+                has_apply_command_mention=has_apply_command_mention,
+                store_pending_external=store_pending_external,
+                turn_id=turn_id,
+                dedup_key=dedup_key,
+                force_reverify=force_reverify,
+                advance_fn=advance_next_discovery_task_handoff,
+                capture_fn=capture_task_handoff_xml_from_response,
+            )
+
+        if force_reverify:
+            # 再検証時は既存の停止状態を解除し、上限到達済みカウンタもリセットして再出力要求へ復帰させる
+            _clear_recovery_stop_safe(bridge, req_tab_id)
+            get_retries_fn = getattr(bridge._handoff_manager, "get_no_patch_retries", None)
+            cur_retries = get_retries_fn(req_tab_id) if callable(get_retries_fn) else 0
+            if max_retries > 0 and cur_retries >= max_retries:
+                if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
+                    bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
 
         retry_count = (
             bridge._handoff_manager.increment_no_patch_retries(req_tab_id)
@@ -344,8 +265,7 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             analysis=analysis,
         )
         if retry_count <= max_retries:
-            if dedup_key:
-                bridge._recent_keys.append(dedup_key)
+            _append_recent_key_once(bridge, dedup_key)
             timestamp = datetime.now().strftime("%H:%M:%S")
             if is_first_stage_discovery:
                 detect_label = "1度目探索タスク(<task>/<dirs>)未出力"
@@ -380,121 +300,26 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 "message": f"{detect_label}のため再出力を要求します ({retry_count}/{max_retries})",
             }
 
-        if allow_advance_on_exhausted and has_queue and is_discovery_tab_eligible:
-            next_info = advance_next_discovery_task_handoff(
-                bridge,
-                source_tab_id=req_tab_id,
-                prev_apply_message="コードブロック未出力スキップ（再試行上限到達）",
-                prev_test_failed=False,
-                store_pending_external=store_pending_external,
-                prev_task_outcome="skipped",
-            )
-            has_error = bool(next_info.get("error"))
-            if not has_error:
-                _clear_tab_task_state(bridge, req_tab_id)
-                _clear_recovery_stop_safe(bridge, req_tab_id)
-                if pending_patch:
-                    bridge._handoff_manager.consume_detected_patch(req_tab_id, pending_patch)
-                if dedup_key:
-                    bridge._recent_keys.append(dedup_key)
-            else:
-                _record_recovery_stop_safe(
-                    bridge,
-                    tab_id=req_tab_id,
-                    reason=BridgeStopReason.HANDOFF_ERROR.value,
-                    message=f"次タスク引き継ぎに失敗しました: {next_info.get('error', '')}",
-                    detail=str(next_info.get("error") or ""),
-                    response_text=response_text,
-                    retry_prompt=recovery_report,
-                    tab_mode=effective_tab_mode or "",
-                    turn_id=turn_id,
-                    retry_count=retry_count,
-                    max_retries=max_retries,
-                    can_skip_task=True,
-                    has_pending_patch=bool(pending_patch),
-                )
-            action = (
-                "error"
-                if has_error
-                else ("completed" if next_info.get("all_tasks_completed") else "skipped_advance")
-            )
-            resp_body = {
-                "ok": True,
-                "action": action,
-                "should_retry": False,
-                "exhausted": True,
-                "retry_count": retry_count,
-                "max_retries": max_retries,
-                "has_queue": True,
-                "task_skipped": not has_error,
-                "next_task_handoff": bool(next_info.get("advanced")),
-                "all_tasks_completed": bool(next_info.get("all_tasks_completed")),
-                "message": (
-                    f"次タスク引き継ぎに失敗しました: {next_info.get('error', '')}"
-                    if has_error
-                    else "再試行上限に達したため次タスクへ進行しました"
-                ),
-            }
-            _attach_next_task_fields(resp_body, next_info)
-            return int(HTTPStatus.OK), resp_body
-
-        if dedup_key:
-            bridge._recent_keys.append(dedup_key)
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        if is_first_stage_discovery:
-            stop_label = "1度目探索タスク(<task>/<dirs>)未出力"
-            stop_reason = BridgeStopReason.NO_PATCH_EXHAUSTED.value
-        elif analysis.is_truncated:
-            stop_label = "出力途中停止"
-            stop_reason = BridgeStopReason.RESPONSE_TRUNCATED.value
-        elif has_code_blocks or analysis.has_incomplete_patch:
-            stop_label = "コードブロック・パッチ形式不備"
-            stop_reason = BridgeStopReason.CODE_BLOCK_INCOMPLETE.value
-        else:
-            stop_label = "コードブロック・パッチ未出力"
-            stop_reason = BridgeStopReason.NO_PATCH_EXHAUSTED.value
-        stop_message = f"{stop_label}が連続したため自動進行を停止しました（再試行上限 {max_retries} 回到達）"
-        can_skip = has_queue and is_discovery_tab_eligible
-        recovery_state = _record_recovery_stop_safe(
+        return _handle_no_patch_exhausted(
             bridge,
-            tab_id=req_tab_id,
-            reason=stop_reason,
-            message=stop_message,
-            detail=f"retry_count={retry_count}/{max_retries}",
+            req_tab_id=req_tab_id,
+            effective_tab_mode=effective_tab_mode,
+            pending_patch=pending_patch,
+            queue=queue,
+            has_queue=has_queue,
+            has_next_task=has_next_task,
+            is_discovery_tab_eligible=is_discovery_tab_eligible,
+            is_first_stage_discovery=is_first_stage_discovery,
+            allow_advance_on_exhausted=allow_advance_on_exhausted,
+            store_pending_external=store_pending_external,
+            force_reverify=force_reverify,
+            has_code_blocks=has_code_blocks,
+            analysis=analysis,
+            recovery_report=recovery_report,
             response_text=response_text,
-            retry_prompt=recovery_report,
-            tab_mode=effective_tab_mode or "",
             turn_id=turn_id,
             retry_count=retry_count,
             max_retries=max_retries,
-            can_skip_task=can_skip,
-            has_pending_patch=False if is_first_stage_discovery else bool(pending_patch),
+            dedup_key=dedup_key,
+            advance_fn=advance_next_discovery_task_handoff,
         )
-        print(
-            f"\n[{timestamp}] ✖ {stop_label}が再試行上限 ({max_retries} 回) に達したため自動進行を停止しました",
-            flush=True,
-        )
-        return int(HTTPStatus.OK), {
-            "ok": True,
-            "action": "exhausted",
-            "should_retry": False,
-            "exhausted": True,
-            "retry_count": retry_count,
-            "max_retries": max_retries,
-            "discovery_mode": is_first_stage_discovery,
-            "has_code_blocks": has_code_blocks,
-            "is_truncated": analysis.is_truncated,
-            "has_incomplete_patch": analysis.has_incomplete_patch,
-            "stop_reason": stop_reason,
-            "has_queue": has_queue,
-            "has_next_task": has_next_task,
-            "can_skip_task": can_skip,
-            "has_pending_patch": False if is_first_stage_discovery else bool(pending_patch),
-            "tab_mode": effective_tab_mode or "",
-            "task_index": (queue.current_index + 1) if (queue is not None and is_discovery_tab_eligible) else None,
-            "total_tasks": queue.total_tasks if (queue is not None and is_discovery_tab_eligible) else None,
-            "apply_error_report": "",
-            "retry_prompt": recovery_report,
-            "recovery": recovery_state,
-            "message": stop_message,
-        }

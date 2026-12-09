@@ -1,4 +1,5 @@
 """Module: @role: パッチ出力検知時の応答・要約バンドル統合および新規タブへの引き継ぎ状態管理を担当する。"""
+import hashlib
 import secrets
 import threading
 import time
@@ -48,6 +49,7 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin, _PatchHandoffDiscoveryMixi
         self._discovery_resume_in_progress: bool = False
         self._last_detected_patch: Optional[str] = None
         self._tab_no_patch_retries: "OrderedDict[str, int]" = OrderedDict()
+        self._applied_patches: "OrderedDict[str, float]" = OrderedDict()
 
     def has_active_handoff(self, handoff_id: str) -> bool:
         """指定引き継ぎIDがTTL内で未消費のまま保持されているか返す。"""
@@ -58,6 +60,79 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin, _PatchHandoffDiscoveryMixi
         with self._lock:
             self._prune_expired_locked(now)
             return clean_hid in self._entries
+
+    @staticmethod
+    def _build_applied_patch_key(tab_id: str, patch_text: str) -> str:
+        clean_tid = (tab_id or "").strip()
+        digest = hashlib.sha256(patch_text.strip().encode("utf-8", errors="replace")).hexdigest()
+        return f"{clean_tid}::{digest}"
+
+    def record_applied_patch(self, tab_id: str, patch_text: str) -> None:
+        """終端適用が完了したパッチを記録し、再検証時の二重適用を防止する。"""
+        if not patch_text or not patch_text.strip():
+            return
+        key = self._build_applied_patch_key(tab_id, patch_text)
+        now = time.monotonic()
+        with self._lock:
+            self._applied_patches[key] = now
+            self._applied_patches.move_to_end(key)
+            while len(self._applied_patches) > MAX_TRACKED_AUTO_TABS:
+                self._applied_patches.popitem(last=False)
+
+    def was_patch_recently_applied(self, tab_id: str, patch_text: str) -> bool:
+        """指定タブで対象パッチが既に終端適用済みか判定する。"""
+        if not patch_text or not patch_text.strip():
+            return False
+        key = self._build_applied_patch_key(tab_id, patch_text)
+        now = time.monotonic()
+        ttl = max(self._ttl_sec * 5.0, 600.0)
+        with self._lock:
+            expired = [k for k, ts in self._applied_patches.items() if (now - ts) > ttl]
+            for k in expired:
+                self._applied_patches.pop(k, None)
+            return key in self._applied_patches
+
+    def find_pending_discovery_handoff_by_source(self, source_tab_id: str) -> Optional[TabHandoffPayload]:
+        """同一元タブから生成済みで未割当のDISCOVERY引き継ぎを検索しTTL延長して返す。"""
+        clean_source = (source_tab_id or "").strip()
+        if not clean_source:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            self._prune_expired_locked(now)
+            for hid, item in reversed(list(self._entries.items())):
+                if (
+                    item.handoff_kind == HandoffKind.DISCOVERY.value
+                    and item.source_tab_id == clean_source
+                    and not item.assigned_tab_id
+                ):
+                    refreshed = replace(item, created_at=now)
+                    self._entries[hid] = refreshed
+                    return refreshed
+        return None
+
+    def clear_pending_handoffs_by_source(
+        self,
+        source_tab_id: str,
+        *,
+        handoff_kind: Optional[str] = None,
+    ) -> int:
+        """同一元タブに紐づく未割当の引き継ぎレコードを掃除して削除件数を返す。"""
+        clean_source = (source_tab_id or "").strip()
+        if not clean_source:
+            return 0
+        removed = 0
+        with self._lock:
+            for hid in list(self._entries.keys()):
+                item = self._entries[hid]
+                if item.source_tab_id != clean_source or item.assigned_tab_id:
+                    continue
+                if handoff_kind is not None and item.handoff_kind != handoff_kind:
+                    continue
+                self._entries.pop(hid, None)
+                self._entry_balances.pop(hid, None)
+                removed += 1
+        return removed
 
     def _record_auto_tab_locked(self, tab_id: str, remaining: int, balance: Optional[int] = None) -> None:
         clean_tid = (tab_id or "").strip()

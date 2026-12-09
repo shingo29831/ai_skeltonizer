@@ -29,7 +29,10 @@ from .aistudio_bridge_types import (
     resolve_bridge_allow_reorganize,
 )
 from .aistudio_config_infer import resolve_target_config_file, validate_config_infer_patch
-from .aistudio_discovery_handoff import advance_next_discovery_task_handoff
+from .aistudio_discovery_handoff import (
+    advance_next_discovery_task_handoff,
+    should_advance_discovery_task_for_tab,
+)
 from .aistudio_handoff import HandoffKind
 from .aistudio_handoff.task_queue import bridge_terminal_apply_scope
 
@@ -291,6 +294,8 @@ def run_terminal_auto_apply(
     allow_rename: Optional[bool] = None,
     config_infer_target: Optional[str] = None,
     organize_options: Optional[OrganizeOptions] = None,
+    is_organize_mode: bool = False,
+    force_reverify: bool = False,
 ) -> Tuple[int, Dict[str, object]]:
     """最終フェーズ到達時のクリップボード保存およびaiskel a自動適用を実行する。"""
     copied_to_clipboard = False
@@ -314,10 +319,24 @@ def run_terminal_auto_apply(
         err_msg = str(e).strip() or type(e).__name__
         policy_violation = (err_msg, err_msg)
 
+    was_already_applied_fn = getattr(bridge._handoff_manager, "was_patch_recently_applied", None)
+    already_applied = bool(
+        force_reverify
+        and policy_violation is None
+        and callable(was_already_applied_fn)
+        and was_already_applied_fn(req_tab_id, target_patch)
+    )
     if policy_violation is not None:
         apply_exit_code = 1
         apply_message, apply_error_report = policy_violation
         apply_phase = "config_policy" if config_infer_target else "organize_policy"
+        apply_test_failed = False
+    elif already_applied:
+        # 初回適用済みパッチの再検証時は二重適用エラーを防ぎ後続の次タスク遷移・完了判定を再実行する
+        apply_exit_code = 0
+        apply_message = "パッチは既に適用済みのため後続処理を継続します"
+        apply_phase = "apply"
+        apply_error_report = ""
         apply_test_failed = False
     else:
         (
@@ -338,25 +357,36 @@ def run_terminal_auto_apply(
     recovery_state: Optional[Dict[str, object]] = None
     auto_version_info: Optional[Dict[str, object]] = None
     if applied:
+        record_applied_fn = getattr(bridge._handoff_manager, "record_applied_patch", None)
+        if callable(record_applied_fn):
+            record_applied_fn(req_tab_id, target_patch)
         tab_mode = (
             bridge._handoff_manager.get_tab_mode(req_tab_id)
             if hasattr(bridge._handoff_manager, "get_tab_mode")
             else None
         )
-        if (
-            not config_infer_target
-            and allow_rename is None
-            and tab_mode == HandoffKind.DISCOVERY.value
+        if should_advance_discovery_task_for_tab(
+            bridge,
+            tab_id=req_tab_id,
+            tab_mode=tab_mode,
+            is_organize_mode=is_organize_mode,
+            allow_rename=allow_rename,
+            config_infer_target=config_infer_target,
+            organize_options=organize_options,
+            force_reverify=force_reverify,
+            response_text=target_patch,
         ):
             # consume_detected_patch が _tab_lineage を消す前に系譜上の引き継ぎXMLを参照・解放する
             try:
-                next_task_info = advance_next_discovery_task_handoff(
-                    bridge,
-                    source_tab_id=req_tab_id,
-                    prev_apply_message=apply_message,
-                    prev_test_failed=apply_test_failed,
-                    store_pending_external=False,
-                )
+                adv_kwargs: Dict[str, Any] = {
+                    "source_tab_id": req_tab_id,
+                    "prev_apply_message": apply_message,
+                    "prev_test_failed": apply_test_failed,
+                    "store_pending_external": False,
+                }
+                if force_reverify:
+                    adv_kwargs["reuse_existing_handoff"] = True
+                next_task_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs)
             except Exception as e:
                 next_task_info = {
                     "has_queue": True,

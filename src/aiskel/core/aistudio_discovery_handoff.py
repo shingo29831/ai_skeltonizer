@@ -16,8 +16,88 @@ from .aistudio_handoff.task_queue import (
     prepare_task_combined_text,
     save_pending_task_queue,
 )
+from .aistudio_handoff.task_queue_model import (
+    COMPLETED_TASK_OUTCOMES,
+    QUEUE_STATUS_ACTIVE,
+    STOPPED_TASK_OUTCOMES,
+)
 from .aistudio_handoff.text import extract_task_handoff_xml
 from .aistudio_handoff.types import HandoffKind
+
+_NON_DISCOVERY_MODES = frozenset(
+    {
+        HandoffKind.FILE_SPLIT.value,
+        HandoffKind.DIR_ORGANIZE.value,
+        HandoffKind.CONFIG_INFER.value,
+    }
+)
+
+def is_active_discovery_execution_tab(bridge: Any, tab_id: str) -> bool:
+    """指定タブが現在実行中または直近実行のDiscoveryタスクタブと一致するか判定する。"""
+    clean_tid = (tab_id or "").strip()
+    if not clean_tid:
+        return False
+    handoff_mgr = getattr(bridge, "_handoff_manager", None)
+    state_fn = getattr(handoff_mgr, "get_discovery_execution_state", None)
+    if not callable(state_fn):
+        return False
+    state = state_fn()
+    return isinstance(state, dict) and str(state.get("active_tab_id") or "").strip() == clean_tid
+
+def should_advance_discovery_task_for_tab(
+    bridge: Any,
+    *,
+    tab_id: str = "",
+    tab_mode: Optional[str] = None,
+    is_organize_mode: bool = False,
+    allow_rename: Optional[bool] = None,
+    config_infer_target: Optional[str] = None,
+    organize_options: Optional[object] = None,
+    is_first_stage_discovery: bool = False,
+    force_reverify: bool = False,
+    raw_mode: str = "",
+    response_text: str = "",
+) -> bool:
+    """対象タブの完了・再検証応答でDiscovery分割タスクキューを次へ進めるべきか判定する。"""
+    if (
+        config_infer_target
+        or is_organize_mode
+        or allow_rename is not None
+        or is_first_stage_discovery
+    ):
+        return False
+    if tab_mode in _NON_DISCOVERY_MODES:
+        return False
+    if not tab_mode and organize_options is not None:
+        return False
+    if tab_mode == HandoffKind.DISCOVERY.value:
+        return True
+    if raw_mode in ("no_change", "skip"):
+        return True
+    if isinstance(response_text, str) and response_text.strip() and extract_task_handoff_xml(response_text):
+        return True
+    if is_active_discovery_execution_tab(bridge, tab_id):
+        return True
+    if force_reverify:
+        # 通常の単発チャット再検証で過去の放置キューを誤進行させないよう自動生成タブまたは停止中キュー対象に限定
+        clean_tid = (tab_id or "").strip()
+        handoff_mgr = getattr(bridge, "_handoff_manager", None)
+        is_auto_fn = getattr(handoff_mgr, "is_auto_generated_tab", None)
+        if clean_tid and callable(is_auto_fn) and is_auto_fn(clean_tid) is True:
+            return True
+        state_fn = getattr(handoff_mgr, "get_discovery_execution_state", None)
+        state = state_fn() if callable(state_fn) else {}
+        active_tid = str(state.get("active_tab_id") or "").strip() if isinstance(state, dict) else ""
+        if active_tid and clean_tid and active_tid != clean_tid:
+            return False
+        queue = sync_latest_discovery_queue(bridge)
+        if queue is not None and (
+            (callable(getattr(queue, "is_stopped", None)) and queue.is_stopped())
+            or queue.current_index > 0
+            or bool(getattr(queue, "task_outcomes", None))
+        ):
+            return True
+    return False
 
 def capture_task_handoff_xml_from_response(
     bridge: Any,
@@ -99,6 +179,7 @@ def advance_next_discovery_task_handoff(
     prev_test_failed: bool = False,
     store_pending_external: bool = False,
     prev_task_outcome: str = "completed",
+    reuse_existing_handoff: bool = False,
 ) -> Dict[str, object]:
     """aiskel a成功後または変更なし完了後に次タスクが存在する場合は新タブ引き継ぎを作成し、全完了時はキューを解放する。"""
     queue = sync_latest_discovery_queue(bridge)
@@ -106,7 +187,59 @@ def advance_next_discovery_task_handoff(
         return {"has_queue": False, "advanced": False, "all_tasks_completed": False}
 
     normalized_outcome = prev_task_outcome if prev_task_outcome in ("completed", "no_change", "skipped") else "completed"
-    if not queue.has_next():
+    retry_already_advanced_current = False
+    if reuse_existing_handoff:
+        find_pending_fn = getattr(bridge._handoff_manager, "find_pending_discovery_handoff_by_source", None)
+        existing_handoff = (
+            find_pending_fn(source_tab_id)
+            if (source_tab_id.strip() and callable(find_pending_fn))
+            else None
+        )
+        if existing_handoff is not None:
+            # 再検証時に既生成の未割当次タスク引き継ぎを再利用しキュー二重進行を防止
+            prev_advanced_idx = queue.current_index - 1
+            if 0 <= prev_advanced_idx < queue.total_tasks:
+                queue.task_outcomes[prev_advanced_idx] = normalized_outcome
+            queue.status = QUEUE_STATUS_ACTIVE
+            queue.stop_reason = ""
+            queue.updated_at = time.time()
+            save_pending_task_queue(bridge.project_root, queue, bridge.output_dir)
+            finish_exec_fn = getattr(bridge._handoff_manager, "finish_discovery_task_execution", None)
+            if callable(finish_exec_fn):
+                finish_exec_fn(tab_id=source_tab_id)
+            task_num = queue.current_index + 1
+            total_tasks = queue.total_tasks
+            if store_pending_external:
+                bridge._handoff_manager.set_pending_external_task_handoff(
+                    {
+                        "handoff_id": existing_handoff.handoff_id,
+                        "new_chat_url": existing_handoff.new_chat_url,
+                        "task_index": task_num,
+                        "total_tasks": total_tasks,
+                        "target_file": existing_handoff.target_file,
+                    }
+                )
+            return {
+                "has_queue": True,
+                "advanced": True,
+                "reused_handoff": True,
+                "all_tasks_completed": False,
+                "prev_task_outcome": normalized_outcome,
+                "handoff_id": existing_handoff.handoff_id,
+                "new_chat_url": existing_handoff.new_chat_url,
+                "task_index": task_num,
+                "total_tasks": total_tasks,
+                "target_file": existing_handoff.target_file,
+            }
+        # 初回完了で既にcurrent_indexが次タスクへ進んだ後にTTL失効等で再検証された場合、タスク飛ばしを防ぐ
+        if (
+            0 < queue.current_index < queue.total_tasks
+            and queue.task_outcomes.get(queue.current_index) is None
+            and queue.task_outcomes.get(queue.current_index - 1) in COMPLETED_TASK_OUTCOMES
+        ):
+            retry_already_advanced_current = True
+
+    if not retry_already_advanced_current and not queue.has_next():
         total = queue.total_tasks
         bridge._handoff_manager.clear_discovery_queue(
             project_root=bridge.project_root,
@@ -145,21 +278,30 @@ def advance_next_discovery_task_handoff(
             completed_result["auto_version"] = auto_version_info
         return completed_result
 
-    next_index_0 = queue.current_index + 1
+    prev_index_0 = queue.current_index
+    completed_task_index_0 = (prev_index_0 - 1) if retry_already_advanced_current else prev_index_0
+    next_index_0 = prev_index_0 if retry_already_advanced_current else (prev_index_0 + 1)
     prev_outcomes = dict(queue.task_outcomes)
     prev_contexts = dict(queue.handoff_contexts)
+    prev_status = getattr(queue, "status", QUEUE_STATUS_ACTIVE)
+    prev_stop_reason = getattr(queue, "stop_reason", "")
     if normalized_outcome == "skipped":
         # スキップ完了時は先行ターンで捕捉済みの引き継ぎXMLを次タスクへ引き渡さない
-        queue.handoff_contexts.pop(queue.current_index, None)
+        queue.handoff_contexts.pop(completed_task_index_0, None)
     elif (
-        queue.current_index not in queue.handoff_contexts
+        completed_task_index_0 not in queue.handoff_contexts
         and hasattr(bridge._handoff_manager, "get_task_handoff_xml")
     ):
         mgr_xml = bridge._handoff_manager.get_task_handoff_xml(source_tab_id)
         if isinstance(mgr_xml, str) and mgr_xml.strip():
-            queue.handoff_contexts[queue.current_index] = mgr_xml.strip()
-    if normalized_outcome != "completed":
-        queue.task_outcomes[queue.current_index] = normalized_outcome
+            queue.handoff_contexts[completed_task_index_0] = mgr_xml.strip()
+    # 停止状態からの復帰完了時や再検証時の重複進行判定に備え完了タスク結果を確定記録する
+    if (
+        normalized_outcome != "completed"
+        or queue.task_outcomes.get(completed_task_index_0) in STOPPED_TASK_OUTCOMES
+        or completed_task_index_0 not in queue.task_outcomes
+    ):
+        queue.task_outcomes[completed_task_index_0] = normalized_outcome
     try:
         handoff, display_target, target_summary = _create_task_handoff_record(
             bridge,
@@ -182,11 +324,15 @@ def advance_next_discovery_task_handoff(
 
     prev_updated_at = queue.updated_at
     queue.current_index = next_index_0
+    queue.status = QUEUE_STATUS_ACTIVE
+    queue.stop_reason = ""
     queue.updated_at = time.time()
     try:
         save_pending_task_queue(bridge.project_root, queue, bridge.output_dir)
     except (OSError, ValueError, RuntimeError) as e:
-        queue.current_index = next_index_0 - 1
+        queue.current_index = prev_index_0
+        queue.status = prev_status
+        queue.stop_reason = prev_stop_reason
         queue.updated_at = prev_updated_at
         queue.task_outcomes = prev_outcomes
         queue.handoff_contexts = prev_contexts
@@ -206,6 +352,9 @@ def advance_next_discovery_task_handoff(
         split_count=queue.split_count,
         session_dir=getattr(bridge, "session_dir", None),
     )
+    finish_exec_fn = getattr(bridge._handoff_manager, "finish_discovery_task_execution", None)
+    if callable(finish_exec_fn):
+        finish_exec_fn(tab_id=source_tab_id)
     if hasattr(bridge._handoff_manager, "clear_task_handoff_xml"):
         bridge._handoff_manager.clear_task_handoff_xml(source_tab_id)
 
@@ -316,11 +465,17 @@ def handle_tasks_advance(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
             store_pending_external=store_pending_external,
             prev_task_outcome=prev_outcome,
         )
-        if clean_tid and prev_outcome != "completed" and not res.get("error") and (res.get("advanced") or res.get("all_tasks_completed")):
-            if hasattr(bridge._handoff_manager, "set_tab_mode"):
+        if not res.get("error") and (res.get("advanced") or res.get("all_tasks_completed")):
+            target_clear_tid = clean_tid or str(binding_info.get("tab_id") or "").strip()
+            clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
+            if not callable(clear_stop_fn) and hasattr(bridge, "_binding_manager"):
+                clear_stop_fn = getattr(bridge._binding_manager, "clear_recovery_stop", None)
+            if callable(clear_stop_fn) and target_clear_tid:
+                clear_stop_fn(target_clear_tid)
+            if target_clear_tid and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
+                bridge._handoff_manager.reset_no_patch_retries(target_clear_tid)
+            if clean_tid and prev_outcome != "completed" and hasattr(bridge._handoff_manager, "set_tab_mode"):
                 bridge._handoff_manager.set_tab_mode(clean_tid, None)
-            if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
-                bridge._handoff_manager.reset_no_patch_retries(clean_tid)
     if res.get("error"):
         return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
             "ok": False,

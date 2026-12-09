@@ -42,9 +42,10 @@ def handle_discovery_handoff(
     dir_targets = list(first_task.dirs)
     total_tasks = len(tasks)
     allow_reorganize = resolve_bridge_allow_reorganize(bridge)
+    force_handoff = (payload.get("force") is True) or (payload.get("reverify") is True)
 
     with bridge._exec_lock:
-        if dedup_key and dedup_key in bridge._recent_keys:
+        if (not force_handoff) and dedup_key and dedup_key in bridge._recent_keys:
             return int(HTTPStatus.OK), {
                 "ok": True,
                 "skipped": True,
@@ -167,6 +168,11 @@ def handle_discovery_handoff(
         display_target = f"[1/{total_tasks}] {target_summary}" if total_tasks > 1 else target_summary
         notice_prefix = f"タスク 1/{total_tasks} 開始 · " if total_tasks > 1 else ""
 
+        if force_handoff and req_tab_id:
+            clear_pending_fn = getattr(bridge._handoff_manager, "clear_pending_handoffs_by_source", None)
+            if callable(clear_pending_fn):
+                clear_pending_fn(req_tab_id, handoff_kind=HandoffKind.DISCOVERY.value)
+
         handoff = bridge._handoff_manager.create(
             source_tab_id=req_tab_id,
             new_chat_url=new_chat_url,
@@ -183,7 +189,12 @@ def handle_discovery_handoff(
         )
         if req_tab_id and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
             bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
-        if dedup_key:
+        clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
+        if not callable(clear_stop_fn) and hasattr(bridge, "_binding_manager"):
+            clear_stop_fn = getattr(bridge._binding_manager, "clear_recovery_stop", None)
+        if callable(clear_stop_fn):
+            clear_stop_fn(req_tab_id)
+        if dedup_key and dedup_key not in bridge._recent_keys:
             bridge._recent_keys.append(dedup_key)
 
     timestamp = datetime.now().strftime("%H:%M:%S")

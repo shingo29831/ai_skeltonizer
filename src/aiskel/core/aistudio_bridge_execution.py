@@ -1,9 +1,10 @@
 """Module: @role: ブリッジ経由のaiskel cコマンド抽出・安全実行およびOSネイティブ自動送信フォールバック処理を担当する。"""
 import contextlib
 import sys
+import time
 from datetime import datetime
 from http import HTTPStatus
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .aistudio_bridge_shell import (
     DEFAULT_SHELL_COMMAND_TIMEOUT_SEC,
@@ -24,7 +25,7 @@ from .aistudio_bridge_shell import (
 )
 from .aistudio_auto_apply import extract_apply_error_detail
 from .aistudio_bridge_prompts import build_execute_recovery_prompt
-from .aistudio_bridge_state import bridge_command_scope
+from .aistudio_bridge_state import bridge_command_scope, sync_latest_discovery_queue
 from .aistudio_bridge_types import (
     EMPTY_ORGANIZE_SELECTION_MESSAGE,
     EMPTY_SPLIT_SELECTION_MESSAGE,
@@ -47,6 +48,8 @@ from .aistudio_command import (
     extract_aiskel_copy_commands,
 )
 from .aistudio_discovery_handoff import capture_task_handoff_xml_from_response
+from .aistudio_handoff.task_queue import save_pending_task_queue
+from .aistudio_handoff.task_queue_model import QUEUE_STATUS_ACTIVE, STOPPED_TASK_OUTCOMES
 from .aistudio_handoff.types import HandoffKind
 
 def normalize_incoming_commands(payload: Dict[str, object]) -> List[str]:
@@ -301,8 +304,9 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                     exit_code = 1
                     exec_error_message = str(e).strip() or type(e).__name__
 
+        is_auto_organize_tab = False
         if exit_code == 0:
-            if dedup_key:
+            if dedup_key and dedup_key not in bridge._recent_keys:
                 bridge._recent_keys.append(dedup_key)
             if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
                 bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
@@ -377,6 +381,25 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 finish_exec_fn = getattr(bridge._handoff_manager, "finish_discovery_task_execution", None)
                 if callable(finish_exec_fn):
                     finish_exec_fn(tab_id=req_tab_id)
+                if tab_mode in ("", HandoffKind.DISCOVERY.value) and not is_auto_organize_tab:
+                    # 再検証コマンド成功時に前回エラーで停止扱いとなったキュー状態をactiveへ復帰
+                    queue = sync_latest_discovery_queue(bridge)
+                    if (
+                        queue is not None
+                        and callable(getattr(queue, "is_stopped", None))
+                        and queue.is_stopped()
+                        and 0 <= getattr(queue, "current_index", -1) < getattr(queue, "total_tasks", 0)
+                    ):
+                        if queue.task_outcomes.get(queue.current_index) in STOPPED_TASK_OUTCOMES:
+                            queue.task_outcomes.pop(queue.current_index, None)
+                        queue.status = QUEUE_STATUS_ACTIVE
+                        queue.stop_reason = ""
+                        queue.updated_at = time.time()
+                        save_pending_task_queue(
+                            bridge.project_root,
+                            queue,
+                            getattr(bridge, "output_dir", None),
+                        )
                 if callable(clear_stop_fn):
                     clear_stop_fn(req_tab_id)
         else:

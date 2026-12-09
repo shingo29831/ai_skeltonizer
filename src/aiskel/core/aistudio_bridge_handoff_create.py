@@ -99,9 +99,7 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
     if payload.get("discovery_mode") is True and stop_requested and not has_patch:
         if req_tab_id and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
             bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
-        clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
-        if callable(clear_stop_fn):
-            clear_stop_fn(req_tab_id)
+        clear_recovery_stop_safe(bridge, req_tab_id)
         timestamp = datetime.now().strftime("%H:%M:%S")
         print(
             f"\n[{timestamp}] ✅ 1度目探索の終了合図を検知 -> タスク分割を行わず正常終了しました",
@@ -133,7 +131,7 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         ignored_self_stop = True
 
     dedup_key = f"HANDOFF::{req_tab_id}::{turn_id}" if turn_id else ""
-    force_handoff = payload.get("force") is True
+    force_handoff = (payload.get("force") is True) or (payload.get("reverify") is True)
 
     with bridge._exec_lock:
         if (not force_handoff) and dedup_key and dedup_key in bridge._recent_keys:
@@ -189,17 +187,21 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 bridge._handoff_manager.record_detected_patch(response_text, tab_id=req_tab_id)
             target_patch = response_text if has_patch else bridge._handoff_manager.get_last_detected_patch(req_tab_id)
             if not target_patch:
-                return _handle_stop_without_patch(
-                    bridge,
-                    req_tab_id=req_tab_id,
-                    remaining_before=remaining_before,
-                    allow_rename=allow_rename,
-                    config_infer_target=config_infer_target,
-                    dedup_key=dedup_key,
-                    is_organize_mode=is_organize_mode,
-                    response_text=response_text,
-                    turn_id=turn_id,
-                )
+                stop_kwargs: Dict[str, object] = {
+                    "req_tab_id": req_tab_id,
+                    "remaining_before": remaining_before,
+                    "allow_rename": allow_rename,
+                    "config_infer_target": config_infer_target,
+                    "dedup_key": dedup_key,
+                    "is_organize_mode": is_organize_mode,
+                    "response_text": response_text,
+                    "turn_id": turn_id,
+                }
+                if force_handoff:
+                    stop_kwargs["force_reverify"] = True
+                if organize_options is not None:
+                    stop_kwargs["organize_options"] = organize_options
+                return _handle_stop_without_patch(bridge, **stop_kwargs)
             # 最終適用フェーズ到達後は適用失敗リトライ時に再度レビュー新タブを開かないよう残数を確定消費
             bridge._handoff_manager.consume_auto_tab_if_tracked(req_tab_id, 0)
             terminal_kwargs: Dict[str, object] = {
@@ -214,24 +216,36 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 "allow_rename": allow_rename,
                 "config_infer_target": config_infer_target,
             }
+            if is_organize_mode:
+                terminal_kwargs["is_organize_mode"] = True
             if organize_options is not None:
                 terminal_kwargs["organize_options"] = organize_options
-            status_code, body = bridge._run_terminal_auto_apply(**terminal_kwargs)
-            if dedup_key and not body.get("next_task_error"):
+            if force_handoff:
+                try:
+                    status_code, body = bridge._run_terminal_auto_apply(**terminal_kwargs, force_reverify=True)
+                except TypeError:
+                    status_code, body = bridge._run_terminal_auto_apply(**terminal_kwargs)
+            else:
+                status_code, body = bridge._run_terminal_auto_apply(**terminal_kwargs)
+            if dedup_key and not body.get("next_task_error") and dedup_key not in bridge._recent_keys:
                 bridge._recent_keys.append(dedup_key)
             return status_code, body
 
         if remaining_before <= 0:
-            return _handle_auto_tab_limit_reached(
-                bridge,
-                req_tab_id=req_tab_id,
-                response_text=response_text,
-                ignored_self_stop=ignored_self_stop,
-                allow_rename=allow_rename,
-                config_infer_target=config_infer_target,
-                dedup_key=dedup_key,
-                organize_options=organize_options,
-            )
+            limit_kwargs: Dict[str, object] = {
+                "req_tab_id": req_tab_id,
+                "response_text": response_text,
+                "ignored_self_stop": ignored_self_stop,
+                "allow_rename": allow_rename,
+                "config_infer_target": config_infer_target,
+                "dedup_key": dedup_key,
+                "organize_options": organize_options,
+            }
+            if is_organize_mode:
+                limit_kwargs["is_organize_mode"] = True
+            if force_handoff:
+                limit_kwargs["force_reverify"] = True
+            return _handle_auto_tab_limit_reached(bridge, **limit_kwargs)
 
         check_outcome = execute_handoff_precheck(
             bridge,
@@ -327,7 +341,11 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 "config_infer_target": config_infer_target,
             }
             if organize_options is not None:
-                create_kwargs["organize_options"] = organize_options.to_dict()
+                create_kwargs["organize_options"] = organize_options
+            if force_handoff and req_tab_id:
+                clear_pending_fn = getattr(bridge._handoff_manager, "clear_pending_handoffs_by_source", None)
+                if callable(clear_pending_fn):
+                    clear_pending_fn(req_tab_id, handoff_kind=HandoffKind.PATCH_REVIEW.value)
             handoff = bridge._handoff_manager.create(**create_kwargs)
         except (OSError, ValueError, RuntimeError) as e:
             err_msg = f"新規タブ引き継ぎの生成に失敗しました: {e}"
@@ -349,10 +367,10 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 resp["recovery"] = recovery_state
             return status, resp
         bridge._handoff_manager.consume_auto_tab_if_tracked(req_tab_id, next_remaining)
-        clear_stop_fn = getattr(bridge, "clear_recovery_stop", None)
-        if callable(clear_stop_fn):
-            clear_stop_fn(req_tab_id)
-        if dedup_key:
+        if req_tab_id and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
+            bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
+        clear_recovery_stop_safe(bridge, req_tab_id)
+        if dedup_key and dedup_key not in bridge._recent_keys:
             bridge._recent_keys.append(dedup_key)
 
         timestamp = datetime.now().strftime("%H:%M:%S")
