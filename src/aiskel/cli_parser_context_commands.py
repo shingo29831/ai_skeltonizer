@@ -68,6 +68,7 @@ def register_context_subcommands(subparsers: Any) -> None:
     watch_parser.add_argument("--no-bundle", action="store_true", help="単一ファイル・バンドルの出力を行わない")
     watch_parser.add_argument("--format", choices=["txt", "xml", "markdown"], default="txt", help="単一バンドルファイルの出力フォーマット")
     watch_parser.add_argument("--policy", type=Path, default=None, help="バンドルに自動注入するカスタムポリシーファイルのパス")
+    watch_parser.add_argument("--force", "--no-cache", action="store_true", help="初回同期時に要約キャッシュを無視して全ファイルを強制的に再解析・再要約する")
     watch_parser.add_argument("--no-ui", action="store_true", help="UIレイヤーのファイルを除外してロジック層のみを抽出する")
 
     listen_parser = subparsers.add_parser("listen", aliases=["l"], help="Google AI Studioの推論完了を監視し、応答内の aiskel c コマンドを自動実行するローカルブリッジを起動します")
@@ -111,6 +112,6 @@ def register_context_subcommands(subparsers: Any) -> None:
     start_parser.add_argument("--no-bundle", action="store_true", help="単一ファイル・バンドルの出力を行わない")
     start_parser.add_argument("--format", choices=["txt", "xml", "markdown"], default="txt", action=TrackFormatAction, help="単一バンドルファイルの出力フォーマット")
     start_parser.add_argument("--policy", type=Path, default=None, help="バンドルに自動注入するカスタムポリシーファイルのパス")
-    start_parser.add_argument("--force", action="store_true", help="全ファイルを強制的に再処理する")
+    start_parser.add_argument("--force", "--no-cache", action="store_true", help="要約キャッシュを無視して全ファイルを強制的に再解析・再要約する")
     start_parser.add_argument("--no-ui", action="store_true", help="UIレイヤーのファイルを除外してロジック層のみを抽出する")
     start_parser.add_argument("-g", "--git-diff", "--git-dif", "--diff", dest="git_diff", action="store_true", help="Gitの差分から、変更されたファイルとそれに直接依存するファイルのみを抽出する")

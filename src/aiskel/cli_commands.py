@@ -225,7 +225,10 @@ def handle_watch_command(
     project_root: Path = parsed_args.project_dir.resolve()
     output_dir: Path = dir_resolver(project_root, parsed_args.output_dir)
     config = build_skeleton_config(parsed_args, project_root, comma_arg_processor=comma_arg_processor)
-    runner(project_root, output_dir, config, no_ui=parsed_args.no_ui, quiet=False)
+    if getattr(parsed_args, "force", False):
+        runner(project_root, output_dir, config, force=True, no_ui=parsed_args.no_ui, quiet=False)
+    else:
+        runner(project_root, output_dir, config, no_ui=parsed_args.no_ui, quiet=False)
     watcher(
         project_root,
         lambda: runner(project_root, output_dir, config, no_ui=parsed_args.no_ui, quiet=True),
@@ -261,7 +264,7 @@ def handle_sync_command(
         project_root,
         output_dir,
         config,
-        force=parsed_args.force,
+        force=getattr(parsed_args, "force", False),
         focus_paths=arg_processor(parsed_args.focus),
         focus_deps=parsed_args.focus_deps,
         git_diff=parsed_args.git_diff,

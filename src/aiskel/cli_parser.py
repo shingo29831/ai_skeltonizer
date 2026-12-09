@@ -24,7 +24,7 @@ def _add_root_arguments(target_parser: argparse.ArgumentParser) -> None:
     target_parser.add_argument("--no-bundle", action="store_true", help="単一ファイル・バンドルの出力を行わない")
     target_parser.add_argument("--format", choices=["txt", "xml", "markdown"], default="txt", help="単一バンドルファイルの出力フォーマット")
     target_parser.add_argument("--policy", type=Path, default=None, help="バンドルに自動注入するカスタムポリシーファイルのパス")
-    target_parser.add_argument("--force", action="store_true", help="全ファイルを強制的に再処理する")
+    target_parser.add_argument("--force", "--no-cache", action="store_true", help="要約キャッシュを無視して全ファイルを強制的に再解析・再要約する")
     target_parser.add_argument("--no-ui", action="store_true", help="UIレイヤーのファイルを除外してロジック層のみを抽出する")
     target_parser.add_argument("--index", action="store_true", help="1度目探索用の軽量ディレクトリインデックス (directory_index) も生成する")
     target_parser.add_argument("--index-no-files", action="store_true", help="--index 出力時にディレクトリ直下ファイル一覧を省略する")

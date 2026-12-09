@@ -81,7 +81,7 @@ def normalize_cli_args(
         i = 1
         while i < len(rest):
             token = rest[i]
-            if token in ("-d", "--deps", "--dependencies", "--no-focus", "--no-paste", "--no-error-clipboard", "--force", "--no-ui", "--index", "--index-no-files", "-g", "--git-diff", "--git-dif", "--diff", "--no-bundle", "--focus-deps"):
+            if token in ("-d", "--deps", "--dependencies", "--no-focus", "--no-paste", "--no-error-clipboard", "--force", "--no-cache", "--no-ui", "--index", "--index-no-files", "-g", "--git-diff", "--git-dif", "--diff", "--no-bundle", "--focus-deps"):
                 options.append(token)
                 i += 1
             elif token in ("--max-chars", "-f", "--full-path", "-k", "--keep-func", "--focus", "--only-nodes", "--format", "--policy"):

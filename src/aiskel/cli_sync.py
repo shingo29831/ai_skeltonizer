@@ -128,13 +128,19 @@ def run_sync(
         stats = syncer.token_stats
         print("\n=== 同期およびコンテキスト最適化完了 ===")
         print(f"出力先ディレクトリ: {output_dir}")
+        if force:
+            print("  - 同期モード            : 強制フル再要約 (キャッシュ無視)")
         print(f"  - 更新/処理ファイル数 : {updated_count} 件")
         print(f"  - 変更なし(スキップ)   : {skipped_count} 件")
         if deleted_count > 0:
             print(f"  - 削除した古いファイル: {deleted_count} 件")
         print("\n--- 辞書・マニュアル出力 ---")
         if bundle_path and bundle_path.exists():
-            print(f"  - アーキテクチャ要素: {bundle_path.relative_to(project_root)} (変更対象ファイルの特定用)")
+            try:
+                rel_bundle = bundle_path.relative_to(project_root)
+            except ValueError:
+                rel_bundle = bundle_path
+            print(f"  - アーキテクチャ要素: {rel_bundle} (変更対象ファイルの特定用)")
         cfg_file = output_dir / "config.json"
         if cfg_file.exists():
             try:

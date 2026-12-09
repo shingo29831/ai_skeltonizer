@@ -56,7 +56,7 @@ def watch_project(
                 print(f"[{now_str}] ⚡ ファイル変更を検知しました。同期を開始します...")
                 try:
                     updated, skipped, deleted, _ = sync_callback()
-                    print(f"[{now_str}] ✔ 同期完了 (更新: {updated}件, 削除: {deleted}件)")
+                    print(f"[{now_str}] ✔ 同期完了 (更新: {updated}件, スキップ: {skipped}件, 削除: {deleted}件)")
                 except Exception as e:
                     print(f"[{now_str}] ✖ 同期中にエラーが発生しました: {e}")
 
