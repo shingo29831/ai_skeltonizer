@@ -13,7 +13,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 from ..meta_config import resolve_summary_cache_dir, resolve_summary_cache_file
 from ..parsers.base_parser import DependencyEntry, RoleEntry
 
-SUMMARY_CACHE_SCHEMA_VERSION = 1
+# JSパーサー出力最適化に伴い旧anonymousキャッシュを無効化するため更新
+SUMMARY_CACHE_SCHEMA_VERSION = 2
 HASH_CHUNK_SIZE = 65536
 HASH_DIGEST_SIZE = 32
 
