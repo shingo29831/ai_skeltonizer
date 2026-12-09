@@ -16,6 +16,7 @@
     if (k === 'aiskel_split_handoff') return '自動分割引き継ぎ準備中';
     if (k === 'aiskel_organize_handoff') return '階層整理引き継ぎ準備中';
     if (k === 'aiskel_config_handoff') return '設定推論引き継ぎ準備中';
+    if (k === 'resume_tasks' || k === 'task_resume') return 'タスク継続処理中';
     return fallbackCommand || 'コマンド実行中';
   }
 

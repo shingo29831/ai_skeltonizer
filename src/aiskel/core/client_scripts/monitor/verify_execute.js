@@ -323,6 +323,8 @@
         source_url: dispatchCtx.url,
         tab_title: document.title || '',
         page_focused: document.hasFocus() && document.visibilityState === 'visible',
+        force: forceReverify,
+        reverify: forceReverify,
       },
       (succeeded, responseData) => {
         inFlightKeys.delete(dedupKey);

@@ -91,6 +91,7 @@ const handoffTransport = {
   createOrganizeHandoff: (payload, onDone) => sendUserscriptHandoffRequest('/api/organize/handoff', payload, onDone),
   createConfigHandoff: (payload, onDone) => sendUserscriptHandoffRequest('/api/config/handoff', payload, onDone),
   reportNoPatchTask: (payload, onDone) => sendUserscriptHandoffRequest('/api/tasks/no_patch', payload, onDone),
+  resumeTasks: (payload, onDone) => sendUserscriptHandoffRequest('/api/tasks/resume', payload, onDone),
   claimHandoff: (cb) => {
     const handoffId = readPendingUserscriptHandoffId();
     if (!handoffId) {
