@@ -50,6 +50,7 @@
     createOrganizeFileHandoff: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_ORGANIZE_FILE_HANDOFF', payload }, onDone),
     createConfigHandoff: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_CONFIG_HANDOFF', payload }, onDone),
     reportNoPatchTask: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_NO_PATCH_TASK', payload }, onDone),
+    resumeTasks: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_RESUME_TASKS', payload }, onDone),
     claimHandoff: (cb) => {
       const done = typeof cb === 'function' ? cb : null;
       const fallbackReader = typeof ns.readPendingHandoffIdFallback === 'function'

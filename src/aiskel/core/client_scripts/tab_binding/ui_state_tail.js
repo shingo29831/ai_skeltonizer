@@ -7,6 +7,7 @@
       const splitTotNum = typeof state.autoSplitTotalCount === 'number' ? state.autoSplitTotalCount : 0;
       const curDirFiles = typeof state.autoOrganizeCurrentFileCount === 'number' ? state.autoOrganizeCurrentFileCount : 0;
       const totalOrgFiles = typeof state.autoOrganizeTotalFileCount === 'number' ? state.autoOrganizeTotalFileCount : 0;
+      const taskInfo = resolveDiscoveryTaskUiState(state);
       primaryBtn.disabled = actionPending;
       if (state.connected && state.projectName) {
         projectBadge.textContent = state.projectName;
@@ -66,10 +67,18 @@
             splitFile.title = state.autoSplitCurrentFile || '';
           }
           showSplitBox = true;
-        } else if (state.discoveryTaskActive && state.discoveryTaskTotal > 1) {
-          splitHead.textContent = '分割タスク実行中 (' + state.discoveryTaskIndex + '/' + state.discoveryTaskTotal + ')';
-          splitFile.textContent = state.discoveryTaskTitle || '';
-          splitFile.title = state.discoveryTaskTitle || '';
+        } else if (taskInfo.active && taskInfo.total > 1) {
+          splitHead.textContent = '分割タスク実行中 (' + taskInfo.index + '/' + taskInfo.total + ')';
+          splitFile.textContent = taskInfo.title;
+          splitFile.title = taskInfo.title;
+          showSplitBox = true;
+        } else if (taskInfo.continuable) {
+          const progressSuffix = taskInfo.total > 0
+            ? (taskInfo.index > 0 ? (' (' + taskInfo.index + '/' + taskInfo.total + ')') : (' (全' + taskInfo.total + '件)'))
+            : '';
+          splitHead.textContent = (taskInfo.stopped ? '分割タスク停止中' : '分割タスク継続可能') + progressSuffix;
+          splitFile.textContent = taskInfo.title || '「応答を再検証 (タスク継続)」で残タスクを継続できます';
+          splitFile.title = splitFile.textContent;
           showSplitBox = true;
         }
         primaryBtn.textContent = '紐づけを解除';
@@ -78,9 +87,13 @@
           ? '設定推論中'
           : (state.autoSplitActive && splitTotNum > 0
             ? ((isOrganizeMode ? '階層整理 ' : '自動分割 ') + splitIdxNum + '/' + splitTotNum)
-            : (state.discoveryTaskActive && state.discoveryTaskTotal > 1
-              ? ('タスク ' + state.discoveryTaskIndex + '/' + state.discoveryTaskTotal)
-              : (state.autoRunAllowed && state.autoRunEnabled ? 'VSCode自動送信' : 'VSCode監視中')));
+            : (taskInfo.active && taskInfo.total > 1
+              ? ('タスク ' + taskInfo.index + '/' + taskInfo.total)
+              : (taskInfo.continuable
+                ? (taskInfo.stopped
+                  ? (taskInfo.total > 0 && taskInfo.index > 0 ? ('タスク停止 ' + taskInfo.index + '/' + taskInfo.total) : 'タスク停止中')
+                  : (taskInfo.total > 0 && taskInfo.index > 0 ? ('タスク継続 ' + taskInfo.index + '/' + taskInfo.total) : 'タスク継続可'))
+                : (state.autoRunAllowed && state.autoRunEnabled ? 'VSCode自動送信' : 'VSCode監視中'))));
       } else if (state.bound) {
         dotVariant = 'dot-other';
         titleEl.textContent = '他タブ紐づけ中';
@@ -235,9 +248,16 @@
       }
       subBtnsRow.className = showSplitBtn ? 'btns-row' : 'btns-row btn-hidden';
       if (showSplitBtn && typeof actions.onReverify === 'function') {
+        // タスク実行中・停止中・完了後でも手動再検証と残タスク継続を押下可能に保つ
         reverifyBtn.disabled = actionPending || reverifyPending || splitPending || configInferPending;
         reverifyBtn.className = 'btn btn-reverify btn-full';
-        reverifyBtn.textContent = reverifyPending ? '再検証中...' : '応答を再検証';
+        if (taskInfo.continuable) {
+          reverifyBtn.textContent = reverifyPending ? '再検証・タスク継続中...' : '応答を再検証 (タスク継続)';
+          reverifyBtn.title = '最新のAI応答を再検証し、停止・完了後を含む残タスクの継続を実行します';
+        } else {
+          reverifyBtn.textContent = reverifyPending ? '再検証中...' : '応答を再検証';
+          reverifyBtn.title = '最新のAI応答を再スキャンしてパッチ適用・コマンド実行・引き継ぎを再試行します';
+        }
       } else {
         reverifyBtn.className = 'btn btn-reverify btn-full btn-hidden';
       }

@@ -194,9 +194,15 @@
           done();
         }
       },
-      onReverify: (done) => {
+      onReverify: (doneOrOpts, maybeOptsOrDone) => {
+        const done = typeof doneOrOpts === 'function'
+          ? doneOrOpts
+          : (typeof maybeOptsOrDone === 'function' ? maybeOptsOrDone : null);
+        const extraOpts = (doneOrOpts && typeof doneOrOpts === 'object')
+          ? doneOrOpts
+          : ((maybeOptsOrDone && typeof maybeOptsOrDone === 'object') ? maybeOptsOrDone : {});
         if (typeof reverifyLatestResponse === 'function') {
-          reverifyLatestResponse({ source: 'ui' }, (result) => {
+          reverifyLatestResponse(Object.assign({ source: 'ui' }, extraOpts), (result) => {
             if (done) done(result);
           });
         } else {
@@ -381,14 +387,22 @@
       });
     }
     if (typeof bindingTransport.onReverify === 'function') {
-      bindingTransport.onReverify((_msg, reply) => {
+      bindingTransport.onReverify((msg, reply) => {
         if (typeof reverifyLatestResponse !== 'function') {
           if (typeof reply === 'function') {
             reply({ ok: false, status: 'error', reason: 'not_available', error: '再検証機能が利用できません' });
           }
           return;
         }
-        reverifyLatestResponse({ source: 'transport' }, (result) => {
+        const reverifyOpts = { source: 'transport' };
+        if (msg && typeof msg === 'object') {
+          if (msg.continueTasks !== undefined) reverifyOpts.continueTasks = msg.continueTasks;
+          if (msg.resumeTasks !== undefined) reverifyOpts.resumeTasks = msg.resumeTasks;
+          if (msg.forceTaskResume !== undefined) reverifyOpts.forceTaskResume = msg.forceTaskResume;
+          if (msg.force !== undefined) reverifyOpts.force = msg.force;
+          if (msg.newChatUrl !== undefined) reverifyOpts.newChatUrl = msg.newChatUrl;
+        }
+        reverifyLatestResponse(reverifyOpts, (result) => {
           if (typeof reply === 'function') {
             const payload = Object.assign({ ok: false, status: 'error' }, result || {});
             if (!payload.ok && !payload.error) {

@@ -223,14 +223,41 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
             enriched["remaining_auto_tabs"] = max_tabs
             enriched["is_auto_generated_tab"] = False
         queue = sync_latest_discovery_queue(self)
-        if queue is not None and queue.total_tasks > 1:
+        discovery_state_fn = getattr(self._handoff_manager, "get_discovery_execution_state", None)
+        raw_discovery_state = discovery_state_fn() if callable(discovery_state_fn) else {}
+        discovery_state: Dict[str, object] = (
+            dict(raw_discovery_state) if isinstance(raw_discovery_state, dict) else {}
+        )
+        enriched["discovery_tasks"] = discovery_state
+        queue_status = str(discovery_state.get("queue_status") or "").strip().lower()
+        stop_reason = str(discovery_state.get("stop_reason") or "").strip()
+        has_resumable = bool(discovery_state.get("has_resumable_tasks"))
+        can_resume = bool(discovery_state.get("can_resume"))
+        can_force_resume = bool(discovery_state.get("can_force_resume"))
+        is_stopped = (queue_status == "stopped") or bool(stop_reason)
+        if queue is not None and queue.total_tasks > 0 and (queue.total_tasks > 1 or has_resumable or is_stopped):
             cur_idx = max(0, min(queue.current_index, queue.total_tasks - 1))
-            enriched["discovery_task_active"] = True
+            # 非bool型を返すモックによる誤判定・比較例外を防ぐため厳密型チェックを行う
+            is_task_done_fn = getattr(queue, "is_task_completed", None)
+            if callable(is_task_done_fn) and is_task_done_fn(cur_idx) is True:
+                next_idx_fn = getattr(queue, "next_resumable_index", None)
+                next_idx = next_idx_fn() if callable(next_idx_fn) else None
+                if isinstance(next_idx, int) and not isinstance(next_idx, bool) and 0 <= next_idx < queue.total_tasks:
+                    cur_idx = next_idx
+            is_all_done_fn = getattr(queue, "is_all_completed", None)
+            is_all_done = (is_all_done_fn() is True) if callable(is_all_done_fn) else False
+            enriched["discovery_task_active"] = bool(queue.total_tasks > 1 and (has_resumable or not is_all_done))
             enriched["discovery_task_index"] = cur_idx + 1
             enriched["discovery_task_total"] = queue.total_tasks
             enriched["discovery_task_split_count"] = int(getattr(queue, "split_count", 0) or 0)
+            tasks_seq = getattr(queue, "tasks", None)
+            task_text = (
+                tasks_seq[cur_idx].task_text
+                if isinstance(tasks_seq, (list, tuple)) and cur_idx < len(tasks_seq)
+                else ""
+            )
             enriched["discovery_task_title"] = summarize_task_title(
-                queue.tasks[cur_idx].task_text,
+                task_text,
                 cur_idx + 1,
             )
         else:
@@ -239,6 +266,12 @@ class AiskelBridgeServer(BridgeServerDispatchMixin):
             enriched["discovery_task_total"] = 0
             enriched["discovery_task_split_count"] = 0
             enriched["discovery_task_title"] = ""
+        enriched["discovery_task_status"] = queue_status
+        enriched["discovery_task_stopped"] = is_stopped
+        enriched["discovery_task_stop_reason"] = stop_reason
+        enriched["discovery_task_can_resume"] = can_resume
+        enriched["discovery_task_can_force_resume"] = can_force_resume
+        enriched["discovery_task_has_resumable"] = has_resumable
         enriched["pending_task_handoff"] = self._handoff_manager.get_pending_external_task_handoff()
         recovery_status = self.get_recovery_status(tab_id=bound_tab_id or None)
         enriched["recovery_stopped"] = bool(recovery_status.get("stopped"))

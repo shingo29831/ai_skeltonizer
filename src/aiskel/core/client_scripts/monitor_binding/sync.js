@@ -133,6 +133,36 @@
       discoveryTaskIndex: typeof data.discovery_task_index === 'number' ? data.discovery_task_index : 0,
       discoveryTaskTotal: typeof data.discovery_task_total === 'number' ? data.discovery_task_total : 0,
       discoveryTaskTitle: String(data.discovery_task_title || ''),
+      discoveryTasks: (data.discovery_tasks && typeof data.discovery_tasks === 'object' && !Array.isArray(data.discovery_tasks))
+        ? data.discovery_tasks
+        : null,
+      discoveryTaskStatus: String(
+        data.discovery_task_status ||
+        (data.discovery_tasks && (data.discovery_tasks.queue_status || data.discovery_tasks.status)) ||
+        ''
+      ),
+      discoveryTaskStopped: Boolean(
+        data.discovery_task_stopped ||
+        (data.discovery_tasks && (data.discovery_tasks.queue_status === 'stopped' || data.discovery_tasks.stopped || data.discovery_tasks.stop_reason))
+      ),
+      discoveryTaskStopReason: String(
+        data.discovery_task_stop_reason ||
+        (data.discovery_tasks && (data.discovery_tasks.stop_reason || data.discovery_tasks.stopReason)) ||
+        ''
+      ),
+      discoveryTaskCanResume: Boolean(
+        data.discovery_task_can_resume ||
+        (data.discovery_tasks && data.discovery_tasks.can_resume)
+      ),
+      discoveryTaskCanForceResume: Boolean(
+        data.discovery_task_can_force_resume ||
+        (data.discovery_tasks && data.discovery_tasks.can_force_resume)
+      ),
+      discoveryTaskHasResumable: Boolean(
+        data.discovery_task_has_resumable ||
+        (data.discovery_tasks && data.discovery_tasks.has_resumable_tasks)
+      ),
+      recoveryStopped: Boolean(data.recovery_stopped || (data.recovery && data.recovery.stopped)),
     };
     const statusSentAt = options && typeof options._statusSentAt === 'number' ? options._statusSentAt : 0;
     const isStaleExecPoll = Boolean(statusSentAt && typeof lastCommandEndedAt === 'number' && statusSentAt < lastCommandEndedAt);

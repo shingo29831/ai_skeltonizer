@@ -1,6 +1,10 @@
         reverifyBtn.addEventListener('click', () => {
       if (actionPending || reverifyPending || splitPending || configInferPending || !currentState || !currentState.connected || !currentState.isCurrentTabBound) return;
       if (typeof actions.onReverify !== 'function') return;
+      const taskInfo = resolveDiscoveryTaskUiState(currentState);
+      const reverifyOptions = taskInfo.continuable
+        ? { continueTasks: true, forceTaskResume: true }
+        : null;
       reverifyPending = true;
       render(currentState);
       let settled = false;
@@ -11,7 +15,18 @@
         if (currentState) render(currentState);
       };
       try {
-        actions.onReverify(done);
+        // verify_reverify.js直結時は(options, done)、ラッパー経由時は(done, options)で継続フラグを伝播
+        if (typeof reverifyLatestResponse === 'function' && actions.onReverify === reverifyLatestResponse) {
+          if (reverifyOptions) {
+            actions.onReverify(reverifyOptions, done);
+          } else {
+            actions.onReverify(done);
+          }
+        } else if (reverifyOptions) {
+          actions.onReverify(done, reverifyOptions);
+        } else {
+          actions.onReverify(done);
+        }
       } catch (_e) {
         done();
       }
