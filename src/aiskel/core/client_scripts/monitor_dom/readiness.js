@@ -43,8 +43,8 @@
 
   function resolveFallbackPromptRunButton() {
     const selectors = [
-      'ms-prompt-box ms-run-button button.ctrl-enter-submits',
-      'ms-run-button button.ctrl-enter-submits',
+      'ms-prompt-box ms-run-button button.ctrl-enter-submits, ms-prompt-box ms-run-button button.cmd-enter-submits, ms-prompt-box ms-run-button button.meta-enter-submits',
+      'ms-run-button button.ctrl-enter-submits, ms-run-button button.cmd-enter-submits, ms-run-button button.meta-enter-submits',
       'ms-prompt-box ms-run-button button, ms-prompt-box ms-run-button [role="button"]',
       'ms-run-button button, ms-run-button [role="button"]',
       'input-area-v2 .send-button-container button.send-button',

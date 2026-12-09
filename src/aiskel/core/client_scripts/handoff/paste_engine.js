@@ -347,10 +347,10 @@
             if (options.onVerifyFailed) options.onVerifyFailed();
             return;
           }
-          // DOM反映後にql-blank残存やGemini送信ボタン未出現なら1回だけ再同期イベントを発火して確認
+          // DOM反映後にql-blank残存やGemini送信ボタン未出現なら再同期イベントを発火して確認
           const needsQuillResync = Boolean(
             isQuillEditorElement(verifyEl) &&
-            quillSyncAttempts < 1 &&
+            quillSyncAttempts < 2 &&
             (
               (verifyEl.classList && verifyEl.classList.contains('ql-blank')) ||
               isGeminiNewComposerWaitingForSendButton(verifyEl)

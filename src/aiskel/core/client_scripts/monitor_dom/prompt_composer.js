@@ -68,7 +68,7 @@
     }
     // querySelectorAllのDOM出現順でaria-haspopupメニューボタンを誤選択しないよう段階探索
     const prioritySelectors = [
-      'button.ctrl-enter-submits',
+      'button.ctrl-enter-submits, button.cmd-enter-submits, button.meta-enter-submits',
       'button:not([aria-haspopup]), [role="button"]:not([aria-haspopup])',
       'button[aria-haspopup="false"], [role="button"][aria-haspopup="false"]',
       'button, [role="button"]',
@@ -84,10 +84,10 @@
 
   function findPromptRunButton() {
     const selectors = [
-      'ms-prompt-renderer ms-chunk-editor footer ms-prompt-box ms-run-button button.ctrl-enter-submits',
-      'ms-prompt-box ms-run-button.composer-send-button button.ctrl-enter-submits',
-      'ms-run-button.composer-send-button button.ctrl-enter-submits',
-      'ms-run-button button.ctrl-enter-submits',
+      'ms-prompt-renderer ms-chunk-editor footer ms-prompt-box ms-run-button button.ctrl-enter-submits, ms-prompt-renderer ms-chunk-editor footer ms-prompt-box ms-run-button button.cmd-enter-submits, ms-prompt-renderer ms-chunk-editor footer ms-prompt-box ms-run-button button.meta-enter-submits',
+      'ms-prompt-box ms-run-button.composer-send-button button.ctrl-enter-submits, ms-prompt-box ms-run-button.composer-send-button button.cmd-enter-submits, ms-prompt-box ms-run-button.composer-send-button button.meta-enter-submits',
+      'ms-run-button.composer-send-button button.ctrl-enter-submits, ms-run-button.composer-send-button button.cmd-enter-submits, ms-run-button.composer-send-button button.meta-enter-submits',
+      'ms-run-button button.ctrl-enter-submits, ms-run-button button.cmd-enter-submits, ms-run-button button.meta-enter-submits',
       'ms-prompt-renderer ms-chunk-editor footer ms-prompt-box ms-run-button button, ms-prompt-renderer ms-chunk-editor footer ms-prompt-box ms-run-button [role="button"]',
       'ms-prompt-renderer ms-chunk-editor footer ms-run-button button, ms-prompt-renderer ms-chunk-editor footer ms-run-button [role="button"]',
       'ms-prompt-renderer ms-prompt-box ms-run-button button, ms-prompt-renderer ms-prompt-box ms-run-button [role="button"]',
@@ -269,7 +269,12 @@
   }
 
   function canTriggerKeyboardSubmit(ev) {
-    const target = ev.target && ev.target.nodeType === 1 ? ev.target : document.activeElement;
+    const rawTarget = ev && ev.target
+      ? (ev.target.nodeType === 3 ? ev.target.parentElement : (ev.target.nodeType === 1 ? ev.target : document.activeElement))
+      : document.activeElement;
+    const target = typeof resolvePromptEditableTarget === 'function'
+      ? resolvePromptEditableTarget(rawTarget)
+      : rawTarget;
     if (!isEditableInputElement(target)) return false;
     const visibleButtons = Array.from(document.querySelectorAll('ms-run-button')).filter((el) => isElementVisible(el));
     if (visibleButtons.length > 0 && visibleButtons.every((btn) => isRunButtonDisabled(btn))) {

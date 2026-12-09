@@ -3,7 +3,7 @@
   }
 
   function normalizeVerifyText(text) {
-    return stripVerifyInvisibleChars(text).replace(/\r\n/g, '\n').trim();
+    return stripVerifyInvisibleChars(text).replace(/\u00A0/g, ' ').replace(/\r\n?/g, '\n').trim();
   }
 
   function collapseWhitespaceForVerify(text) {
@@ -80,15 +80,20 @@
         targetEl.focus();
       } catch (_e2) {}
     }
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+      try {
+        targetEl.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+      } catch (_e) {}
+    }
   }
 
   function dispatchQuillSyncEvents(targetEl, text, inputType) {
     if (!targetEl || !targetEl.isConnected) return;
     const evType = inputType || 'insertFromPaste';
-    // insertFromPaste時は巨大文字列のdata指定を避けAngular/Quillのイベント処理互換を保つ
-    const evData = evType === 'insertFromPaste'
-      ? null
-      : (typeof text === 'string' && text.length <= 256 ? text : null);
+    // insertText時のみ小サイズ文字列をdataへ載せinsertFromPaste/削除時はnullを保つ
+    const evData = evType === 'insertText' && typeof text === 'string' && text.length <= 256
+      ? text
+      : null;
     try {
       targetEl.dispatchEvent(new InputEvent('input', {
         bubbles: true,
@@ -105,16 +110,26 @@
 
   function applyQuillParagraphNodes(targetEl, text) {
     if (isInvalidPasteTarget(targetEl) || !isQuillEditorElement(targetEl)) return false;
-    const rawText = String(text || '');
+    const rawText = String(text == null ? '' : text);
     const isEmpty = !stripVerifyInvisibleChars(rawText).trim();
     focusEditableTargetSafely(targetEl);
+    let dt = null;
+    if (!isEmpty && typeof DataTransfer === 'function') {
+      try {
+        dt = new DataTransfer();
+        dt.setData('text/plain', rawText);
+      } catch (_e) {
+        dt = null;
+      }
+    }
     try {
       targetEl.dispatchEvent(new InputEvent('beforeinput', {
         bubbles: true,
         cancelable: true,
         composed: true,
-        inputType: 'insertFromPaste',
+        inputType: isEmpty ? 'deleteContentBackward' : 'insertFromPaste',
         data: null,
+        dataTransfer: dt,
       }));
     } catch (_e) {}
     const frag = document.createDocumentFragment();
@@ -146,7 +161,7 @@
         sel.addRange(range);
       }
     } catch (_e) {}
-    dispatchQuillSyncEvents(targetEl, rawText, 'insertFromPaste');
+    dispatchQuillSyncEvents(targetEl, rawText, isEmpty ? 'deleteContentBackward' : 'insertFromPaste');
     return true;
   }
 
