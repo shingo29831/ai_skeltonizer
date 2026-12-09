@@ -326,10 +326,16 @@
             : rawVerifyEl;
           // 再マウントでDOMから切断されたreadyElや不可視/.ql-clipboardの偽陽性を防ぐ
           const verifyInvalidTarget = isInvalidPasteTarget(verifyEl);
-          const currentVal = !verifyInvalidTarget ? getEditableInputText(verifyEl) : '';
-          const verifyOnlyPlaceholder = verifyInvalidTarget || isTargetPlaceholderOnly(verifyEl, currentVal);
+          // SPA初期ハイドレーション中の要素差し替えはリトライ回数を消費せず再待機する
+          if (verifyInvalidTarget) {
+            settlingPaste = false;
+            pollTimer = window.setTimeout(attemptPaste, HANDOFF_PASTE_POLL_MS);
+            return;
+          }
+          const currentVal = getEditableInputText(verifyEl);
+          const verifyOnlyPlaceholder = isTargetPlaceholderOnly(verifyEl, currentVal);
           // 既存下書きやプレースホルダーのみ残った場合を弾くため貼付テキスト本体のアンカー一致を検証
-          if (verifyInvalidTarget || verifyOnlyPlaceholder || !isHandoffTextPresent(currentVal, textToPaste)) {
+          if (verifyOnlyPlaceholder || !isHandoffTextPresent(currentVal, textToPaste)) {
             if (pasteRetries < HANDOFF_MAX_PASTE_RETRIES) {
               pasteRetries += 1;
               settlingPaste = false;

@@ -1,5 +1,6 @@
-  const HANDOFF_CLAIM_RETRY_MS = 400;
-  const HANDOFF_MAX_CLAIM_RETRIES = 12;
+  const HANDOFF_CLAIM_RETRY_MS = 500;
+  const HANDOFF_MAX_CLAIM_RETRIES = 30;
+  const HANDOFF_CLAIM_WATCH_MAX_TICKS = 90;
   const EXT_PENDING_HANDOFF_STORAGE_KEY = 'aiskel_ext_pending_handoff_id';
   let handoffClaimInFlight = false;
   let handoffClaimWatchTimer = null;
@@ -37,16 +38,16 @@
     if (handoffClaimWatchTimer !== null) return;
     let ticks = 0;
     handoffClaimWatchTimer = window.setInterval(() => {
-      ticks += 1;
-      if (ticks > 30) {
-        window.clearInterval(handoffClaimWatchTimer);
-        handoffClaimWatchTimer = null;
-        return;
-      }
       if (typeof activePasteTask !== 'undefined' && activePasteTask && activePasteTask.priority === 'handoff') {
         return;
       }
       if (typeof isAuthRedirectLocation === 'function' && isAuthRedirectLocation(window.location.href)) {
+        return;
+      }
+      ticks += 1;
+      if (ticks > HANDOFF_CLAIM_WATCH_MAX_TICKS) {
+        window.clearInterval(handoffClaimWatchTimer);
+        handoffClaimWatchTimer = null;
         return;
       }
       const hasMarker = Boolean(readPendingHandoffIdFallback()) || (
@@ -149,6 +150,12 @@
       },
       onTimeout: (timeoutInfo) => {
         handoffSessionActive = false;
+        // 終端失敗後のウォッチャー再起動による再claim・手動貼付妨害を防ぐ
+        clearPendingHandoffIdFallback();
+        if (handoffClaimWatchTimer !== null) {
+          window.clearInterval(handoffClaimWatchTimer);
+          handoffClaimWatchTimer = null;
+        }
         if (timeoutInfo && timeoutInfo.authBlocked && timeoutInfo.diagMessage) {
           const msg = '新規タブの認証・初期化完了を待機中にタイムアウトしました（' + timeoutInfo.diagMessage + '）';
           const canReportPanel = typeof reportBridgeError === 'function' && (
@@ -165,6 +172,12 @@
       },
       onVerifyFailed: () => {
         handoffSessionActive = false;
+        // 終端失敗後のウォッチャー再起動による再claim・手動貼付妨害を防ぐ
+        clearPendingHandoffIdFallback();
+        if (handoffClaimWatchTimer !== null) {
+          window.clearInterval(handoffClaimWatchTimer);
+          handoffClaimWatchTimer = null;
+        }
         showToast('aiskel 自動貼り付けの反映を確認できませんでした（手動で貼り付けてください）', true);
       },
     });
@@ -208,7 +221,10 @@
         handoffSessionActive = false;
         return;
       }
-      clearPendingHandoffIdFallback();
+      // 貼付成功・ack完了前のリダイレクトや再試行に備えhandoff_idを保持し続ける
+      if (res.data.handoff && res.data.handoff.handoff_id) {
+        savePendingHandoffIdFallback(res.data.handoff.handoff_id);
+      }
       if (res.data.binding && typeof applyBindingResponse === 'function') {
         const bindingData = Object.assign({}, res.data.binding);
         if (
@@ -234,6 +250,7 @@
       const handoff = res.data.handoff;
       const textToPaste = handoff.combined_text || [handoff.response_text, handoff.summary_text].filter(Boolean).join('\n\n');
       if (!textToPaste) {
+        clearPendingHandoffIdFallback();
         handoffSessionActive = false;
         if (handoffClaimWatchTimer !== null) {
           window.clearInterval(handoffClaimWatchTimer);
