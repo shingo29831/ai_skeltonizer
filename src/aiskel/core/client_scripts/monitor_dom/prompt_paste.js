@@ -23,11 +23,11 @@
         targetEl.value = text;
       }
       try {
-        targetEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertFromPaste', data: text }));
+        targetEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertFromPaste', data: text }));
       } catch (_e) {
-        targetEl.dispatchEvent(new Event('input', { bubbles: true }));
+        targetEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       }
-      targetEl.dispatchEvent(new Event('change', { bubbles: true }));
+      targetEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
       try {
         if (typeof targetEl.setSelectionRange === 'function') {
           targetEl.setSelectionRange(text.length, text.length);
@@ -74,7 +74,7 @@
     const readEditableText = (node) => (
       typeof getEditableInputText === 'function' ? getEditableInputText(node) : (node.textContent || '')
     );
-    const beforeText = readEditableText(targetEl);
+    let usedFallback = false;
     try {
       const sel = window.getSelection();
       if (sel) {
@@ -86,18 +86,19 @@
       const inserted = Boolean(document.execCommand && document.execCommand('insertText', false, rawText));
       const afterInsertText = readEditableText(targetEl);
       const onlyPlaceholder = typeof isPlaceholderOnlyInputText === 'function' && isPlaceholderOnlyInputText(targetEl, afterInsertText);
-      // 非アクティブタブ等でexecCommandが既存テキスト置換や空クリアを無視した場合はDOMフォールバックへ切替
+      // execCommandの部分挿入・置換失敗・空クリア無視を検知してDOMフォールバックへ切替
       const failedClear = !hasVisiblePromptText(rawText) && hasVisiblePromptText(afterInsertText) && !onlyPlaceholder;
-      const failedReplace = Boolean(
+      const failedInsertOrReplace = Boolean(
         hasVisiblePromptText(rawText) &&
-        (hasVisiblePromptText(beforeText) || !document.hasFocus()) &&
         normLines(afterInsertText) !== normLines(rawText)
       );
-      if (!inserted || failedClear || failedReplace || (hasVisiblePromptText(rawText) && (!hasVisiblePromptText(afterInsertText) || onlyPlaceholder))) {
+      if (!inserted || failedClear || failedInsertOrReplace || (hasVisiblePromptText(rawText) && (!hasVisiblePromptText(afterInsertText) || onlyPlaceholder))) {
         applyFallbackNodes();
+        usedFallback = true;
       }
     } catch (_e) {
       applyFallbackNodes();
+      usedFallback = true;
     }
     if (isQuillEditor && targetEl.classList) {
       const currentText = getEditableInputText(targetEl);
@@ -114,11 +115,12 @@
         sel.addRange(range);
       }
     } catch (_e) {}
+    const syncInputType = usedFallback && isQuillEditor ? 'insertText' : 'insertFromPaste';
     try {
-      targetEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertFromPaste', data: rawText }));
+      targetEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: syncInputType, data: rawText }));
     } catch (_e) {
-      targetEl.dispatchEvent(new Event('input', { bubbles: true }));
+      targetEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     }
-    targetEl.dispatchEvent(new Event('change', { bubbles: true }));
+    targetEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
     return true;
   }

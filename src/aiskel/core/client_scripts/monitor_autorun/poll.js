@@ -297,6 +297,7 @@
     if (dispatchCtx) {
       dispatchCtx.authReadyStableSince = 0;
       dispatchCtx.geminiMissingSendButtonPolls = 0;
+      dispatchCtx.geminiSendButtonNudgeCount = 0;
       dispatchCtx.geminiSendButtonNudged = false;
       dispatchCtx.hardDeadline = Date.now() + effectiveTimeout + stableHoldMs + 1000;
     }

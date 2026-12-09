@@ -259,6 +259,8 @@
     }
     const tag = (el.tagName || '').toUpperCase();
     if (tag === 'TEXTAREA') return true;
+    // .ql-editor未水和のrich-textareaホストを入力可能と誤認しない
+    if (tag === 'RICH-TEXTAREA' && !el.isContentEditable) return false;
     const ceAttr = el.getAttribute('contenteditable');
     const ce = typeof ceAttr === 'string' ? ceAttr.trim().toLowerCase() : null;
     if (ce === 'false') return false;

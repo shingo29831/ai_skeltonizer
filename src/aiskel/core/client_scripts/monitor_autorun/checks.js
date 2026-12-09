@@ -139,7 +139,9 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
   }
 
   function nudgeGeminiComposerForSendButton(ctxSnapshot) {
-    if (!ctxSnapshot || ctxSnapshot.geminiSendButtonNudged) return false;
+    if (!ctxSnapshot) return false;
+    const nudgeCount = ctxSnapshot.geminiSendButtonNudgeCount || 0;
+    if (nudgeCount >= 3) return false;
     const inputEl = typeof findAutoRunPromptInputElement === 'function'
       ? findAutoRunPromptInputElement()
       : null;
@@ -148,12 +150,20 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
     if (isAutoRunQuillPlaceholderOnly(inputEl, cleanText)) return false;
     ctxSnapshot.geminiMissingSendButtonPolls = (ctxSnapshot.geminiMissingSendButtonPolls || 0) + 1;
     const hasStaleBlankClass = Boolean(inputEl.classList && inputEl.classList.contains('ql-blank'));
-    if (!hasStaleBlankClass && ctxSnapshot.geminiMissingSendButtonPolls < 2) return false;
+    const requiredPolls = nudgeCount === 0 ? 2 : 3;
+    if (!hasStaleBlankClass && ctxSnapshot.geminiMissingSendButtonPolls < requiredPolls) return false;
+    ctxSnapshot.geminiMissingSendButtonPolls = 0;
+    ctxSnapshot.geminiSendButtonNudgeCount = nudgeCount + 1;
     ctxSnapshot.geminiSendButtonNudged = true;
-    // Gemini新UIで貼付後も送信ボタン未描画・無効のままの場合に1回だけ入力同期を補完する
+    // 初回ハイドレーション遅延で送信ボタン未描画・無効のままの場合に入力同期を段階補完する
     if (hasStaleBlankClass) {
       inputEl.classList.remove('ql-blank');
     }
+    try {
+      if (typeof inputEl.focus === 'function') {
+        inputEl.focus({ preventScroll: true });
+      }
+    } catch (_e) {}
     try {
       inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: false, composed: true, inputType: 'insertText', data: null }));
     } catch (_e) {

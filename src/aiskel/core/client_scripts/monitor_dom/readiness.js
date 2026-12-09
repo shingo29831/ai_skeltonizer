@@ -25,6 +25,7 @@
       for (const el of nodes) {
         if (el.closest('ms-chat-turn, ms-system-instructions, ms-model-selector, user-query, model-response, .ql-clipboard, .cdk-visually-hidden, .cdk-live-announcer-element, [data-aiskel-ui="true"]')) continue;
         if (el.closest('#chat-history, infinite-scroller[data-test-id="chat-history-container"]') && !el.closest('input-area-v2, .input-area-container, input-container')) continue;
+        if ((el.tagName || '').toUpperCase() === 'RICH-TEXTAREA' && !el.isContentEditable) continue;
         if (
           isElementVisible(el) &&
           !el.disabled &&
