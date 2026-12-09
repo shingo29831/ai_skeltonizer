@@ -2,9 +2,10 @@
 import sys
 from datetime import datetime
 from http import HTTPStatus
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from .aistudio_bridge_handoff_apply import (
+    clear_recovery_stop_safe,
     execute_handoff_precheck,
     record_recovery_stop_safe,
     resolve_config_infer_target,
