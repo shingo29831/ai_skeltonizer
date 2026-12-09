@@ -15,6 +15,32 @@ from .types import (
 PENDING_TASKS_FILENAME = "pending_tasks.json"
 TASK_QUEUE_TTL_SEC = 12 * 60 * 60
 
+TASK_OUTCOME_COMPLETED = "completed"
+TASK_OUTCOME_NO_CHANGE = "no_change"
+TASK_OUTCOME_SKIPPED = "skipped"
+TASK_OUTCOME_STOPPED = "stopped"
+TASK_OUTCOME_FAILED = "failed"
+COMPLETED_TASK_OUTCOMES = frozenset(
+    {
+        TASK_OUTCOME_COMPLETED,
+        TASK_OUTCOME_NO_CHANGE,
+        TASK_OUTCOME_SKIPPED,
+    }
+)
+STOPPED_TASK_OUTCOMES = frozenset({TASK_OUTCOME_STOPPED, TASK_OUTCOME_FAILED})
+VALID_TASK_OUTCOMES = COMPLETED_TASK_OUTCOMES | STOPPED_TASK_OUTCOMES
+
+QUEUE_STATUS_ACTIVE = "active"
+QUEUE_STATUS_STOPPED = "stopped"
+QUEUE_STATUS_COMPLETED = "completed"
+VALID_QUEUE_STATUSES = frozenset(
+    {
+        QUEUE_STATUS_ACTIVE,
+        QUEUE_STATUS_STOPPED,
+        QUEUE_STATUS_COMPLETED,
+    }
+)
+
 def summarize_task_title(task_text: str, index: int) -> str:
     """タスク本文から表示・計画用の1行サマリーを抽出する。"""
     lines = [ln.strip() for ln in (task_text or "").splitlines() if ln.strip()]
@@ -61,6 +87,8 @@ class DiscoveryTaskQueue:
     handoff_contexts: Dict[int, str] = field(default_factory=dict)
     allow_reorganize: Optional[bool] = None
     split_count: int = 0
+    status: str = QUEUE_STATUS_ACTIVE
+    stop_reason: str = ""
 
     @property
     def total_tasks(self) -> int:
@@ -79,6 +107,98 @@ class DiscoveryTaskQueue:
         if self.current_index < 0:
             return list(self.tasks)
         return list(self.tasks[self.current_index + 1 :])
+
+    def is_task_completed(self, index: Optional[int] = None) -> bool:
+        """指定タスク（省略時は現在タスク）が完了済み結果を持つか判定する。"""
+        idx = self.current_index if index is None else index
+        if idx < 0 or idx >= len(self.tasks):
+            return False
+        return self.task_outcomes.get(idx) in COMPLETED_TASK_OUTCOMES
+
+    def next_resumable_index(self) -> Optional[int]:
+        """現在位置以降で未完了のまま残っている先頭タスクの0始まりインデックスを返す。"""
+        if not self.tasks:
+            return None
+        start = max(0, self.current_index)
+        for idx in range(start, len(self.tasks)):
+            if self.task_outcomes.get(idx) not in COMPLETED_TASK_OUTCOMES:
+                return idx
+        return None
+
+    def is_all_completed(self) -> bool:
+        """現在位置以降の全タスクが完了しているか返す。"""
+        return self.next_resumable_index() is None
+
+    def has_resumable_tasks(self) -> bool:
+        """停止または現在タスク完了後に再開・進行可能な未完了タスクが残っているか返す。"""
+        return self.next_resumable_index() is not None
+
+    def resumable_tasks(self) -> List[DiscoveryTask]:
+        """再開対象タスク以降の未完了タスクリストを返す。"""
+        idx = self.next_resumable_index()
+        if idx is None:
+            return []
+        return list(self.tasks[idx:])
+
+    def is_stopped(self) -> bool:
+        """キューが停止状態か判定する。"""
+        return self.status == QUEUE_STATUS_STOPPED
+
+    def mark_current_completed(
+        self,
+        outcome: str = TASK_OUTCOME_COMPLETED,
+        *,
+        handoff_xml: Optional[str] = None,
+    ) -> bool:
+        """現在タスクを完了状態として記録し、全完了時はキュー状態も完了へ更新する。"""
+        if outcome not in COMPLETED_TASK_OUTCOMES:
+            raise ValueError(f"不正な完了結果です: {outcome}")
+        if not (0 <= self.current_index < len(self.tasks)):
+            return False
+        self.task_outcomes[self.current_index] = outcome
+        if outcome == TASK_OUTCOME_SKIPPED:
+            self.handoff_contexts.pop(self.current_index, None)
+        elif isinstance(handoff_xml, str) and handoff_xml.strip():
+            self.handoff_contexts[self.current_index] = handoff_xml.strip()
+        self.stop_reason = ""
+        self.status = QUEUE_STATUS_COMPLETED if self.is_all_completed() else QUEUE_STATUS_ACTIVE
+        self.updated_at = time.time()
+        return True
+
+    def mark_stopped(
+        self,
+        reason: str = "",
+        *,
+        task_outcome: Optional[str] = TASK_OUTCOME_STOPPED,
+    ) -> None:
+        """キューを停止状態へ遷移させる（既に完了済みの現在タスク結果は上書きしない）。"""
+        if task_outcome is not None and task_outcome not in STOPPED_TASK_OUTCOMES:
+            raise ValueError(f"不正な停止結果です: {task_outcome}")
+        self.status = QUEUE_STATUS_STOPPED
+        self.stop_reason = (reason or "").strip()
+        if (
+            task_outcome in STOPPED_TASK_OUTCOMES
+            and 0 <= self.current_index < len(self.tasks)
+            and self.task_outcomes.get(self.current_index) not in COMPLETED_TASK_OUTCOMES
+        ):
+            self.task_outcomes[self.current_index] = task_outcome
+        self.updated_at = time.time()
+
+    def prepare_for_resume(self) -> Optional[int]:
+        """停止または完了状態から再開対象インデックスを確定し、キューを進行可能状態へリセットする。"""
+        target_idx = self.next_resumable_index()
+        if target_idx is None:
+            self.status = QUEUE_STATUS_COMPLETED
+            self.stop_reason = ""
+            self.updated_at = time.time()
+            return None
+        self.current_index = target_idx
+        if self.task_outcomes.get(target_idx) in STOPPED_TASK_OUTCOMES:
+            self.task_outcomes.pop(target_idx, None)
+        self.status = QUEUE_STATUS_ACTIVE
+        self.stop_reason = ""
+        self.updated_at = time.time()
+        return target_idx
 
     def can_split_current(
         self,
@@ -237,6 +357,8 @@ class DiscoveryTaskQueue:
                 (k + shift if k >= insert_at else k): v
                 for k, v in self.handoff_contexts.items()
             }
+        if self.status == QUEUE_STATUS_COMPLETED:
+            self.status = QUEUE_STATUS_ACTIVE
         self.split_count += 1
         self.updated_at = time.time()
         return DynamicSplitResult(
@@ -255,11 +377,15 @@ class DiscoveryTaskQueue:
         total = len(self.tasks)
         for idx, task in enumerate(self.tasks):
             if idx < active_index:
-                outcome = self.task_outcomes.get(idx, "completed")
-                if outcome == "no_change":
+                outcome = self.task_outcomes.get(idx, TASK_OUTCOME_COMPLETED)
+                if outcome == TASK_OUTCOME_NO_CHANGE:
                     status = "変更なし完了"
-                elif outcome == "skipped":
+                elif outcome == TASK_OUTCOME_SKIPPED:
                     status = "スキップ"
+                elif outcome == TASK_OUTCOME_STOPPED:
+                    status = "停止"
+                elif outcome == TASK_OUTCOME_FAILED:
+                    status = "失敗"
                 else:
                     status = "完了"
             elif idx == active_index:
@@ -301,6 +427,10 @@ class DiscoveryTaskQueue:
             data["allow_reorganize"] = self.allow_reorganize
         if self.split_count > 0:
             data["split_count"] = self.split_count
+        if self.status and self.status != QUEUE_STATUS_ACTIVE:
+            data["status"] = self.status
+        if self.stop_reason:
+            data["stop_reason"] = self.stop_reason
         return data
 
     @classmethod
@@ -344,7 +474,7 @@ class DiscoveryTaskQueue:
                     idx_key = int(k)
                 except (TypeError, ValueError):
                     continue
-                if 0 <= idx_key < len(parsed_tasks) and isinstance(v, str) and v in ("completed", "no_change", "skipped"):
+                if 0 <= idx_key < len(parsed_tasks) and isinstance(v, str) and v in VALID_TASK_OUTCOMES:
                     parsed_outcomes[idx_key] = v
         parsed_contexts: Dict[int, str] = {}
         raw_contexts = data.get("handoff_contexts")
@@ -362,6 +492,10 @@ class DiscoveryTaskQueue:
         parsed_allow_reorg = raw_allow_reorg if isinstance(raw_allow_reorg, bool) else None
         raw_split_count = data.get("split_count", 0)
         split_count = max(0, int(raw_split_count)) if _is_valid_int(raw_split_count) else 0
+        raw_status = data.get("status")
+        status = raw_status if isinstance(raw_status, str) and raw_status in VALID_QUEUE_STATUSES else QUEUE_STATUS_ACTIVE
+        raw_stop_reason = data.get("stop_reason")
+        stop_reason = raw_stop_reason.strip() if isinstance(raw_stop_reason, str) else ""
         return cls(
             queue_id=str(data.get("queue_id") or ""),
             project_root=str(data.get("project_root") or ""),
@@ -375,4 +509,24 @@ class DiscoveryTaskQueue:
             handoff_contexts=parsed_contexts,
             allow_reorganize=parsed_allow_reorg,
             split_count=split_count,
+            status=status,
+            stop_reason=stop_reason,
         )
+
+@dataclass
+class TaskResumePreparation:
+    """停止・完了状態からの残タスク継続再開準備の結果を保持する。"""
+
+    ok: bool
+    queue: Optional[DiscoveryTaskQueue] = None
+    task_index: int = 0
+    task_number: int = 0
+    total_tasks: int = 0
+    combined_text: str = ""
+    target_summary: str = ""
+    primary_file_count: int = 0
+    dependency_file_count: int = 0
+    all_completed: bool = False
+    resumed_same_task: bool = False
+    advanced_to_next: bool = False
+    error: str = ""

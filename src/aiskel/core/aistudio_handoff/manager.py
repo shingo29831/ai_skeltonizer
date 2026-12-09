@@ -4,35 +4,23 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import replace
-from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Dict, Optional, Union
 
 from ...prompt_constraints import OrganizeOptions, resolve_organize_options
-from .bridge_session import update_bridge_session_task_state
+from .discovery_state import _PatchHandoffDiscoveryMixin
 from .tab_state import _PatchHandoffTabStateMixin
-from .task_queue import (
-    DiscoveryTaskQueue,
-    clear_pending_task_queue,
-    insert_discovery_subtasks,
-    load_pending_task_queue,
-)
 from .text import format_handoff_prompt_text
 from .types import (
-    DEFAULT_MAX_DYNAMIC_SPLITS,
-    DEFAULT_MAX_QUEUE_TASKS,
-    DEFAULT_MAX_SPLIT_DEPTH,
     HANDOFF_TTL_SEC,
     MAX_PENDING_HANDOFFS,
     MAX_TRACKED_AUTO_TABS,
-    DiscoveryTask,
-    DynamicSplitResult,
     HandoffKind,
     TabHandoffPayload,
 )
 
 __all__ = ["PatchHandoffManager"]
 
-class PatchHandoffManager(_PatchHandoffTabStateMixin):
+class PatchHandoffManager(_PatchHandoffTabStateMixin, _PatchHandoffDiscoveryMixin):
     """パッチ検知時の新規タブ引き継ぎペイロードをTTL付きでスレッドセーフに管理する。"""
 
     def __init__(self, ttl_sec: float = HANDOFF_TTL_SEC) -> None:
@@ -53,112 +41,13 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin):
         self._tab_handoff_contexts: "OrderedDict[str, str]" = OrderedDict()
         self._discovery_queue: Optional[Any] = None
         self._pending_external_task_handoff: Optional[Dict[str, object]] = None
+        self._discovery_execution_active: bool = False
+        self._discovery_execution_tab_id: Optional[str] = None
+        self._discovery_execution_queue_id: Optional[str] = None
+        self._discovery_execution_task_index: Optional[int] = None
+        self._discovery_resume_in_progress: bool = False
         self._last_detected_patch: Optional[str] = None
         self._tab_no_patch_retries: "OrderedDict[str, int]" = OrderedDict()
-
-    def set_discovery_queue(self, queue: Optional[Any]) -> None:
-        """現在アクティブな分割Discoveryタスクキューを保持する。"""
-        with self._queue_io_lock:
-            with self._lock:
-                self._discovery_queue = queue
-
-    def get_discovery_queue(self) -> Optional[Any]:
-        """保持中の分割Discoveryタスクキューを返す。"""
-        with self._lock:
-            return self._discovery_queue
-
-    def insert_discovery_subtasks(
-        self,
-        subtasks: Sequence[DiscoveryTask],
-        *,
-        max_split_depth: int = DEFAULT_MAX_SPLIT_DEPTH,
-        max_dynamic_splits: int = DEFAULT_MAX_DYNAMIC_SPLITS,
-        max_total_tasks: int = DEFAULT_MAX_QUEUE_TASKS,
-        project_root: Optional[Path] = None,
-        output_dir: Optional[Path] = None,
-        session_dir: Optional[Path] = None,
-        persist: Optional[bool] = None,
-    ) -> DynamicSplitResult:
-        """現在タスクの直後（未処理キュー先頭）へサブタスク群を割り込み挿入し、必要に応じ永続化・セッション同期する。"""
-        with self._queue_io_lock:
-            with self._lock:
-                queue = self._discovery_queue
-            if queue is None and project_root is not None:
-                loaded = load_pending_task_queue(project_root, output_dir=output_dir)
-                if loaded is not None:
-                    with self._lock:
-                        if self._discovery_queue is None:
-                            self._discovery_queue = loaded
-                        queue = self._discovery_queue
-            if queue is None:
-                return DynamicSplitResult(accepted=False, reason="no_active_queue")
-            if isinstance(queue, DiscoveryTaskQueue):
-                return insert_discovery_subtasks(
-                    queue,
-                    subtasks,
-                    project_root=project_root,
-                    output_dir=output_dir,
-                    session_dir=session_dir,
-                    max_split_depth=max_split_depth,
-                    max_dynamic_splits=max_dynamic_splits,
-                    max_total_tasks=max_total_tasks,
-                    persist=persist,
-                )
-            insert_fn = getattr(queue, "insert_subtasks_after_current", None)
-            if not callable(insert_fn):
-                return DynamicSplitResult(accepted=False, reason="unsupported_queue")
-            return insert_fn(
-                subtasks,
-                max_split_depth=max_split_depth,
-                max_dynamic_splits=max_dynamic_splits,
-                max_total_tasks=max_total_tasks,
-            )
-
-    def clear_discovery_queue(
-        self,
-        *,
-        project_root: Optional[Path] = None,
-        output_dir: Optional[Path] = None,
-        session_dir: Optional[Path] = None,
-    ) -> None:
-        """保持中の分割Discoveryタスクキューと保留外部引き継ぎをクリアする。"""
-        # 動的挿入I/Oとの競合で削除済みファイルの再読込やセッション状態上書きを防ぐ
-        with self._queue_io_lock:
-            with self._lock:
-                prev_queue = self._discovery_queue
-                self._discovery_queue = None
-                self._pending_external_task_handoff = None
-                self._tab_no_patch_retries.clear()
-                self._tab_handoff_contexts.clear()
-            resolved_root = project_root
-            if resolved_root is None and prev_queue is not None:
-                raw_root = str(getattr(prev_queue, "project_root", "") or "").strip()
-                if raw_root:
-                    resolved_root = Path(raw_root)
-            if resolved_root is not None:
-                clear_pending_task_queue(resolved_root, output_dir=output_dir)
-                update_bridge_session_task_state(
-                    resolved_root,
-                    clear_task_state=True,
-                    session_dir=session_dir,
-                )
-
-    def set_pending_external_task_handoff(self, info: Optional[Dict[str, object]]) -> None:
-        """外部CLIからの次タスク起動通知を保持する。"""
-        with self._lock:
-            self._pending_external_task_handoff = dict(info) if info is not None else None
-
-    def get_pending_external_task_handoff(self) -> Optional[Dict[str, object]]:
-        """保留中の外部次タスク起動通知のスナップショットを返す。"""
-        with self._lock:
-            return dict(self._pending_external_task_handoff) if self._pending_external_task_handoff is not None else None
-
-    def consume_pending_external_task_handoff(self) -> Optional[Dict[str, object]]:
-        """保留中の外部次タスク起動通知を原子的に取り出して解放する。"""
-        with self._lock:
-            current = self._pending_external_task_handoff
-            self._pending_external_task_handoff = None
-            return dict(current) if current is not None else None
 
     def has_active_handoff(self, handoff_id: str) -> bool:
         """指定引き継ぎIDがTTL内で未消費のまま保持されているか返す。"""

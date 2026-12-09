@@ -27,9 +27,15 @@ from .bridge_session import (
     update_bridge_session_task_state,
 )
 from .task_queue_model import (
+    COMPLETED_TASK_OUTCOMES,
     PENDING_TASKS_FILENAME,
+    QUEUE_STATUS_ACTIVE,
+    TASK_OUTCOME_COMPLETED,
+    TASK_OUTCOME_SKIPPED,
+    TASK_OUTCOME_STOPPED,
     TASK_QUEUE_TTL_SEC,
     DiscoveryTaskQueue,
+    TaskResumePreparation,
     summarize_task_title,
 )
 from .text import (
@@ -355,14 +361,21 @@ def advance_task_queue_after_cli_apply(
             return False
 
     prev_index_0 = queue.current_index
+    prev_status = queue.status
+    prev_stop_reason = queue.stop_reason
     prev_updated_at = queue.updated_at
     prev_outcomes = dict(queue.task_outcomes)
-    queue.task_outcomes.setdefault(prev_index_0, "completed")
+    if queue.task_outcomes.get(prev_index_0) not in COMPLETED_TASK_OUTCOMES:
+        queue.task_outcomes[prev_index_0] = TASK_OUTCOME_COMPLETED
     queue.current_index = next_index_0
+    queue.status = QUEUE_STATUS_ACTIVE
+    queue.stop_reason = ""
     queue.updated_at = time.time()
     saved = save_pending_task_queue(project_root, queue, output_dir=session_output_dir)
     if saved is None:
         queue.current_index = prev_index_0
+        queue.status = prev_status
+        queue.stop_reason = prev_stop_reason
         queue.updated_at = prev_updated_at
         queue.task_outcomes = prev_outcomes
         print(f"\n⚠️ 次タスク ({next_index_0 + 1}/{queue.total_tasks}) のキュー状態保存に失敗しました。", file=sys.stderr, flush=True)
@@ -449,3 +462,178 @@ def insert_discovery_subtasks(
             session_dir=session_dir,
         )
     return result
+
+def mark_task_queue_stopped(
+    project_root: Path,
+    queue: DiscoveryTaskQueue,
+    *,
+    reason: str = "",
+    task_outcome: Optional[str] = TASK_OUTCOME_STOPPED,
+    output_dir: Optional[Path] = None,
+    session_dir: Optional[Path] = None,
+    persist: bool = True,
+) -> bool:
+    """タスクキューを停止状態へ遷移させ、必要に応じて永続化・セッション同期する。"""
+    prev_status = queue.status
+    prev_stop_reason = queue.stop_reason
+    prev_outcomes = dict(queue.task_outcomes)
+    prev_updated_at = queue.updated_at
+    queue.mark_stopped(reason=reason, task_outcome=task_outcome)
+    if persist:
+        resolved_root = project_root.resolve()
+        if save_pending_task_queue(resolved_root, queue, output_dir=output_dir) is None:
+            queue.status = prev_status
+            queue.stop_reason = prev_stop_reason
+            queue.task_outcomes = prev_outcomes
+            queue.updated_at = prev_updated_at
+            return False
+        update_bridge_session_task_state(
+            resolved_root,
+            queue_id=queue.queue_id,
+            current_index=queue.current_index,
+            total_tasks=queue.total_tasks,
+            split_count=queue.split_count,
+            session_dir=session_dir,
+        )
+    return True
+
+def mark_current_task_completed(
+    project_root: Path,
+    queue: DiscoveryTaskQueue,
+    *,
+    outcome: str = TASK_OUTCOME_COMPLETED,
+    handoff_xml: Optional[str] = None,
+    output_dir: Optional[Path] = None,
+    session_dir: Optional[Path] = None,
+    persist: bool = True,
+) -> bool:
+    """現在タスクを完了状態として記録し、必要に応じて永続化・セッション同期する。"""
+    prev_status = queue.status
+    prev_stop_reason = queue.stop_reason
+    prev_outcomes = dict(queue.task_outcomes)
+    prev_contexts = dict(queue.handoff_contexts)
+    prev_updated_at = queue.updated_at
+    extracted_xml = (
+        extract_task_handoff_xml(handoff_xml)
+        if outcome != TASK_OUTCOME_SKIPPED and isinstance(handoff_xml, str) and handoff_xml.strip()
+        else None
+    )
+    if not queue.mark_current_completed(outcome=outcome, handoff_xml=extracted_xml):
+        return False
+    if persist:
+        resolved_root = project_root.resolve()
+        if save_pending_task_queue(resolved_root, queue, output_dir=output_dir) is None:
+            queue.status = prev_status
+            queue.stop_reason = prev_stop_reason
+            queue.task_outcomes = prev_outcomes
+            queue.handoff_contexts = prev_contexts
+            queue.updated_at = prev_updated_at
+            return False
+        update_bridge_session_task_state(
+            resolved_root,
+            queue_id=queue.queue_id,
+            current_index=queue.current_index,
+            total_tasks=queue.total_tasks,
+            split_count=queue.split_count,
+            session_dir=session_dir,
+        )
+    return True
+
+def prepare_resume_task_queue(
+    project_root: Path,
+    *,
+    queue: Optional[DiscoveryTaskQueue] = None,
+    output_dir: Optional[Path] = None,
+    session_dir: Optional[Path] = None,
+    allow_reorganize: Optional[bool] = None,
+    persist: Optional[bool] = None,
+    clear_when_done: bool = True,
+) -> TaskResumePreparation:
+    """停止または現在タスク完了後のキューから未完了タスクを特定し、継続再開の準備を行う。"""
+    resolved_root = project_root.resolve()
+    target_queue = queue if queue is not None else load_pending_task_queue(resolved_root, output_dir=output_dir)
+    if target_queue is None:
+        return TaskResumePreparation(ok=False, error="no_pending_queue")
+
+    should_persist = persist if persist is not None else True
+    prev_index = target_queue.current_index
+    prev_status = target_queue.status
+    prev_stop_reason = target_queue.stop_reason
+    prev_outcomes = dict(target_queue.task_outcomes)
+    prev_updated_at = target_queue.updated_at
+
+    def _rollback() -> None:
+        target_queue.current_index = prev_index
+        target_queue.status = prev_status
+        target_queue.stop_reason = prev_stop_reason
+        target_queue.task_outcomes = prev_outcomes
+        target_queue.updated_at = prev_updated_at
+
+    target_idx = target_queue.prepare_for_resume()
+    if target_idx is None:
+        if should_persist:
+            if clear_when_done:
+                clear_pending_task_queue(resolved_root, output_dir=output_dir)
+                update_bridge_session_task_state(
+                    resolved_root,
+                    clear_task_state=True,
+                    session_dir=session_dir,
+                )
+            else:
+                if save_pending_task_queue(resolved_root, target_queue, output_dir=output_dir) is None:
+                    _rollback()
+                    return TaskResumePreparation(ok=False, queue=target_queue, error="persist_failed")
+                update_bridge_session_task_state(
+                    resolved_root,
+                    queue_id=target_queue.queue_id,
+                    current_index=target_queue.current_index,
+                    total_tasks=target_queue.total_tasks,
+                    split_count=target_queue.split_count,
+                    session_dir=session_dir,
+                )
+        return TaskResumePreparation(
+            ok=True,
+            queue=target_queue,
+            total_tasks=target_queue.total_tasks,
+            all_completed=True,
+        )
+
+    try:
+        combined_text, target_summary, primary_cnt, dep_cnt = prepare_task_combined_text(
+            resolved_root,
+            output_dir,
+            target_queue,
+            target_idx,
+            allow_reorganize=allow_reorganize,
+        )
+    except Exception as exc:
+        _rollback()
+        return TaskResumePreparation(ok=False, queue=target_queue, error=f"prepare_failed: {exc}")
+
+    if should_persist:
+        if save_pending_task_queue(resolved_root, target_queue, output_dir=output_dir) is None:
+            _rollback()
+            return TaskResumePreparation(ok=False, queue=target_queue, error="persist_failed")
+        update_bridge_session_task_state(
+            resolved_root,
+            queue_id=target_queue.queue_id,
+            current_index=target_queue.current_index,
+            total_tasks=target_queue.total_tasks,
+            split_count=target_queue.split_count,
+            session_dir=session_dir,
+        )
+
+    return TaskResumePreparation(
+        ok=True,
+        queue=target_queue,
+        task_index=target_idx,
+        task_number=target_idx + 1,
+        total_tasks=target_queue.total_tasks,
+        combined_text=combined_text,
+        target_summary=target_summary,
+        primary_file_count=primary_cnt,
+        dependency_file_count=dep_cnt,
+        all_completed=False,
+        resumed_same_task=(target_idx == prev_index),
+        advanced_to_next=(target_idx > prev_index),
+    )
