@@ -88,28 +88,83 @@ _MACOS_JXA_WINDOW_HELPERS = r"""
         }
     }
 
-    function validateActiveWindow(appPid, initialWinId, switchedOtherMsg) {
+    function isKnownBrowserBundleId(rawId, knownIds) {
+        if (!rawId || !knownIds || !knownIds.length) return false;
+        var low = String(rawId).toLowerCase();
+        for (var i = 0; i < knownIds.length; i++) {
+            if (String(knownIds[i] || "").toLowerCase() === low) return true;
+        }
+        return false;
+    }
+
+    function resolveTargetBrowserProcess(se, bundleId, allowFrontmostFallback, knownIds) {
+        var procs = [];
+        if (bundleId) {
+            try { procs = se.applicationProcesses.whose({bundleIdentifier: bundleId})(); } catch (e) {}
+        }
+        var targetProc = (procs && procs.length > 0) ? procs[0] : null;
+        if (allowFrontmostFallback && (!targetProc || !targetProc.frontmost())) {
+            try {
+                var frontProcs = se.applicationProcesses.whose({frontmost: true})();
+                if (frontProcs && frontProcs.length > 0) {
+                    var frontProc = frontProcs[0];
+                    var frontBid = "";
+                    try { frontBid = String(frontProc.bundleIdentifier() || ""); } catch (e) {}
+                    if (isKnownBrowserBundleId(frontBid, knownIds)) {
+                        return frontProc;
+                    }
+                }
+            } catch (e) {}
+        }
+        return targetProc;
+    }
+
+    function getFrontBrowserWindow(proc) {
+        try {
+            var fw = proc.attributes.byName("AXFocusedWindow").value();
+            if (fw) return fw;
+        } catch (e) {}
+        try {
+            var mw = proc.attributes.byName("AXMainWindow").value();
+            if (mw) return mw;
+        } catch (e) {}
+        try {
+            var wins = proc.windows();
+            if (wins && wins.length > 0) return wins[0];
+        } catch (e) {}
+        return null;
+    }
+
+    function getWindowTitle(win) {
+        if (!win) return "";
+        try {
+            var n = win.name();
+            if (n) return String(n);
+        } catch (e) {}
+        return getAxOptionalAttr(win, "AXTitle");
+    }
+
+    function validateActiveWindow(appPid, initialWinId, switchedOtherMsg, resolvedBundleId) {
+        var retBid = resolvedBundleId || "";
         if (!appProc.frontmost()) {
             var activeProcs = [];
             try { activeProcs = se.applicationProcesses.whose({frontmost: true})(); } catch (e) {}
             if (activeProcs && activeProcs.length > 0) {
-                return {err: JSON.stringify({ok: false, retryable: false, errorKind: "user_aborted", reason: switchedOtherMsg}), win: null};
+                return {err: JSON.stringify({ok: false, retryable: false, errorKind: "user_aborted", reason: switchedOtherMsg, bundleId: retBid}), win: null};
             }
-            return {err: JSON.stringify({ok: false, retryable: true, errorKind: "window_lost", reason: "ウィンドウ遷移中のため再試行します"}), win: null};
+            return {err: JSON.stringify({ok: false, retryable: true, errorKind: "window_lost", reason: "ウィンドウ遷移中のため再試行します", bundleId: retBid}), win: null};
         }
-        var curWins = [];
-        try { curWins = appProc.windows(); } catch (e) {}
-        if (!curWins || curWins.length === 0) {
-            return {err: JSON.stringify({ok: false, retryable: true, errorKind: "window_lost", reason: "ブラウザウィンドウが一時的に見つからないため再試行します"}), win: null};
+        var curFront = getFrontBrowserWindow(appProc);
+        if (!curFront) {
+            return {err: JSON.stringify({ok: false, retryable: true, errorKind: "window_lost", reason: "ブラウザウィンドウが一時的に見つからないため再試行します", bundleId: retBid}), win: null};
         }
-        var curFront = curWins[0];
         if (initialWinId !== null) {
             var cgInfo = getProcessCGWindowIds(appPid, curFront);
             if (cgInfo && cgInfo.frontId !== initialWinId) {
                 if (cgInfo.allIds.indexOf(initialWinId) !== -1) {
-                    return {err: JSON.stringify({ok: false, retryable: false, errorKind: "user_aborted", reason: switchedOtherMsg}), win: null};
+                    return {err: JSON.stringify({ok: false, retryable: false, errorKind: "user_aborted", reason: switchedOtherMsg, bundleId: retBid}), win: null};
                 }
-                return {err: JSON.stringify({ok: false, retryable: true, errorKind: "transient", reason: "対象ブラウザウィンドウが切り替わったため再試行します"}), win: null};
+                return {err: JSON.stringify({ok: false, retryable: true, errorKind: "transient", reason: "対象ブラウザウィンドウが切り替わったため再試行します", bundleId: retBid}), win: null};
             }
         }
         return {err: null, win: curFront};
@@ -225,18 +280,63 @@ _MACOS_JXA_WINDOW_HELPERS = r"""
         return false;
     }
 
-    function findWebArea(node, depth) {
-        if (depth > 14) return null;
+    function clickPromptSafeRegion(se, promptEl, win) {
         try {
-            if (node.role() === "AXWebArea") return node;
-        } catch (e) { return null; }
-        var children = [];
-        try { children = node.uiElements(); } catch (e) { return null; }
-        for (var i = 0; i < children.length; i++) {
-            var found = findWebArea(children[i], depth + 1);
-            if (found) return found;
+            try { promptEl.actions.byName("AXScrollToVisible").perform(); } catch (eScroll) {}
+            var pos = promptEl.position();
+            var sz = promptEl.size();
+            if (!pos || !sz || sz[0] <= 0 || sz[1] <= 0) return false;
+            var clickX = Math.round(pos[0] + Math.min(24, sz[0] * 0.2));
+            var clickY = Math.round(pos[1] + Math.min(16, sz[1] * 0.5));
+            // スクロール外要素による別アプリ誤クリックを防ぐためウィンドウ境界内のみ許可する
+            if (win) {
+                try {
+                    var wPos = win.position();
+                    var wSize = win.size();
+                    if (wPos && wSize && wSize[0] > 0 && wSize[1] > 0) {
+                        if (
+                            clickX < wPos[0] || clickX > (wPos[0] + wSize[0]) ||
+                            clickY < wPos[1] || clickY > (wPos[1] + wSize[1])
+                        ) {
+                            return false;
+                        }
+                    }
+                } catch (eWin) {}
+            }
+            se.click({at: [clickX, clickY]});
+            return true;
+        } catch (e) {
+            return false;
         }
-        return null;
+    }
+
+    function findWebAreas(node, depth, out) {
+        if (depth > 14 || out.length >= 8) return;
+        var role = "";
+        try { role = String(node.role() || ""); } catch (e) { return; }
+        if (role === "AXWebArea") {
+            try {
+                var sz = node.size();
+                if (sz && (sz[0] <= 0 || sz[1] <= 0)) return;
+            } catch (eSize) {}
+            out.push(node);
+            return;
+        }
+        if (NON_INPUT_ROLES[role] || role === "AXStaticText" || role === "AXImage" || role === "AXMenuBar" || role === "AXMenu") {
+            return;
+        }
+        var children = [];
+        try { children = node.uiElements(); } catch (e) { return; }
+        for (var i = 0; i < children.length; i++) {
+            findWebAreas(children[i], depth + 1, out);
+            if (out.length >= 8) return;
+        }
+    }
+
+    function findWebArea(node, depth) {
+        var out = [];
+        findWebAreas(node, depth, out);
+        return out.length > 0 ? out[0] : null;
     }
 """
 

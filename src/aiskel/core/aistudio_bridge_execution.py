@@ -346,7 +346,7 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         recovery_state: Optional[Dict[str, object]] = None
         error_report = ""
         retry_prompt = ""
-        paste_text = exec_paste_text
+        paste_text = "" if paste_suppressed else exec_paste_text
 
         if exit_code == 0:
             status_msg = "コマンドを実行しました"
@@ -402,7 +402,7 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 validation_error=False,
             )
             error_report = retry_prompt
-            if not paste_text:
+            if (not paste_suppressed) and (not paste_text):
                 paste_text = retry_prompt
             if tab_mode == HandoffKind.DISCOVERY.value:
                 mark_stopped_fn = getattr(bridge._handoff_manager, "mark_discovery_task_stopped", None)

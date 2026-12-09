@@ -1,9 +1,32 @@
 """Module: @role: OSネイティブのクリップボードとのテキスト送受信インターフェースを提供する。"""
 import ctypes
+import os
 import platform
 import subprocess
 import sys
 import time
+from typing import Dict, Optional
+
+def _build_macos_clipboard_env() -> Optional[Dict[str, str]]:
+    """非UTF-8ロケール環境でpbcopy/pbpasteの日本語文字化けを防ぐためUTF-8環境を構築する。"""
+    # POSIX優先順(LC_ALL > LC_CTYPE > LANG)で判定し、非UTF-8のLC_ALLは除去する
+    lc_all = os.environ.get("LC_ALL", "")
+    if lc_all:
+        if "UTF-8" in lc_all.upper() or "UTF8" in lc_all.upper():
+            return None
+        env = dict(os.environ)
+        env.pop("LC_ALL", None)
+        env["LC_CTYPE"] = "UTF-8"
+        return env
+    for key in ("LC_CTYPE", "LANG"):
+        val = os.environ.get(key, "")
+        if val:
+            if "UTF-8" in val.upper() or "UTF8" in val.upper():
+                return None
+            break
+    env = dict(os.environ)
+    env["LC_CTYPE"] = "UTF-8"
+    return env
 
 
 def _set_windows_clipboard_powershell(text: str) -> None:
@@ -125,7 +148,11 @@ def get_clipboard_text() -> str:
         if system == "Windows":
             return _get_windows_clipboard().replace("\r\n", "\n").replace("\r", "\n")
         elif system == "Darwin":
-            text = subprocess.check_output(["pbpaste"], encoding="utf-8")
+            env = _build_macos_clipboard_env()
+            if env is not None:
+                text = subprocess.check_output(["pbpaste"], encoding="utf-8", env=env)
+            else:
+                text = subprocess.check_output(["pbpaste"], encoding="utf-8")
             return text.replace("\r\n", "\n").replace("\r", "\n")
         elif system == "Linux":
             try:
@@ -148,8 +175,14 @@ def set_clipboard_text(text: str) -> None:
         if system == "Windows":
             _set_windows_clipboard(text)
         elif system == "Darwin":
-            proc = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE)
+            env = _build_macos_clipboard_env()
+            if env is not None:
+                proc = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE, env=env)
+            else:
+                proc = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE)
             proc.communicate(text.encode("utf-8"))
+            if isinstance(proc.returncode, int) and proc.returncode != 0:
+                raise RuntimeError(f"pbcopy failed with code {proc.returncode}")
         elif system == "Linux":
             try:
                 proc = subprocess.Popen(["xclip", "-selection", "clipboard"], stdin=subprocess.PIPE)

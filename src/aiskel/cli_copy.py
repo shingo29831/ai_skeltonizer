@@ -56,6 +56,7 @@ class CopyCommandResult:
     paste_reason: str = ""
     copied_chars: int = 0
     error_message: str = ""
+    clipboard_text: str = ""
 
 def _call_paste_fn_safe(paste_fn: Callable[..., Tuple[bool, str]], **kwargs: Any) -> Tuple[bool, str]:
     """既存テストモック等のシグネチャ差異を吸収して貼り付け関数を呼び出す。"""
@@ -221,6 +222,7 @@ def handle_copy_parse_failure(
         paste_reason="" if pasted else (paste_reason or detail),
         copied_chars=len(error_report) if copied_ok else 0,
         error_message=detail,
+        clipboard_text=error_report if copied_ok else "",
     )
 
 def execute_copy_command(
@@ -267,6 +269,7 @@ def execute_copy_command(
             pasted=pasted,
             paste_reason=paste_reason,
             copied_chars=len(formatted_text),
+            clipboard_text=formatted_text,
         )
     except (ValueError, FileNotFoundError, KeyError, RuntimeError) as e:
         print(f"✖ コピー失敗: {e}", file=sys.stderr)
@@ -305,4 +308,5 @@ def execute_copy_command(
             paste_reason="" if pasted else (paste_reason or str(e)),
             copied_chars=len(error_report) if copied_ok else 0,
             error_message=str(e),
+            clipboard_text=error_report if copied_ok else "",
         )
