@@ -51,6 +51,15 @@
       } else if (reflected && !snap.isAttachmentLoading && !hasBlockingAuthOrInitReadiness(readiness)) {
         nudgeGeminiComposerForSendButton(ctxSnapshot);
       }
+    } else {
+      const needsAiStudioNudge = Boolean(
+        runBtn && runHost && isAutoRunButtonDisabled(runBtn, runHost) && !hasAutoRunStopSignal(runBtn, runHost)
+      );
+      if (!needsAiStudioNudge) {
+        ctxSnapshot.aiStudioDisabledRunButtonPolls = 0;
+      } else if (reflected && !snap.isAttachmentLoading && !hasBlockingAuthOrInitReadiness(readiness)) {
+        nudgeAiStudioComposerForRunButton(ctxSnapshot);
+      }
     }
     const readinessReady = isAutoRunReadinessReady(readiness, runBtn, runHost, isGemini);
     if (readiness && !readinessReady) {
@@ -188,6 +197,7 @@
             ctxSnapshot.userTurnCountBefore = refreshedTurn.userTurnCount;
             ctxSnapshot.allowEmptyModelTurnsAfterCleanup = refreshedTurn.modelTurns.length === 0;
             autoRunDeadline = Math.max(autoRunDeadline, Date.now() + 1500);
+            ctxSnapshot.hardDeadline = Math.max(ctxSnapshot.hardDeadline || 0, autoRunDeadline);
           }
           if (!(ctxSnapshot && ctxSnapshot.allowBackgroundDomSubmit)) {
             if (!document.hasFocus() || document.visibilityState !== 'visible') {
@@ -216,7 +226,7 @@
             ctxSnapshot.authReadyStableSince = 0;
             lastAutoRunDiagReason = describeReadinessBlockReason(nextReadiness);
           }
-          const nextLimit = Math.min(autoRunDeadline, hardLimit);
+          const nextLimit = Math.min(autoRunDeadline, ctxSnapshot.hardDeadline || hardLimit);
           autoRunTimer = window.setTimeout(tryClickRunButtonAfterPaste, Date.now() < nextLimit ? AUTO_RUN_POLL_MS : 0);
         })
         .catch(() => {
@@ -299,6 +309,8 @@
       dispatchCtx.geminiMissingSendButtonPolls = 0;
       dispatchCtx.geminiSendButtonNudgeCount = 0;
       dispatchCtx.geminiSendButtonNudged = false;
+      dispatchCtx.aiStudioDisabledRunButtonPolls = 0;
+      dispatchCtx.aiStudioRunButtonNudgeCount = 0;
       dispatchCtx.hardDeadline = Date.now() + effectiveTimeout + stableHoldMs + 1000;
     }
     pendingAutoRunContext = dispatchCtx;

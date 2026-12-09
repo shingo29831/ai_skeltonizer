@@ -101,6 +101,86 @@
     }, AUTO_RUN_VERIFY_DELAY_MS);
   }
 
+  function tryAiStudioDomShortcutFallback(ctxSnapshot, reasonPrefix) {
+    if (!isMonitoringActive()) {
+      clearAutoRunTimer();
+      if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
+      return;
+    }
+    const inputEl = findAutoRunPromptInputElement();
+    if (!inputEl) {
+      if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
+      reportBridgeError(
+        'aiskel 自動Run送信エラー',
+        reasonPrefix + '\nプロンプト入力欄が見つからないためショートカット送信できませんでした'
+      );
+      return;
+    }
+    if (autoRunVerifyTimer !== null) {
+      window.clearTimeout(autoRunVerifyTimer);
+      autoRunVerifyTimer = null;
+    }
+    if (typeof markSubmitPending === 'function') {
+      markSubmitPending();
+    }
+    if ((typeof pendingCopyResponseSubmit === 'undefined' || !pendingCopyResponseSubmit) && typeof capturePendingCopyResponseOnSubmit === 'function') {
+      capturePendingCopyResponseOnSubmit(true, ctxSnapshot);
+    }
+    if (typeof inputEl.focus === 'function') {
+      try { inputEl.focus({ preventScroll: true }); } catch (_e) { try { inputEl.focus(); } catch (_e2) {} }
+    }
+    const navPlatform = (typeof navigator !== 'undefined' && ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent)) || '';
+    const isMac = /mac/i.test(navPlatform);
+    const prefersCtrlOnMac = isMac &&
+      !document.querySelector('ms-run-button button.cmd-enter-submits, ms-run-button button.meta-enter-submits') &&
+      Boolean(document.querySelector('ms-run-button button.ctrl-enter-submits'));
+    const keyInit = {
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      which: 13,
+      charCode: 13,
+      ctrlKey: !(isMac && !prefersCtrlOnMac),
+      metaKey: Boolean(isMac && !prefersCtrlOnMac),
+      view: typeof window !== 'undefined' ? window : undefined,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    };
+    try {
+      const downNotCanceled = inputEl.dispatchEvent(new KeyboardEvent('keydown', keyInit));
+      if (downNotCanceled) {
+        inputEl.dispatchEvent(new KeyboardEvent('keypress', keyInit));
+      }
+      inputEl.dispatchEvent(new KeyboardEvent('keyup', keyInit));
+    } catch (err) {
+      if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
+      reportBridgeError(
+        'aiskel 自動Run送信エラー',
+        reasonPrefix + '\nDOMショートカット送信に失敗しました: ' + (err && err.message ? err.message : String(err))
+      );
+      return;
+    }
+    osTriggerRunInFlight = true;
+    autoRunVerifyTimer = window.setTimeout(() => {
+      autoRunVerifyTimer = null;
+      osTriggerRunInFlight = false;
+      if (!isMonitoringActive() || !isAutoRunPostSubmitThreadIntact(ctxSnapshot)) {
+        if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
+        return;
+      }
+      if (!hasRunStartedForContext(ctxSnapshot)) {
+        if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
+        reportBridgeError(
+          'aiskel 自動Run送信エラー',
+          reasonPrefix + '\nDOMショートカット送信後も推論開始を確認できませんでした（手動でRunを押してください）'
+        );
+      } else if (ctxSnapshot.commandOk) {
+        clearErrorPanel();
+      }
+    }, AUTO_RUN_VERIFY_DELAY_MS);
+  }
+
   function executeNativeCtrlEnterFallback(ctxSnapshot, reasonPrefix) {
     if (!isMonitoringActive()) {
       clearAutoRunTimer();
@@ -116,7 +196,12 @@
       );
       return;
     }
+    const isFocusedVisible = document.hasFocus() && document.visibilityState === 'visible';
     if (!hasTriggerRunTransport) {
+      if (isFocusedVisible || (ctxSnapshot && ctxSnapshot.allowBackgroundDomSubmit)) {
+        tryAiStudioDomShortcutFallback(ctxSnapshot, reasonPrefix);
+        return;
+      }
       if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
       reportBridgeError(
         'aiskel 自動Run送信エラー',
@@ -124,7 +209,11 @@
       );
       return;
     }
-    if (!document.hasFocus() || document.visibilityState !== 'visible') {
+    if (!isFocusedVisible) {
+      if (ctxSnapshot && ctxSnapshot.allowBackgroundDomSubmit) {
+        tryAiStudioDomShortcutFallback(ctxSnapshot, reasonPrefix);
+        return;
+      }
       if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
       reportBridgeError('aiskel 自動送信中止', 'タブが非アクティブのためCtrl+Enterフォールバックを中止しました。');
       return;

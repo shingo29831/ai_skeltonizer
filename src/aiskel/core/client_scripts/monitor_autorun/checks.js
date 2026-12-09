@@ -177,6 +177,33 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
     return true;
   }
 
+  function nudgeAiStudioComposerForRunButton(ctxSnapshot) {
+    if (!ctxSnapshot) return false;
+    const nudgeCount = ctxSnapshot.aiStudioRunButtonNudgeCount || 0;
+    if (nudgeCount >= 2) return false;
+    const inputEl = typeof findAutoRunPromptInputElement === 'function'
+      ? findAutoRunPromptInputElement()
+      : null;
+    if (!inputEl || isAutoRunQuillEditorElement(inputEl)) return false;
+    ctxSnapshot.aiStudioDisabledRunButtonPolls = (ctxSnapshot.aiStudioDisabledRunButtonPolls || 0) + 1;
+    const requiredPolls = nudgeCount === 0 ? 2 : 3;
+    if (ctxSnapshot.aiStudioDisabledRunButtonPolls < requiredPolls) return false;
+    ctxSnapshot.aiStudioDisabledRunButtonPolls = 0;
+    ctxSnapshot.aiStudioRunButtonNudgeCount = nudgeCount + 1;
+    // Angular変更検知漏れでRunボタンがdisabledのまま固まるケースをinput/change再送で解消する
+    try {
+      inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: false, composed: true, inputType: 'insertText', data: null }));
+    } catch (_e) {
+      try {
+        inputEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      } catch (_e2) {}
+    }
+    try {
+      inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    } catch (_e) {}
+    return true;
+  }
+
   function clearAutoRunTimer() {
     if (autoRunTimer !== null) {
       window.clearTimeout(autoRunTimer);
@@ -205,15 +232,15 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
     const cleanBeforeText = stripAutoRunInvisibleChars(ctxSnapshot.inputTextBefore);
     const chipCountBefore = typeof ctxSnapshot.chipCountBefore === 'number' ? ctxSnapshot.chipCountBefore : 0;
     const textUpdated = cleanSnapText !== cleanBeforeText && hasTextContent;
-    const chipUpdated = snap.chipSignature !== ctxSnapshot.chipSignatureBefore && chipCount > chipCountBefore;
+    const chipUpdated = snap.chipSignature !== ctxSnapshot.chipSignatureBefore && (chipCount > chipCountBefore || hasChipContent);
     if (pasteDetected && (textUpdated || chipUpdated)) return true;
-    // 短文貼付でファイル化されず入力欄へテキスト反映された場合も確実に自動送信へ繋ぐ
+    // 短文貼付・上書き貼付・同一テキスト再貼付も確実に自動送信へ繋ぐ
     if (ctxSnapshot.responsePasted) {
+      if (pasteDetected && (hasTextContent || hasChipContent)) return true;
       const hasExplicitZeroChipsBefore = typeof ctxSnapshot.chipCountBefore === 'number' && ctxSnapshot.chipCountBefore === 0;
       const wasEmptyBefore = !ctxSnapshot.hadContentBefore || (!cleanBeforeText && hasExplicitZeroChipsBefore);
       if (wasEmptyBefore && (hasTextContent || hasChipContent)) return true;
-      if (chipUpdated) return true;
-      if (textUpdated && cleanSnapText.length > cleanBeforeText.length) return true;
+      if (chipUpdated || textUpdated) return true;
     }
     return false;
   }
