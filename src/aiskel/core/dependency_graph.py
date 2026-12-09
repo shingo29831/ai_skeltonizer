@@ -33,6 +33,7 @@ class DependencyNode:
     depth: int
     children: List[DependencyNode] = field(default_factory=list)
     is_cycle: bool = False
+    is_truncated: bool = False
 
 def _normalize_rel_path(path_str: str) -> str:
     normalized = path_str.replace("\\", "/").strip()
@@ -212,7 +213,21 @@ def build_dependency_graph(
 
 def resolve_target_path(graph: DependencyGraph, target: str) -> Optional[str]:
     """ユーザー指定パスまたはモジュール表記をグラフ内の正規化済み相対パスへ解決する。"""
-    normalized = _normalize_rel_path(target)
+    raw = target.strip()
+    if not raw:
+        return None
+
+    candidate_path = Path(raw)
+    if candidate_path.is_absolute():
+        try:
+            rel_abs = _normalize_rel_path(
+                candidate_path.resolve().relative_to(graph.project_root.resolve()).as_posix()
+            )
+        except ValueError:
+            return None
+        return rel_abs if rel_abs in graph.files else None
+
+    normalized = _normalize_rel_path(raw)
     if normalized in graph.files:
         return normalized
 
@@ -238,11 +253,12 @@ def traverse_dependencies(
     adjacency = graph.imported_by if reverse else graph.imports
 
     def _walk(current: str, current_depth: int, ancestors: Set[str]) -> DependencyNode:
-        node = DependencyNode(path=current, depth=current_depth)
+        neighbors = adjacency.get(current, [])
         if current_depth >= max_depth:
-            return node
+            return DependencyNode(path=current, depth=current_depth, is_truncated=bool(neighbors))
+        node = DependencyNode(path=current, depth=current_depth)
         next_ancestors = ancestors | {current}
-        for neighbor in adjacency.get(current, []):
+        for neighbor in neighbors:
             if neighbor in next_ancestors:
                 # 循環参照による無限再帰を防止し、循環エッジとして明示する
                 node.children.append(DependencyNode(path=neighbor, depth=current_depth + 1, is_cycle=True))
@@ -267,7 +283,12 @@ def format_dependency_tree(
         for idx, child in enumerate(children):
             is_last = idx == total - 1
             branch = "└── " if is_last else "├── "
-            suffix = " (cycle)" if child.is_cycle else ""
+            if child.is_cycle:
+                suffix = " (cycle)"
+            elif child.is_truncated:
+                suffix = " (...)"
+            else:
+                suffix = ""
             lines.append(f"{prefix}{branch}{child.path}{suffix}")
             if child.children:
                 child_prefix = f"{prefix}{'    ' if is_last else '│   '}"
@@ -292,9 +313,10 @@ def extract_deps_report(
     depth: int = DEFAULT_TRAVERSE_DEPTH,
     include_external: bool = False,
     both: bool = False,
+    target_files: Optional[List[Path]] = None,
 ) -> str:
     """指定ターゲット群の順・逆インポート依存レポートを一括生成する。"""
-    graph = build_dependency_graph(project_root)
+    graph = build_dependency_graph(project_root, target_files=target_files)
     sections: List[str] = []
 
     for raw_target in targets:
