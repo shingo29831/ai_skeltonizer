@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from typing import List, Optional
 import pathspec
+from ..meta_config import DEFAULT_SUMMARY_CACHE_DIR_NAME
 
 # なぜ必要か: サードパーティ製ライブラリ・肥大化した中間生成物がトークン消費と解析時間を圧迫するのを防止
 EXCLUDED_DIR_NAMES = {
@@ -21,6 +22,7 @@ EXCLUDED_DIR_NAMES = {
     "vendor",
     "third_party",
     "submodules",
+    DEFAULT_SUMMARY_CACHE_DIR_NAME,
 }
 
 # なぜ必要か: アーキテクチャ解析に不要な非コードアセット・データセット・重みファイルを走査から除外

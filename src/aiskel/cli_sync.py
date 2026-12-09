@@ -89,8 +89,10 @@ def run_sync(
     if not config.bundle_filename:
         config.bundle_filename = load_bundle_filename_from_meta(project_root, output_dir)
     target_files = get_target_files(project_root)
+    is_filtered_sync = False
 
     if focus_paths:
+        is_filtered_sync = True
         resolved_focus_files = set()
         for p_str in focus_paths:
             p = (project_root / Path(p_str)).resolve() if not Path(p_str).is_absolute() else Path(p_str).resolve()
@@ -105,15 +107,22 @@ def run_sync(
     if git_diff:
         modified_files = get_staged_or_modified_files(project_root)
         if modified_files:
+            is_filtered_sync = True
             target_files = list(parse_direct_dependencies(modified_files, set(target_files)))
 
     if no_ui:
+        is_filtered_sync = True
         target_files = filter_logic_files(target_files)
 
     tree_text = generate_tree_text(project_root, target_files)
     syncer = ProjectSyncer(project_root, output_dir, config)
     deleted_count = syncer.clean_deleted_files(target_files)
-    updated_count, skipped_count, bundle_path = syncer.sync_files(target_files, tree_text=tree_text, force_rebuild=force)
+    updated_count, skipped_count, bundle_path = syncer.sync_files(
+        target_files,
+        tree_text=tree_text,
+        force_rebuild=force,
+        prune_deleted=not is_filtered_sync,
+    )
 
     if not quiet:
         stats = syncer.token_stats
