@@ -198,9 +198,14 @@
       return false;
     }
     const isSlideMode = typeof bindingState !== 'undefined' && bindingState && bindingState.currentMode === 'slide';
+    const hasCustomAutoOrganizeInCur = (
+      hasSpecializedAiskelPromptInText(existingText) ||
+      /^[ \t]*### Auto Organize Options[ \t]*$/m.test(stripInvisibleMarkerChars(existingText))
+    );
     // 既存プロンプト+バンドル貼付済みでも、階層変更ポリシーが変わっている場合はRun前に差し替える
     if (
       !isSlideMode &&
+      !hasCustomAutoOrganizeInCur &&
       hasSummaryBundleMarkerInText(existingText) &&
       typeof hasReorganizePolicySectionInText === 'function' &&
       hasReorganizePolicySectionInText(existingText)

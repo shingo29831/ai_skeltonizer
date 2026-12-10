@@ -165,7 +165,7 @@
         let nextValue = '';
         const hasCustomAutoOrganizeInCur = (
           hasSpecializedAiskelPromptInText(curText) ||
-          /^[ \t]*### Auto Organize Options[ \t]*$/m.test(curText)
+          /^[ \t]*### Auto Organize Options[ \t]*$/m.test(stripInvisibleMarkerChars(curText))
         );
         if (
           !isSlideResult &&
@@ -197,9 +197,7 @@
             submitNow(submitBtn);
             return;
           }
-          // スライド作成モード時はbaseプロンプト単独ではなくプロジェクト概要込みのcleanCombinedを優先する
-          const hasBundleOnly = !isSlideResult && hasSummaryBundleMarkerInText(curText) && cleanPrompt && !isPromptAlreadyPresentInInput(curText, cleanPrompt);
-          textToInsert = hasBundleOnly ? cleanPrompt : cleanCombined;
+          textToInsert = cleanCombined;
           nextValue = prependSummaryPromptAtTop(activeInput, textToInsert);
         }
         if (!nextValue) {
@@ -288,7 +286,7 @@
     const initComposerText = readComposerTextForAppend(inputEl);
     const hasCustomAutoOrganizeInInit = (
       hasSpecializedAiskelPromptInText(initComposerText) ||
-      /^[ \t]*### Auto Organize Options[ \t]*$/m.test(initComposerText)
+      /^[ \t]*### Auto Organize Options[ \t]*$/m.test(stripInvisibleMarkerChars(initComposerText))
     );
     const canUsePromptOnlyPolicyFetch = Boolean(
       !isSlideModeNow &&

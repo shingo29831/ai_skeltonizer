@@ -40,12 +40,37 @@
     return resolved;
   }
 
+  function stripInvisibleMarkerChars(text) {
+    return String(text || '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '');
+  }
+
+  function hasBaseAiskelPromptInText(text) {
+    if (!text || !String(text).trim()) return false;
+    const cleaned = stripInvisibleMarkerChars(text);
+    const nonCode = typeof stripFencedCodeForMarker === 'function' ? stripFencedCodeForMarker(cleaned) : cleaned;
+    if (/^[ \t]*Role:[ \t]*エキスパートソフトウェアエンジニア/m.test(nonCode)) {
+      if (
+        /(?:aiskel[ \t]+[ca]\b|<static_skeleton>|=== プロジェクト固有制約|### Write Path Policy Constraints|### Split Target Files & Bloat Thresholds|### Reorganize & File Structure Policy)/m.test(nonCode)
+      ) {
+        return true;
+      }
+    }
+    if (/^[ \t]*===[ \t]*プロジェクト固有制約（書き込みパス・分割対象）[ \t]*===[ \t]*$/m.test(nonCode)) {
+      return true;
+    }
+    return (
+      /^[ \t]*### Write Path Policy Constraints[ \t]*$/m.test(nonCode) &&
+      /^[ \t]*### Reorganize & File Structure Policy[ \t]*$/m.test(nonCode)
+    );
+  }
+
   function hasSpecializedAiskelPromptInText(text) {
     if (!text || !String(text).trim()) return false;
-    const nonCode = typeof stripFencedCodeForMarker === 'function' ? stripFencedCodeForMarker(text) : String(text);
+    const cleaned = stripInvisibleMarkerChars(text);
+    const nonCode = typeof stripFencedCodeForMarker === 'function' ? stripFencedCodeForMarker(cleaned) : cleaned;
     // インデックス本体のみ貼付時はプロンプト未挿入扱いにするためプロンプト識別子のみ検査
     if (/^[ \t]*\[AISKEL-DISCOVERY\](?=$|\s)/m.test(nonCode)) return true;
-    if (typeof hasSlidePromptMarker === 'function' && hasSlidePromptMarker(text)) return true;
+    if (typeof hasSlidePromptMarker === 'function' && hasSlidePromptMarker(cleaned)) return true;
     if (/^[ \t]*===[ \t]*スライドデータJSON（[^）\r\n]+）出力・更新ルール[ \t]*===[ \t]*$/m.test(nonCode)) return true;
     if (/^[ \t]*Role:[ \t]*エキスパート・プレゼンテーションデザイナー/m.test(nonCode) && /^[ \t]*===[ \t]*プロジェクト概要[ \t]*===[ \t]*$/m.test(nonCode)) return true;
     if (/^[ \t]*【(?:依頼タスク|自動分割モード|階層整理モード|設定推論モード):/m.test(nonCode)) return true;
@@ -61,7 +86,8 @@
 
   function hasSummaryBundleMarkerInText(text) {
     if (!text || !String(text).trim()) return false;
-    const nonCode = typeof stripFencedCodeForMarker === 'function' ? stripFencedCodeForMarker(text) : String(text);
+    const cleaned = stripInvisibleMarkerChars(text);
+    const nonCode = typeof stripFencedCodeForMarker === 'function' ? stripFencedCodeForMarker(cleaned) : cleaned;
     if (/^[ \t]*<ai_directory_index>[ \t]*$/im.test(nonCode)) return true;
     if (/^[ \t]*# Directory Index\b/m.test(nonCode) && /^[ \t]*## Directories\b/m.test(nonCode)) return true;
     if (/^[ \t]*<ai_architecture_bundle(?:\s+[^>]*)?>[ \t]*$/im.test(nonCode)) {
@@ -85,10 +111,10 @@
   function hasAiskelPromptOrSummaryInInput(text, promptText, combinedText) {
     if (!text || !String(text).trim()) return false;
     if (hasSpecializedAiskelPromptInText(text)) return true;
+    if (hasBaseAiskelPromptInText(text)) return true;
+    if (hasSummaryBundleMarkerInText(text)) return true;
     if (combinedText && isPromptAlreadyPresentInInput(text, combinedText)) return true;
-    if (promptText && isPromptAlreadyPresentInInput(text, promptText) && hasSummaryBundleMarkerInText(text)) {
-      return true;
-    }
+    if (promptText && isPromptAlreadyPresentInInput(text, promptText)) return true;
     return false;
   }
 
@@ -98,12 +124,14 @@
     const ctx = getTurnContext();
     if (!ctx || !Array.isArray(ctx.userTurns) || !ctx.userTurns.length) return false;
     for (const turn of ctx.userTurns) {
-      const turnText = typeof extractSingleTurnText === 'function'
-        ? extractSingleTurnText(turn)
+      const extracted = typeof extractSingleTurnText === 'function' ? extractSingleTurnText(turn) : '';
+      const turnText = (extracted && String(extracted).trim())
+        ? extracted
         : ((turn && (turn.innerText || turn.textContent)) || '').trim();
       if (!turnText || !String(turnText).trim()) continue;
       if (
         hasSpecializedAiskelPromptInText(turnText) ||
+        hasBaseAiskelPromptInText(turnText) ||
         hasSummaryBundleMarkerInText(turnText) ||
         (combinedText && isPromptAlreadyPresentInInput(turnText, combinedText)) ||
         (promptText && isPromptAlreadyPresentInInput(turnText, promptText))
@@ -160,7 +188,7 @@
     let fenceLen = 0;
     let bundleTag = '';
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
+      const line = stripInvisibleMarkerChars(lines[i]);
       const trimmed = line.trim();
       // バンドル内の未閉鎖フェンスで終了タグを見落とさないよう先にタグ終端を判定
       if (bundleTag) {
@@ -192,7 +220,7 @@
       }
       if (/^[ \t]*### Reorganize & File Structure Policy[ \t]*$/.test(line)) {
         let end = i + 1;
-        while (end < lines.length && /^[ \t]*-/.test(lines[end])) {
+        while (end < lines.length && /^[ \t]*-/.test(stripInvisibleMarkerChars(lines[end]))) {
           end += 1;
         }
         if (end > i + 1) {
@@ -208,7 +236,7 @@
     const lines = String(text).split(/\r?\n/);
     const range = findReorganizePolicyLineRange(lines);
     if (!range) return '';
-    return lines.slice(range.start, range.end).join('\n').trim();
+    return stripInvisibleMarkerChars(lines.slice(range.start, range.end).join('\n')).trim();
   }
 
   function hasReorganizePolicySectionInText(text) {
@@ -218,18 +246,18 @@
   function doesReorganizePolicyMatchAllow(policySection, allowReorganize) {
     if (typeof allowReorganize !== 'boolean' || !policySection) return false;
     const expectedMode = allowReorganize ? 'ALLOWED' : 'RESTRICTED';
-    const match = String(policySection).match(/^[ \t]*-[ \t]*Reorganize mode:[ \t]*(ALLOWED|RESTRICTED)\b/im);
+    const match = stripInvisibleMarkerChars(policySection).match(/^[ \t]*-[ \t]*Reorganize mode:[ \t]*(ALLOWED|RESTRICTED)\b/im);
     return Boolean(match && match[1].toUpperCase() === expectedMode);
   }
 
   function replaceReorganizePolicySectionInText(text, newPolicySection) {
     const raw = String(text || '');
-    const target = String(newPolicySection || '').trim();
+    const target = stripInvisibleMarkerChars(newPolicySection).trim();
     if (!raw || !target) return { found: false, changed: false, text: raw };
     const lines = raw.split(/\r?\n/);
     const range = findReorganizePolicyLineRange(lines);
     if (!range) return { found: false, changed: false, text: raw };
-    const current = lines.slice(range.start, range.end).join('\n').trim();
+    const current = stripInvisibleMarkerChars(lines.slice(range.start, range.end).join('\n')).trim();
     if (current === target) {
       return { found: true, changed: false, text: raw };
     }
