@@ -11,8 +11,17 @@ const AUTO_VERSION_PATH_STORAGE_KEY = __AUTO_VERSION_PATH_STORAGE_KEY__;
 const AUTO_VERSION_DIRTY_KEY = __AUTO_VERSION_DIRTY_KEY__;
 const DEFAULT_AUTO_VERSION_ENABLED = __DEFAULT_AUTO_VERSION_ENABLED__;
 const DEFAULT_VERSION_FILE_PATH = __DEFAULT_VERSION_FILE_PATH__;
+const INTERRUPTED_TASK_STORAGE_KEY = 'aiskel_interrupted_task_state';
 const execBadge = document.getElementById('exec-badge');
 const connBadge = document.getElementById('conn-badge');
+const interruptedTaskBanner = document.getElementById('interrupted-task-banner');
+const interruptedProgressBadge = document.getElementById('interrupted-progress-badge');
+const interruptedTaskDetail = document.getElementById('interrupted-task-detail');
+const resumeInterruptedBtn = document.getElementById('resume-interrupted-btn');
+const discardInterruptedBtn = document.getElementById('discard-interrupted-btn');
+const interruptedDiscardConfirm = document.getElementById('interrupted-discard-confirm');
+const confirmDiscardInterruptedBtn = document.getElementById('confirm-discard-interrupted-btn');
+const cancelDiscardInterruptedBtn = document.getElementById('cancel-discard-interrupted-btn');
 const execBanner = document.getElementById('exec-banner');
 const execTitleEl = document.getElementById('exec-title');
 const execElapsedEl = document.getElementById('exec-elapsed');
@@ -77,6 +86,140 @@ let execPollTimer = null;
 let execDoneTimer = null;
 let execStartedAt = 0;
 let wasExecRunning = false;
+let currentExecRunning = false;
+let currentInterruptedTask = null;
+let hasInterruptedTask = false;
+let interruptedTaskBusy = false;
+let interruptedDiscardConfirming = false;
+
+function formatInterruptedPhaseLabel(rawPhase) {
+  const key = String(rawPhase || '').trim().toLowerCase();
+  if (!key) return '';
+  const map = {
+    verifying: '検証中',
+    verify: '検証中',
+    reverify: '再検証中',
+    generating: 'コード生成中',
+    generate: 'コード生成中',
+    applying: '適用中',
+    apply: '適用中',
+    planning: '計画中',
+    discovery: '調査中',
+    handoff: '引き継ぎ中',
+    interrupted: '中断',
+  };
+  return map[key] || String(rawPhase).trim();
+}
+
+function normalizeInterruptedTaskPayload(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { hasInterruptedTask: false, interruptedTask: null };
+  }
+  const candidate = (raw.interrupted_task && typeof raw.interrupted_task === 'object')
+    ? raw.interrupted_task
+    : (raw.task && typeof raw.task === 'object' ? raw.task : raw);
+  const explicitFlag = typeof raw.has_interrupted_task === 'boolean'
+    ? raw.has_interrupted_task
+    : (typeof raw.hasInterruptedTask === 'boolean' ? raw.hasInterruptedTask : null);
+  const hasTaskObj = Boolean(
+    candidate &&
+    typeof candidate === 'object' &&
+    (candidate.checkpoint_id || candidate.task_id || candidate.handoff_id || candidate.title || candidate.phase || candidate.status || typeof candidate.task_index === 'number' || typeof candidate.total_tasks === 'number')
+  );
+  if (explicitFlag === false || !hasTaskObj) {
+    return { hasInterruptedTask: false, interruptedTask: null };
+  }
+  return { hasInterruptedTask: true, interruptedTask: candidate };
+}
+
+function readStoredInterruptedTaskState() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve({ hasInterruptedTask: false, interruptedTask: null });
+        return;
+      }
+      chrome.storage.local.get([INTERRUPTED_TASK_STORAGE_KEY], (items) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve({ hasInterruptedTask: false, interruptedTask: null });
+          return;
+        }
+        resolve(normalizeInterruptedTaskPayload(items && items[INTERRUPTED_TASK_STORAGE_KEY]));
+      });
+    } catch (_err) {
+      resolve({ hasInterruptedTask: false, interruptedTask: null });
+    }
+  });
+}
+
+function formatInterruptedTaskProgress(task) {
+  const t = task && typeof task === 'object' ? task : {};
+  const rawIdx = typeof t.task_index === 'number'
+    ? t.task_index
+    : (typeof t.current_task_index === 'number' ? t.current_task_index : null);
+  const rawTotal = typeof t.total_tasks === 'number'
+    ? t.total_tasks
+    : (typeof t.task_count === 'number' ? t.task_count : null);
+  const idxText = (typeof rawIdx === 'number' && rawIdx > 0)
+    ? (typeof rawTotal === 'number' && rawTotal > 0 ? `${rawIdx}/${rawTotal}` : `${rawIdx}件目`)
+    : '';
+  const phaseLabel = formatInterruptedPhaseLabel(t.phase || t.resumed_phase || t.status);
+  return [idxText, phaseLabel].filter(Boolean).join(' ') || '中断中';
+}
+
+function formatInterruptedTaskDetail(task) {
+  const t = task && typeof task === 'object' ? task : {};
+  const title = String(t.title || t.task_title || t.summary || t.goal || t.checkpoint_id || '未完了タスク').trim();
+  const verifyCount = typeof t.verification_count === 'number'
+    ? t.verification_count
+    : (typeof t.verify_count === 'number' ? t.verify_count : (typeof t.ai_verify_count === 'number' ? t.ai_verify_count : null));
+  const metaParts = [];
+  if (typeof verifyCount === 'number' && verifyCount >= 0) {
+    metaParts.push(`AI検証 ${verifyCount}回`); } const cpId = t.checkpoint_id ? String(t.checkpoint_id).trim() : ''; if (cpId) { metaParts.push(`CP: ${cpId}`);
+  }
+  return metaParts.length > 0 ? `${title}（${metaParts.join(' / ')}）` : title;
+}
+
+function renderInterruptedTaskState(nextState) {
+  if (!interruptedTaskBanner) return;
+  if (nextState && typeof nextState === 'object') {
+    const normalized = normalizeInterruptedTaskPayload(nextState);
+    hasInterruptedTask = normalized.hasInterruptedTask;
+    currentInterruptedTask = normalized.interruptedTask;
+  }
+  // タスク実行中は中断タスク通知バナーを表示しない
+  if (!hasInterruptedTask || !currentInterruptedTask || currentExecRunning) {
+    interruptedDiscardConfirming = false;
+    interruptedTaskBanner.hidden = true;
+    if (interruptedDiscardConfirm) interruptedDiscardConfirm.hidden = true;
+    return;
+  }
+  interruptedTaskBanner.hidden = false;
+  if (interruptedProgressBadge) {
+    interruptedProgressBadge.textContent = formatInterruptedTaskProgress(currentInterruptedTask);
+  }
+  if (interruptedTaskDetail) {
+    interruptedTaskDetail.textContent = formatInterruptedTaskDetail(currentInterruptedTask);
+  }
+  if (interruptedDiscardConfirm) {
+    interruptedDiscardConfirm.hidden = !interruptedDiscardConfirming;
+  }
+  const disabled = interruptedTaskBusy || currentExecRunning;
+  if (resumeInterruptedBtn) {
+    resumeInterruptedBtn.disabled = disabled;
+    resumeInterruptedBtn.textContent = interruptedTaskBusy ? '処理中...' : 'タスクを復帰';
+  }
+  if (discardInterruptedBtn) {
+    discardInterruptedBtn.disabled = disabled || interruptedDiscardConfirming;
+  }
+  if (confirmDiscardInterruptedBtn) {
+    confirmDiscardInterruptedBtn.disabled = disabled;
+    confirmDiscardInterruptedBtn.textContent = interruptedTaskBusy ? 'ロールバック中...' : '確定して元に戻す';
+  }
+  if (cancelDiscardInterruptedBtn) {
+    cancelDiscardInterruptedBtn.disabled = interruptedTaskBusy;
+  }
+}
 
 function formatElapsed(ms) {
   const totalSec = Math.max(0, ms) / 1000;
@@ -100,6 +243,8 @@ function stopExecutionTimers() {
 function renderExecutionState(execState) {
   const state = execState && typeof execState === 'object' ? execState : {};
   const running = Boolean(state.running);
+  currentExecRunning = running;
+  renderInterruptedTaskState();
   if (running) {
     if (execDoneTimer !== null) {
       window.clearTimeout(execDoneTimer);

@@ -239,6 +239,101 @@ async function submitMaxAutoTabs(rawValue) {
   await refresh({ preserveError: hadError });
 }
 
+function findPreferredTabContext() {
+  const tabs = Array.isArray(currentTabs) ? currentTabs : [];
+  const bound = tabs.find((t) => t && t.bound && typeof t.id === 'number');
+  if (bound) {
+    return { tabId: bound.id, source_url: bound.url || '' };
+  }
+  const active = tabs.find((t) => t && t.active && typeof t.id === 'number');
+  if (active) {
+    return { tabId: active.id, source_url: active.url || '' };
+  }
+  return { tabId: undefined, source_url: '' };
+}
+
+async function handleResumeInterruptedTask() {
+  if (interruptedTaskBusy || currentExecRunning || !hasInterruptedTask || !currentInterruptedTask) return;
+  interruptedTaskBusy = true;
+  interruptedDiscardConfirming = false;
+  renderInterruptedTaskState();
+  let hadError = false;
+  try {
+    const tabCtx = findPreferredTabContext();
+    const payload = {
+      type: 'AISKEL_RESUME_INTERRUPTED_TASK',
+      checkpoint_id: currentInterruptedTask.checkpoint_id || undefined,
+      tabId: tabCtx.tabId,
+      source_url: tabCtx.source_url || undefined,
+    };
+    const res = await sendRuntimeMessage(payload);
+    const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+    if (res && res.reachable && res.connected && data.ok !== false && !data.error) {
+      errorBox.hidden = true;
+    } else {
+      hadError = true;
+      errorBox.hidden = false;
+      errorBox.textContent = String(data.message || data.error || (res && res.error) || '中断タスクの復帰に失敗しました');
+    }
+  } catch (err) {
+    hadError = true;
+    errorBox.hidden = false;
+    errorBox.textContent = String((err && err.message) || err || '中断タスクの復帰に失敗しました');
+  } finally {
+    // 通信例外時も操作ロックを解除しUI状態を同期する
+    interruptedTaskBusy = false;
+  }
+  await refresh({ preserveError: hadError });
+}
+
+function requestDiscardInterruptedTask() {
+  if (interruptedTaskBusy || currentExecRunning || !hasInterruptedTask) return;
+  interruptedDiscardConfirming = true;
+  renderInterruptedTaskState();
+}
+
+function cancelDiscardInterruptedTask() {
+  if (interruptedTaskBusy) return;
+  interruptedDiscardConfirming = false;
+  renderInterruptedTaskState();
+}
+
+async function confirmDiscardInterruptedTask() {
+  if (interruptedTaskBusy || currentExecRunning || !hasInterruptedTask || !currentInterruptedTask) return;
+  interruptedTaskBusy = true;
+  renderInterruptedTaskState();
+  let hadError = false;
+  try {
+    const tabCtx = findPreferredTabContext();
+    const payload = {
+      type: 'AISKEL_DISCARD_INTERRUPTED_TASK',
+      checkpoint_id: currentInterruptedTask.checkpoint_id || undefined,
+      tabId: tabCtx.tabId,
+    };
+    const res = await sendRuntimeMessage(payload);
+    interruptedDiscardConfirming = false;
+    const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+    if (res && res.reachable && res.connected && data.ok !== false && !data.error) {
+      hasInterruptedTask = false;
+      currentInterruptedTask = null;
+      errorBox.hidden = true;
+    } else {
+      hadError = true;
+      errorBox.hidden = false;
+      errorBox.textContent = String(data.message || data.error || (res && res.error) || '中断タスクの削除・ロールバックに失敗しました');
+    }
+  } catch (err) {
+    interruptedDiscardConfirming = false;
+    hadError = true;
+    errorBox.hidden = false;
+    errorBox.textContent = String((err && err.message) || err || '中断タスクの削除・ロールバックに失敗しました');
+  } finally {
+    // 通信例外時も操作ロックを解除し確認ダイアログを閉じる
+    interruptedTaskBusy = false;
+  }
+  await refresh({ preserveError: hadError });
+}
+
 async function refresh(options) {
   const mySeq = ++refreshSeq;
   refreshBtn.disabled = true;
@@ -246,6 +341,11 @@ async function refresh(options) {
   const initialStoredAppModeState = await readStoredAppModeState();
   const initialStoredAppMode = initialStoredAppModeState.hasStored ? initialStoredAppModeState.value : undefined;
   const initialStoredAutoVersionState = await readStoredAutoVersionState();
+  const initialStoredInterruptedState = await readStoredInterruptedTaskState();
+  if (mySeq !== refreshSeq) return;
+  if (!popupConnected && mySeq === refreshSeq && !interruptedTaskBusy) {
+    renderInterruptedTaskState(initialStoredInterruptedState);
+  }
   if (!popupConnected && mySeq === refreshSeq && typeof storedAllowReorg === 'boolean' && !allowReorganizeUpdating) {
     updateAllowReorganizeControls(popupConnected, {}, storedAllowReorg);
   }
@@ -321,6 +421,24 @@ async function refresh(options) {
   }
   updateCommandControls(connected, binding);
   updateAutoOrganizeControls(connected);
+  if (mySeq !== refreshSeq) return;
+  if (!interruptedTaskBusy) {
+    if (res && (typeof res.has_interrupted_task === 'boolean' || res.interrupted_task !== undefined)) {
+      renderInterruptedTaskState({
+        has_interrupted_task: res.has_interrupted_task,
+        interrupted_task: res.interrupted_task,
+      });
+    } else if (connected) {
+      const intrRes = await sendRuntimeMessage({ type: 'AISKEL_GET_INTERRUPTED_TASK' });
+      if (mySeq !== refreshSeq) return;
+      const intrData = (intrRes && intrRes.data && typeof intrRes.data === 'object') ? intrRes.data : intrRes;
+      renderInterruptedTaskState(intrData || { has_interrupted_task: false, interrupted_task: null });
+    } else {
+      const fallbackInterrupted = await readStoredInterruptedTaskState();
+      if (mySeq !== refreshSeq) return;
+      renderInterruptedTaskState(fallbackInterrupted);
+    }
+  }
   const preserveError = Boolean(options && options.preserveError);
   if (connected) {
     connBadge.className = binding.bound ? 'badge ok' : 'badge warn';

@@ -62,6 +62,18 @@ cmdInput.addEventListener('keydown', (ev) => {
     runCustomCommand();
   }
 });
+if (resumeInterruptedBtn) {
+  resumeInterruptedBtn.addEventListener('click', () => handleResumeInterruptedTask());
+}
+if (discardInterruptedBtn) {
+  discardInterruptedBtn.addEventListener('click', () => requestDiscardInterruptedTask());
+}
+if (confirmDiscardInterruptedBtn) {
+  confirmDiscardInterruptedBtn.addEventListener('click', () => confirmDiscardInterruptedTask());
+}
+if (cancelDiscardInterruptedBtn) {
+  cancelDiscardInterruptedBtn.addEventListener('click', () => cancelDiscardInterruptedTask());
+}
 cmdCopyBtn.addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(cmdOutputEl.textContent || '');
@@ -103,6 +115,13 @@ try {
       if (updatedMode) {
         updateAppModeControls(nextConnected, Object.assign({}, modePayload, { current_mode: updatedMode }));
       }
+    } else if (msg && msg.type === 'AISKEL_INTERRUPTED_TASK_UPDATED') {
+      if (!interruptedTaskBusy) {
+        renderInterruptedTaskState({
+          has_interrupted_task: msg.has_interrupted_task,
+          interrupted_task: msg.interrupted_task,
+        });
+      }
     }
   });
 } catch (_e) {}
@@ -110,6 +129,13 @@ try {
   if (chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local' || !changes) return;
+      if (changes[INTERRUPTED_TASK_STORAGE_KEY] && !interruptedTaskBusy) {
+        renderInterruptedTaskState(changes[INTERRUPTED_TASK_STORAGE_KEY].newValue);
+      }
+====
+
+
+```
       if (changes[ALLOW_REORGANIZE_STORAGE_KEY]) {
         const nextVal = changes[ALLOW_REORGANIZE_STORAGE_KEY].newValue;
         if (typeof nextVal === 'boolean' && !allowReorganizeUpdating) {

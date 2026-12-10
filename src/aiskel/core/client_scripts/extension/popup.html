@@ -70,6 +70,24 @@ __POPUP_CSS__
       <button id='auto-version-save-btn' type='button' class='btn-secondary auto-version-save-btn'>保存</button>
     </div>
   </div>
+  <div id='interrupted-task-banner' class='interrupted-banner' hidden>
+    <div class='interrupted-head'>
+      <span class='interrupted-title'>中断されたタスクがあります</span>
+      <span id='interrupted-progress-badge' class='interrupted-progress'></span>
+    </div>
+    <div id='interrupted-task-detail' class='interrupted-detail'></div>
+    <div class='interrupted-actions'>
+      <button id='resume-interrupted-btn' type='button' class='btn-primary interrupted-resume-btn'>タスクを復帰</button>
+      <button id='discard-interrupted-btn' type='button' class='btn-danger interrupted-discard-btn'>削除して元に戻す</button>
+    </div>
+    <div id='interrupted-discard-confirm' class='interrupted-confirm' hidden>
+      <div class='interrupted-confirm-text'>中断タスクの一時ファイルを削除し、変更を全て元に戻しますか？</div>
+      <div class='interrupted-confirm-actions'>
+        <button id='confirm-discard-interrupted-btn' type='button' class='btn-danger'>確定して元に戻す</button>
+        <button id='cancel-discard-interrupted-btn' type='button' class='btn-secondary'>キャンセル</button>
+      </div>
+    </div>
+  </div>
   <div id='exec-banner' class='exec-banner' hidden>
     <div class='exec-head'>
       <span class='exec-label'>
