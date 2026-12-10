@@ -26,6 +26,11 @@ from .bridge_session import (
     unregister_bridge_session,
     update_bridge_session_task_state,
 )
+from .task_checkpoint import TaskCheckpointPhase, TaskCheckpointStatus
+from .task_checkpoint_sync import (
+    delete_checkpoint_for_queue,
+    sync_checkpoint_from_queue,
+)
 from .task_queue_model import (
     COMPLETED_TASK_OUTCOMES,
     PENDING_TASKS_FILENAME,
@@ -166,6 +171,7 @@ def clear_pending_task_queue(project_root: Path, output_dir: Optional[Path] = No
                     cand.unlink()
                 except OSError:
                     pass
+    delete_checkpoint_for_queue(project_root, output_dir=output_dir)
 
 def notify_bridge_advance_task(
     project_root: Path,
@@ -380,6 +386,13 @@ def advance_task_queue_after_cli_apply(
         queue.task_outcomes = prev_outcomes
         print(f"\n⚠️ 次タスク ({next_index_0 + 1}/{queue.total_tasks}) のキュー状態保存に失敗しました。", file=sys.stderr, flush=True)
         return False
+    sync_checkpoint_from_queue(
+        project_root,
+        queue,
+        phase=TaskCheckpointPhase.GENERATING.value,
+        status=TaskCheckpointStatus.RUNNING.value,
+        output_dir=session_output_dir,
+    )
     update_bridge_session_task_state(
         project_root,
         queue_id=queue.queue_id,
@@ -453,6 +466,11 @@ def insert_discovery_subtasks(
                 split_count=queue.split_count,
                 reason="persist_failed",
             )
+        sync_checkpoint_from_queue(
+            resolved_root,
+            queue,
+            output_dir=output_dir,
+        )
         update_bridge_session_task_state(
             resolved_root,
             queue_id=queue.queue_id,
@@ -487,6 +505,14 @@ def mark_task_queue_stopped(
             queue.task_outcomes = prev_outcomes
             queue.updated_at = prev_updated_at
             return False
+        sync_checkpoint_from_queue(
+            resolved_root,
+            queue,
+            phase=TaskCheckpointPhase.PAUSED.value,
+            status=TaskCheckpointStatus.INTERRUPTED.value,
+            stop_reason=reason,
+            output_dir=output_dir,
+        )
         update_bridge_session_task_state(
             resolved_root,
             queue_id=queue.queue_id,
@@ -529,6 +555,11 @@ def mark_current_task_completed(
             queue.handoff_contexts = prev_contexts
             queue.updated_at = prev_updated_at
             return False
+        sync_checkpoint_from_queue(
+            resolved_root,
+            queue,
+            output_dir=output_dir,
+        )
         update_bridge_session_task_state(
             resolved_root,
             queue_id=queue.queue_id,
@@ -583,6 +614,13 @@ def prepare_resume_task_queue(
                 if save_pending_task_queue(resolved_root, target_queue, output_dir=output_dir) is None:
                     _rollback()
                     return TaskResumePreparation(ok=False, queue=target_queue, error="persist_failed")
+                sync_checkpoint_from_queue(
+                    resolved_root,
+                    target_queue,
+                    phase=TaskCheckpointPhase.COMPLETED.value,
+                    status=TaskCheckpointStatus.COMPLETED.value,
+                    output_dir=output_dir,
+                )
                 update_bridge_session_task_state(
                     resolved_root,
                     queue_id=target_queue.queue_id,
@@ -614,6 +652,13 @@ def prepare_resume_task_queue(
         if save_pending_task_queue(resolved_root, target_queue, output_dir=output_dir) is None:
             _rollback()
             return TaskResumePreparation(ok=False, queue=target_queue, error="persist_failed")
+        sync_checkpoint_from_queue(
+            resolved_root,
+            target_queue,
+            phase=TaskCheckpointPhase.GENERATING.value,
+            status=TaskCheckpointStatus.RUNNING.value,
+            output_dir=output_dir,
+        )
         update_bridge_session_task_state(
             resolved_root,
             queue_id=target_queue.queue_id,

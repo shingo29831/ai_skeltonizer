@@ -18,6 +18,8 @@ from .aistudio_discovery_task_context import (
     should_advance_discovery_task_for_tab,
 )
 from .aistudio_handoff.bridge_session import update_bridge_session_task_state
+from .aistudio_handoff.task_checkpoint import TaskCheckpointPhase, TaskCheckpointStatus
+from .aistudio_handoff.task_checkpoint_sync import sync_checkpoint_from_queue
 from .aistudio_handoff.task_queue import save_pending_task_queue
 from .aistudio_handoff.task_queue_model import (
     COMPLETED_TASK_OUTCOMES,
@@ -59,6 +61,13 @@ def advance_next_discovery_task_handoff(
             queue.stop_reason = ""
             queue.updated_at = time.time()
             save_pending_task_queue(bridge.project_root, queue, bridge.output_dir)
+            sync_checkpoint_from_queue(
+                bridge.project_root,
+                queue,
+                phase=TaskCheckpointPhase.GENERATING.value,
+                status=TaskCheckpointStatus.RUNNING.value,
+                output_dir=bridge.output_dir,
+            )
             finish_exec_fn = getattr(bridge._handoff_manager, "finish_discovery_task_execution", None)
             if callable(finish_exec_fn):
                 finish_exec_fn(tab_id=source_tab_id)
@@ -209,6 +218,13 @@ def advance_next_discovery_task_handoff(
             "all_tasks_completed": False,
             "error": str(e),
         }
+    sync_checkpoint_from_queue(
+        bridge.project_root,
+        queue,
+        phase=TaskCheckpointPhase.GENERATING.value,
+        status=TaskCheckpointStatus.RUNNING.value,
+        output_dir=bridge.output_dir,
+    )
     update_bridge_session_task_state(
         bridge.project_root,
         queue_id=queue.queue_id,

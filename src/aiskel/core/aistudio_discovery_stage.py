@@ -13,6 +13,10 @@ from .aistudio_bridge_handoff_site import (
 )
 from .aistudio_bridge_types import resolve_bridge_allow_reorganize
 from .aistudio_handoff.bridge_session import update_bridge_session_task_state
+from .aistudio_handoff.task_checkpoint_sync import (
+    create_checkpoint_from_queue,
+    create_single_task_checkpoint,
+)
 from .aistudio_handoff.task_queue import (
     DiscoveryTaskQueue,
     save_pending_task_queue,
@@ -146,6 +150,13 @@ def handle_discovery_handoff(
             if req_tab_id and hasattr(bridge._handoff_manager, "clear_task_handoff_xml"):
                 bridge._handoff_manager.clear_task_handoff_xml(req_tab_id)
             save_pending_task_queue(bridge.project_root, queue, bridge.output_dir)
+            create_checkpoint_from_queue(
+                bridge.project_root,
+                queue,
+                source_site=source_site,
+                requested_files=resolution.resolved_specs or dir_targets,
+                output_dir=bridge.output_dir,
+            )
             update_bridge_session_task_state(
                 bridge.project_root,
                 queue_id=queue.queue_id,
@@ -160,6 +171,17 @@ def handle_discovery_handoff(
                 project_root=bridge.project_root,
                 output_dir=bridge.output_dir,
                 session_dir=getattr(bridge, "session_dir", None),
+            )
+            create_single_task_checkpoint(
+                bridge.project_root,
+                checkpoint_id=f"single_{secrets.token_urlsafe(8)}",
+                original_request=original_request,
+                task=first_task,
+                new_chat_url=resolved_new_chat_url,
+                source_site=source_site,
+                allow_reorganize=allow_reorganize,
+                requested_files=resolution.resolved_specs or dir_targets,
+                output_dir=bridge.output_dir,
             )
 
         combined_text = format_discovery_handoff_text(
