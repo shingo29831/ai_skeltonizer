@@ -212,3 +212,88 @@
       .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
     return true;
   }
+  if (message.type === 'AISKEL_GET_INTERRUPTED_TASK') {
+    refreshInterruptedTaskStateFromBridge()
+      .then(({ res, state }) => {
+        const mergedData = Object.assign({}, (res && res.data) || {}, {
+          has_interrupted_task: state.has_interrupted_task,
+          interrupted_task: state.interrupted_task,
+        });
+        sendResponse(Object.assign({}, res, { data: mergedData }));
+      })
+      .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: { has_interrupted_task: false, interrupted_task: null }, error: String(err) }));
+    return true;
+  }
+  if (message.type === 'AISKEL_RESUME_INTERRUPTED_TASK') {
+    const payload = buildForwardPayload(message, sender);
+    const body = {};
+    if (payload.tab_id) body.tab_id = payload.tab_id;
+    const checkpointId = (typeof message.checkpoint_id === 'string' && message.checkpoint_id.trim())
+      || (typeof payload.checkpoint_id === 'string' && payload.checkpoint_id.trim())
+      || '';
+    if (checkpointId) body.checkpoint_id = checkpointId;
+    for (const key of ['source_site', 'source_url', 'new_chat_url']) {
+      if (typeof payload[key] === 'string' && payload[key].trim()) {
+        body[key] = payload[key].trim();
+      }
+    }
+    const finishCommand = beginLocalCommand({
+      command: '中断タスク復帰',
+      kind: 'resume_interrupted_task',
+      tab_id: body.tab_id || '',
+    });
+    bridgeRequest('/api/tasks/interrupted/resume', 'POST', body)
+      .then(async (res) => {
+        finishCommand();
+        const data = res && res.data ? res.data : {};
+        const shouldOpenTab = Boolean(res && res.connected && data.ok && data.handoff_id);
+        if (!shouldOpenTab) {
+          await refreshInterruptedTaskStateFromBridge();
+          sendResponse(res);
+          return;
+        }
+        await syncInterruptedTaskFromBridgeStatus(true, { has_interrupted_task: false, interrupted_task: null });
+        openHandoffInNewTab(data, payload, sender, (tabRes) => {
+          if (!tabRes || !tabRes.connected) {
+            refreshInterruptedTaskStateFromBridge().catch(() => {});
+          }
+          sendResponse(tabRes);
+        });
+      })
+      .catch(async (err) => {
+        finishCommand();
+        await refreshInterruptedTaskStateFromBridge();
+        sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) });
+      });
+    return true;
+  }
+  if (message.type === 'AISKEL_DISCARD_INTERRUPTED_TASK') {
+    const payload = buildForwardPayload(message, sender);
+    const body = {};
+    if (payload.tab_id) body.tab_id = payload.tab_id;
+    const checkpointId = (typeof message.checkpoint_id === 'string' && message.checkpoint_id.trim())
+      || (typeof payload.checkpoint_id === 'string' && payload.checkpoint_id.trim())
+      || '';
+    if (checkpointId) body.checkpoint_id = checkpointId;
+    const finishCommand = beginLocalCommand({
+      command: '中断タスク削除・ロールバック',
+      kind: 'discard_interrupted_task',
+      tab_id: body.tab_id || '',
+    });
+    bridgeRequest('/api/tasks/interrupted/discard', 'POST', body)
+      .then(async (res) => {
+        finishCommand();
+        const { state } = await refreshInterruptedTaskStateFromBridge();
+        const mergedData = Object.assign({}, (res && res.data) || {}, {
+          has_interrupted_task: state.has_interrupted_task,
+          interrupted_task: state.interrupted_task,
+        });
+        sendResponse(Object.assign({}, res, { data: mergedData }));
+      })
+      .catch(async (err) => {
+        finishCommand();
+        await refreshInterruptedTaskStateFromBridge();
+        sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) });
+      });
+    return true;
+  }

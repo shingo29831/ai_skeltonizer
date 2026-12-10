@@ -246,6 +246,9 @@ function updateExecutionBadge(execution) {
       chrome.action.setTitle({
         title: BASE_ACTION_TITLE + ' - 実行中 (' + elapsedText + '): ' + (state.command || 'aiskel'),
       }, () => { void chrome.runtime.lastError; });
+    } else if (typeof updateInterruptedTaskBadge === 'function') {
+      // 非実行遷移時に中断タスク通知バッジ(!)を上書き消去しないよう復元を委譲
+      updateInterruptedTaskBadge(null, state);
     } else {
       chrome.action.setBadgeText({ text: '' }, () => { void chrome.runtime.lastError; });
       chrome.action.setTitle({ title: BASE_ACTION_TITLE }, () => { void chrome.runtime.lastError; });
@@ -315,6 +318,17 @@ function syncBridgeExecutionState(reachable, data) {
     bridgeExecutionState = extractBridgeExecutionState(data);
   }
   refreshExecutionIndicators(false);
+  if (typeof syncInterruptedTaskFromBridgeStatus === 'function') {
+    const hasInterruptedPayload = Boolean(
+      data && typeof data === 'object' && (
+        Object.prototype.hasOwnProperty.call(data, 'has_interrupted_task') ||
+        Object.prototype.hasOwnProperty.call(data, 'interrupted_task')
+      )
+    );
+    if (!reachable || hasInterruptedPayload) {
+      syncInterruptedTaskFromBridgeStatus(Boolean(reachable), reachable ? data : null).catch(() => {});
+    }
+  }
 }
 
 function beginLocalCommand(meta) {

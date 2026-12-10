@@ -16,3 +16,10 @@ def build_background_handoff_handlers_js() -> str:
         return read_extension_source_asset("background.js", allow_package_fallback=False)
     except FileNotFoundError:
         return load_extension_script("background_handoff_handlers.js")
+
+def build_background_state_sync_js() -> str:
+    """静的Background Service Worker(background.js)を返す互換ヘルパー。"""
+    try:
+        return read_extension_source_asset("background.js", allow_package_fallback=False)
+    except FileNotFoundError:
+        return load_extension_script("background_state_sync.js")
