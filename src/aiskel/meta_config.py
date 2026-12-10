@@ -29,7 +29,12 @@ DEFAULT_ORGANIZE_MAX_FILES = 10
 DEFAULT_SLIDES_JSON_REL_PATH = "slides/slides.json"
 DEFAULT_SLIDES_HTML_REL_PATH = "ai_meta/presentation.html"
 DEFAULT_SUMMARY_CACHE_DIR_NAME = "summary_cache"
+
 DEFAULT_SUMMARY_CACHE_FILENAME = "summary_cache.json"
+
+DEFAULT_PENDING_TASKS_DIR_NAME = "pending_tasks"
+
+DEFAULT_PENDING_TASK_FILENAME = "active_task.json"
 DEFAULT_SUMMARY_CACHE_REL_PATH = f"{DEFAULT_SUMMARY_CACHE_DIR_NAME}/{DEFAULT_SUMMARY_CACHE_FILENAME}"
 _SLIDES_JSON_PATH_KEYS = ("slides_json_path", "slide_json_path", "slides_data_path")
 _SLIDES_HTML_PATH_KEYS = ("slides_html_path", "slide_html_path", "presentation_html_path")
@@ -353,3 +358,19 @@ def resolve_summary_cache_file(
     raw_name = filename.strip() if isinstance(filename, str) and filename.strip() else DEFAULT_SUMMARY_CACHE_FILENAME
     safe_name = _normalize_meta_rel_path(raw_name, DEFAULT_SUMMARY_CACHE_FILENAME)
     return resolve_summary_cache_dir(project_root, output_dir) / safe_name
+
+def resolve_pending_tasks_dir(
+    project_root: Path, output_dir: Optional[Path] = None
+) -> Path:
+    """ai_meta配下の未完了タスク一時ファイル用ディレクトリパスを解決する。"""
+    return resolve_meta_output_dir(project_root, output_dir) / DEFAULT_PENDING_TASKS_DIR_NAME
+
+def resolve_pending_task_file(
+    project_root: Path,
+    output_dir: Optional[Path] = None,
+    filename: Optional[str] = None,
+) -> Path:
+    """ai_meta配下の未完了タスク一時ファイルパスを解決する。"""
+    raw_name = filename.strip() if isinstance(filename, str) and filename.strip() else DEFAULT_PENDING_TASK_FILENAME
+    safe_name = _normalize_meta_rel_path(raw_name, DEFAULT_PENDING_TASK_FILENAME)
+    return resolve_pending_tasks_dir(project_root, output_dir) / safe_name
