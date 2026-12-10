@@ -683,21 +683,201 @@ function isGeminiUrl(urlStr) {
   }
 }
 
+function isAiStudioUrl(urlStr) {
+  if (typeof urlStr !== 'string') return false;
+  try {
+    const u = new URL(urlStr);
+    return u.protocol === 'https:' && u.hostname === 'aistudio.google.com';
+  } catch (_e) {
+    return /^https:\/\/aistudio\.google\.com(?:\/|$)/i.test(urlStr);
+  }
+}
+
+function isDefaultAiStudioNewChatUrl(urlStr) {
+  if (typeof urlStr !== 'string') return false;
+  const trimmed = urlStr.trim();
+  if (!trimmed) return false;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' || u.hostname !== 'aistudio.google.com' || u.search) return false;
+    const path = (u.pathname || '/').replace(/\/+$/, '') || '/';
+    return path === '/' || path === '/prompts/new_chat';
+  } catch (_e) {
+    return /^https:\/\/aistudio\.google\.com(?:\/(?:prompts\/new_chat)?)?\/?(?:#.*)?$/i.test(trimmed);
+  }
+}
+
+function isBareGeminiAppUrl(urlStr) {
+  if (typeof urlStr !== 'string') return false;
+  const trimmed = urlStr.trim();
+  if (!trimmed) return false;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' || u.hostname !== 'gemini.google.com' || u.search) return false;
+    const path = (u.pathname || '/').replace(/\/+$/, '') || '/';
+    return path === '/' || path === '/app';
+  } catch (_e) {
+    return /^https:\/\/gemini\.google\.com(?:\/app)?\/?(?:#.*)?$/i.test(trimmed);
+  }
+}
+
+function normalizeHandoffSite(rawSite) {
+  if (typeof rawSite !== 'string') return '';
+  const cleaned = rawSite.trim().toLowerCase();
+  if (cleaned === 'gemini') return 'gemini';
+  if (cleaned === 'aistudio' || cleaned === 'ai_studio' || cleaned === 'ai-studio' || cleaned === 'google_ai_studio') {
+    return 'aistudio';
+  }
+  return '';
+}
+
+function inferHandoffSiteFromUrl(urlStr) {
+  if (isGeminiUrl(urlStr)) return 'gemini';
+  if (isAiStudioUrl(urlStr)) return 'aistudio';
+  return '';
+}
+
 function getDefaultSiteTitle(urlStr) {
   return isGeminiUrl(urlStr) ? 'Google Gemini' : 'Google AI Studio';
 }
 
-function resolveFallbackNewChatUrl(urlStr) {
+function resolveFallbackNewChatUrl(urlStr, siteHint) {
+  const normalizedSite = normalizeHandoffSite(siteHint);
   if (isGeminiUrl(urlStr)) {
     try {
       const u = new URL(urlStr);
       const match = u.pathname.match(/^(\/u\/\d+)(?:\/|$)/);
-      return 'https://gemini.google.com' + (match ? match[1] : '') + '/app';
+      const target = new URL('https://gemini.google.com' + (match ? match[1] : '') + '/app');
+      const authuser = u.searchParams.get('authuser');
+      if (authuser) {
+        target.searchParams.set('authuser', authuser);
+      }
+      return target.toString();
     } catch (_e) {
       return 'https://gemini.google.com/app';
     }
   }
+  if (normalizedSite === 'gemini') {
+    return 'https://gemini.google.com/app';
+  }
+  if (isAiStudioUrl(urlStr)) {
+    try {
+      const u = new URL(urlStr);
+      const target = new URL('https://aistudio.google.com/prompts/new_chat');
+      const authuser = u.searchParams.get('authuser');
+      if (authuser) {
+        target.searchParams.set('authuser', authuser);
+      }
+      return target.toString();
+    } catch (_e) {}
+  }
   return 'https://aistudio.google.com/prompts/new_chat';
+}
+
+function resolveHandoffNewChatUrl(data, fallbackContext, senderUrl) {
+  const dataObj = data && typeof data === 'object' ? data : {};
+  const fbObj = typeof fallbackContext === 'string'
+    ? { new_chat_url: fallbackContext }
+    : (fallbackContext && typeof fallbackContext === 'object' ? fallbackContext : {});
+  const dataNewUrl = typeof dataObj.new_chat_url === 'string' ? dataObj.new_chat_url.trim() : '';
+  const fbNewUrl = typeof fbObj.new_chat_url === 'string' ? fbObj.new_chat_url.trim() : '';
+  const dataSite = normalizeHandoffSite(dataObj.source_site);
+  const fbSite = normalizeHandoffSite(fbObj.source_site);
+  const dataSourceUrl = [dataObj.source_url, dataObj.tab_url, dataObj.url]
+    .find((v) => typeof v === 'string' && v.trim()) || '';
+  const fbSourceUrl = [fbObj.source_url, fbObj.tab_url, fbObj.url]
+    .find((v) => typeof v === 'string' && v.trim()) || '';
+  const cleanSenderUrl = typeof senderUrl === 'string' ? senderUrl.trim() : '';
+
+  // 既定のAI Studio URLがフォールバック混入しても元Geminiサイトの判定を優先する
+  const nonDefaultDataNewSite = dataNewUrl && !isDefaultAiStudioNewChatUrl(dataNewUrl)
+    ? inferHandoffSiteFromUrl(dataNewUrl)
+    : '';
+  const nonDefaultFbNewSite = fbNewUrl && !isDefaultAiStudioNewChatUrl(fbNewUrl)
+    ? inferHandoffSiteFromUrl(fbNewUrl)
+    : '';
+
+  const resolvedSite = dataSite
+    || nonDefaultDataNewSite
+    || inferHandoffSiteFromUrl(dataSourceUrl)
+    || fbSite
+    || nonDefaultFbNewSite
+    || inferHandoffSiteFromUrl(fbSourceUrl)
+    || inferHandoffSiteFromUrl(cleanSenderUrl)
+    || inferHandoffSiteFromUrl(dataNewUrl)
+    || inferHandoffSiteFromUrl(fbNewUrl)
+    || 'aistudio';
+
+  const accountUrlHint = [dataSourceUrl, fbSourceUrl, cleanSenderUrl]
+    .find((u) => inferHandoffSiteFromUrl(u) === resolvedSite) || '';
+
+  if (dataNewUrl && (!inferHandoffSiteFromUrl(dataNewUrl) || inferHandoffSiteFromUrl(dataNewUrl) === resolvedSite)) {
+    if (resolvedSite === 'gemini' && isBareGeminiAppUrl(dataNewUrl) && accountUrlHint) {
+      return resolveFallbackNewChatUrl(accountUrlHint, 'gemini');
+    }
+    return dataNewUrl;
+  }
+  if (fbNewUrl && (!inferHandoffSiteFromUrl(fbNewUrl) || inferHandoffSiteFromUrl(fbNewUrl) === resolvedSite)) {
+    if (resolvedSite === 'gemini' && isBareGeminiAppUrl(fbNewUrl) && accountUrlHint) {
+      return resolveFallbackNewChatUrl(accountUrlHint, 'gemini');
+    }
+    return fbNewUrl;
+  }
+  return resolveFallbackNewChatUrl(accountUrlHint, resolvedSite);
+}
+
+function attachSenderSiteMetadata(payload, message, sender) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const msg = message && typeof message === 'object' ? message : {};
+  for (const [snake, camel] of [
+    ['source_site', 'sourceSite'],
+    ['source_url', 'sourceUrl'],
+    ['tab_url', 'tabUrl'],
+    ['new_chat_url', 'newChatUrl'],
+  ]) {
+    const curVal = typeof payload[snake] === 'string' ? payload[snake].trim() : '';
+    if (!curVal) {
+      const cand = [payload[camel], msg[snake], msg[camel]].find((v) => typeof v === 'string' && v.trim());
+      if (cand) {
+        payload[snake] = cand.trim();
+      }
+    }
+    delete payload[camel];
+  }
+  if ((typeof payload.url !== 'string' || !payload.url.trim()) && typeof msg.url === 'string' && msg.url.trim()) {
+    payload.url = msg.url.trim();
+  }
+  const rawSenderUrl = (sender && sender.tab && (sender.tab.url || sender.tab.pendingUrl)) || '';
+  const cleanSenderUrl = typeof rawSenderUrl === 'string' ? rawSenderUrl.trim() : '';
+  if (cleanSenderUrl && inferHandoffSiteFromUrl(cleanSenderUrl)) {
+    if (typeof payload.tab_url !== 'string' || !payload.tab_url.trim()) {
+      payload.tab_url = cleanSenderUrl;
+    }
+    if (typeof payload.source_url !== 'string' || !payload.source_url.trim()) {
+      payload.source_url = cleanSenderUrl;
+    }
+  }
+  const explicitSite = normalizeHandoffSite(payload.source_site);
+  if (explicitSite) {
+    payload.source_site = explicitSite;
+  } else {
+    delete payload.source_site;
+  }
+  const urlCandidate = [payload.source_url, payload.tab_url, payload.url]
+    .find((v) => typeof v === 'string' && v.trim()) || '';
+  const urlSite = inferHandoffSiteFromUrl(urlCandidate);
+  const rawNewUrl = typeof payload.new_chat_url === 'string' ? payload.new_chat_url.trim() : '';
+  const nonDefaultNewSite = rawNewUrl && !isDefaultAiStudioNewChatUrl(rawNewUrl)
+    ? inferHandoffSiteFromUrl(rawNewUrl)
+    : '';
+  const resolvedSite = explicitSite || nonDefaultNewSite || urlSite;
+  if (resolvedSite && !payload.source_site) {
+    payload.source_site = resolvedSite;
+  }
+  if (resolvedSite === 'gemini' && rawNewUrl && isDefaultAiStudioNewChatUrl(rawNewUrl)) {
+    payload.new_chat_url = resolveFallbackNewChatUrl(urlCandidate, 'gemini');
+  }
+  return payload;
 }
 
 function appendHandoffHash(urlStr, handoffId) {
@@ -1135,7 +1315,7 @@ function buildForwardPayload(message, sender) {
   } else if (!payload.tab_id && message && typeof message.tab_id === 'string' && message.tab_id.trim()) {
     payload.tab_id = message.tab_id.trim();
   }
-  return payload;
+  return attachSenderSiteMetadata(payload, message, sender);
 }
 
 async function bridgeRequest(path, method, bodyObj) {
@@ -1627,6 +1807,7 @@ if (message.type === 'AISKEL_EXECUTE') {
     if (senderTabId) {
       payload.tab_id = senderTabId;
     }
+    attachSenderSiteMetadata(payload, message, sender);
     bridgeRequest('/api/trigger_run', 'POST', payload)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
@@ -1638,6 +1819,7 @@ if (message.type === 'AISKEL_EXECUTE') {
     if (senderTabId) {
       payload.tab_id = senderTabId;
     }
+    attachSenderSiteMetadata(payload, message, sender);
     const cmdLabel = typeof payload.command === 'string' && payload.command.trim()
       ? payload.command.trim()
       : 'aiskel command';
@@ -3160,7 +3342,7 @@ if (message.type === 'AISKEL_GET_AUTO_VERSION') {
   }
   const openHandoffInNewTab = (data, fallbackNewChatUrl, sender, sendResponse) => {
     const senderUrl = (sender && sender.tab && (sender.tab.url || sender.tab.pendingUrl)) || '';
-    const baseUrl = data.new_chat_url || fallbackNewChatUrl || resolveFallbackNewChatUrl(senderUrl);
+    const baseUrl = resolveHandoffNewChatUrl(data, fallbackNewChatUrl, senderUrl);
     const targetUrl = appendHandoffHash(baseUrl, data.handoff_id);
     createTabPreservingContext({ url: targetUrl, active: true }, sender && sender.tab ? sender.tab : null, (newTab) => {
       if (!newTab || newTab.id == null) {
@@ -3215,7 +3397,7 @@ if (message.type === 'AISKEL_GET_AUTO_VERSION') {
             reachable: true,
             connected: true,
             status: 200,
-            data: Object.assign({}, data, { new_tab_id: newTabIdStr, binding: bindRes.data || {} }),
+            data: Object.assign({}, data, { new_chat_url: baseUrl, new_tab_id: newTabIdStr, binding: bindRes.data || {} }),
           });
         })
         .catch((err) => {
@@ -3252,7 +3434,7 @@ if (message.type === 'AISKEL_GET_AUTO_VERSION') {
           sendResponse(res);
           return;
         }
-        openHandoffInNewTab(data, payload.new_chat_url, sender, sendResponse);
+        openHandoffInNewTab(data, payload, sender, sendResponse);
       })
       .catch((err) => {
         finishCommand();
@@ -3275,7 +3457,7 @@ if (message.type === 'AISKEL_GET_AUTO_VERSION') {
           sendResponse(res);
           return;
         }
-        openHandoffInNewTab(data, payload.new_chat_url, sender, sendResponse);
+        openHandoffInNewTab(data, payload, sender, sendResponse);
       })
       .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
     return true;
@@ -3301,7 +3483,7 @@ if (message.type === 'AISKEL_GET_AUTO_VERSION') {
           sendResponse(res);
           return;
         }
-        openHandoffInNewTab(data, payload.new_chat_url, sender, sendResponse);
+        openHandoffInNewTab(data, payload, sender, sendResponse);
       })
       .catch((err) => {
         finishCommand();
@@ -3310,10 +3492,20 @@ if (message.type === 'AISKEL_GET_AUTO_VERSION') {
     return true;
   }
   if (message.type === 'AISKEL_CONSUME_TASK_HANDOFF') {
-    const senderTabId = getSenderTabId(sender);
-    const body = senderTabId ? { tab_id: senderTabId } : {};
+    const payload = buildForwardPayload(message, sender);
+    const body = {};
+    if (payload.tab_id) {
+      body.tab_id = payload.tab_id;
+    }
     if (typeof message.handoff_id === 'string' && message.handoff_id) {
       body.handoff_id = message.handoff_id;
+    } else if (typeof payload.handoff_id === 'string' && payload.handoff_id) {
+      body.handoff_id = payload.handoff_id;
+    }
+    for (const key of ['source_site', 'source_url', 'tab_url', 'url', 'new_chat_url']) {
+      if (typeof payload[key] === 'string' && payload[key].trim()) {
+        body[key] = payload[key].trim();
+      }
     }
     bridgeRequest('/api/tasks/consume_open', 'POST', body)
       .then((res) => {
@@ -3322,7 +3514,7 @@ if (message.type === 'AISKEL_GET_AUTO_VERSION') {
           sendResponse(res);
           return;
         }
-        openHandoffInNewTab(data, '', sender, sendResponse);
+        openHandoffInNewTab(data, payload, sender, sendResponse);
       })
       .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
     return true;
@@ -3344,7 +3536,7 @@ if (message.type === 'AISKEL_GET_AUTO_VERSION') {
         tab_id: senderTabId,
         handoff_id: handoffId,
         tab_title: message.tab_title || (sender && sender.tab ? sender.tab.title : '') || '',
-        tab_url: message.tab_url || (sender && sender.tab ? sender.tab.url : '') || '',
+        tab_url: message.tab_url || (sender && sender.tab ? (sender.tab.url || sender.tab.pendingUrl) : '') || '',
       };
       const res = await bridgeRequest('/api/handoff/claim', 'POST', claimPayload);
       if (res.connected && res.data && res.data.binding) {

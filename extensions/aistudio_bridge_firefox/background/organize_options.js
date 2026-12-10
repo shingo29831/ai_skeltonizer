@@ -1,4 +1,4 @@
-import { formatTabId, getSenderTabId } from './tabs.js';
+import { attachSenderSiteMetadata, formatTabId, getSenderTabId } from './tabs.js';
 
 const ORGANIZE_OPTION_TOKEN_MAP = {
   split: 'allow_split',
@@ -262,5 +262,5 @@ export function buildForwardPayload(message, sender) {
   } else if (!payload.tab_id && message && typeof message.tab_id === 'string' && message.tab_id.trim()) {
     payload.tab_id = message.tab_id.trim();
   }
-  return payload;
+  return attachSenderSiteMetadata(payload, message, sender);
 }

@@ -65,11 +65,11 @@ function isDefaultAiStudioNewChatUrl(urlStr) {
   if (!trimmed) return false;
   try {
     const u = new URL(trimmed);
-    if (u.protocol !== 'https:' || u.hostname !== 'aistudio.google.com') return false;
+    if (u.protocol !== 'https:' || u.hostname !== 'aistudio.google.com' || u.search) return false;
     const path = (u.pathname || '/').replace(/\/+$/, '') || '/';
     return path === '/' || path === '/prompts/new_chat';
   } catch (_e) {
-    return /^https:\/\/aistudio\.google\.com(?:\/(?:prompts\/new_chat)?)?\/?(?:[?#].*)?$/i.test(trimmed);
+    return /^https:\/\/aistudio\.google\.com(?:\/(?:prompts\/new_chat)?)?\/?(?:#.*)?$/i.test(trimmed);
   }
 }
 
@@ -79,11 +79,11 @@ function isBareGeminiAppUrl(urlStr) {
   if (!trimmed) return false;
   try {
     const u = new URL(trimmed);
-    if (u.protocol !== 'https:' || u.hostname !== 'gemini.google.com') return false;
+    if (u.protocol !== 'https:' || u.hostname !== 'gemini.google.com' || u.search) return false;
     const path = (u.pathname || '/').replace(/\/+$/, '') || '/';
     return path === '/' || path === '/app';
   } catch (_e) {
-    return /^https:\/\/gemini\.google\.com(?:\/app)?\/?(?:[?#].*)?$/i.test(trimmed);
+    return /^https:\/\/gemini\.google\.com(?:\/app)?\/?(?:#.*)?$/i.test(trimmed);
   }
 }
 
@@ -91,7 +91,9 @@ function normalizeHandoffSite(rawSite) {
   if (typeof rawSite !== 'string') return '';
   const cleaned = rawSite.trim().toLowerCase();
   if (cleaned === 'gemini') return 'gemini';
-  if (cleaned === 'aistudio' || cleaned === 'ai_studio' || cleaned === 'google_ai_studio') return 'aistudio';
+  if (cleaned === 'aistudio' || cleaned === 'ai_studio' || cleaned === 'ai-studio' || cleaned === 'google_ai_studio') {
+    return 'aistudio';
+  }
   return '';
 }
 
@@ -111,13 +113,29 @@ function resolveFallbackNewChatUrl(urlStr, siteHint) {
     try {
       const u = new URL(urlStr);
       const match = u.pathname.match(/^(\/u\/\d+)(?:\/|$)/);
-      return 'https://gemini.google.com' + (match ? match[1] : '') + '/app';
+      const target = new URL('https://gemini.google.com' + (match ? match[1] : '') + '/app');
+      const authuser = u.searchParams.get('authuser');
+      if (authuser) {
+        target.searchParams.set('authuser', authuser);
+      }
+      return target.toString();
     } catch (_e) {
       return 'https://gemini.google.com/app';
     }
   }
   if (normalizedSite === 'gemini') {
     return 'https://gemini.google.com/app';
+  }
+  if (isAiStudioUrl(urlStr)) {
+    try {
+      const u = new URL(urlStr);
+      const target = new URL('https://aistudio.google.com/prompts/new_chat');
+      const authuser = u.searchParams.get('authuser');
+      if (authuser) {
+        target.searchParams.set('authuser', authuser);
+      }
+      return target.toString();
+    } catch (_e) {}
   }
   return 'https://aistudio.google.com/prompts/new_chat';
 }
