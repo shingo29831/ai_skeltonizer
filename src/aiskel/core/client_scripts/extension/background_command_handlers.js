@@ -31,6 +31,7 @@ if (message.type === 'AISKEL_EXECUTE') {
     if (senderTabId) {
       payload.tab_id = senderTabId;
     }
+    attachSenderSiteMetadata(payload, message, sender);
     bridgeRequest('/api/trigger_run', 'POST', payload)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
@@ -42,6 +43,7 @@ if (message.type === 'AISKEL_EXECUTE') {
     if (senderTabId) {
       payload.tab_id = senderTabId;
     }
+    attachSenderSiteMetadata(payload, message, sender);
     const cmdLabel = typeof payload.command === 'string' && payload.command.trim()
       ? payload.command.trim()
       : 'aiskel command';

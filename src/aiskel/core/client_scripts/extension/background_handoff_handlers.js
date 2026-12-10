@@ -1,6 +1,6 @@
   const openHandoffInNewTab = (data, fallbackNewChatUrl, sender, sendResponse) => {
     const senderUrl = (sender && sender.tab && (sender.tab.url || sender.tab.pendingUrl)) || '';
-    const baseUrl = data.new_chat_url || fallbackNewChatUrl || resolveFallbackNewChatUrl(senderUrl);
+    const baseUrl = resolveHandoffNewChatUrl(data, fallbackNewChatUrl, senderUrl);
     const targetUrl = appendHandoffHash(baseUrl, data.handoff_id);
     createTabPreservingContext({ url: targetUrl, active: true }, sender && sender.tab ? sender.tab : null, (newTab) => {
       if (!newTab || newTab.id == null) {
@@ -55,7 +55,7 @@
             reachable: true,
             connected: true,
             status: 200,
-            data: Object.assign({}, data, { new_tab_id: newTabIdStr, binding: bindRes.data || {} }),
+            data: Object.assign({}, data, { new_chat_url: baseUrl, new_tab_id: newTabIdStr, binding: bindRes.data || {} }),
           });
         })
         .catch((err) => {
@@ -92,7 +92,7 @@
           sendResponse(res);
           return;
         }
-        openHandoffInNewTab(data, payload.new_chat_url, sender, sendResponse);
+        openHandoffInNewTab(data, payload, sender, sendResponse);
       })
       .catch((err) => {
         finishCommand();
@@ -115,7 +115,7 @@
           sendResponse(res);
           return;
         }
-        openHandoffInNewTab(data, payload.new_chat_url, sender, sendResponse);
+        openHandoffInNewTab(data, payload, sender, sendResponse);
       })
       .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
     return true;
@@ -141,7 +141,7 @@
           sendResponse(res);
           return;
         }
-        openHandoffInNewTab(data, payload.new_chat_url, sender, sendResponse);
+        openHandoffInNewTab(data, payload, sender, sendResponse);
       })
       .catch((err) => {
         finishCommand();
@@ -150,10 +150,20 @@
     return true;
   }
   if (message.type === 'AISKEL_CONSUME_TASK_HANDOFF') {
-    const senderTabId = getSenderTabId(sender);
-    const body = senderTabId ? { tab_id: senderTabId } : {};
+    const payload = buildForwardPayload(message, sender);
+    const body = {};
+    if (payload.tab_id) {
+      body.tab_id = payload.tab_id;
+    }
     if (typeof message.handoff_id === 'string' && message.handoff_id) {
       body.handoff_id = message.handoff_id;
+    } else if (typeof payload.handoff_id === 'string' && payload.handoff_id) {
+      body.handoff_id = payload.handoff_id;
+    }
+    for (const key of ['source_site', 'source_url', 'tab_url', 'url', 'new_chat_url']) {
+      if (typeof payload[key] === 'string' && payload[key].trim()) {
+        body[key] = payload[key].trim();
+      }
     }
     bridgeRequest('/api/tasks/consume_open', 'POST', body)
       .then((res) => {
@@ -162,7 +172,7 @@
           sendResponse(res);
           return;
         }
-        openHandoffInNewTab(data, '', sender, sendResponse);
+        openHandoffInNewTab(data, payload, sender, sendResponse);
       })
       .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
     return true;
@@ -184,7 +194,7 @@
         tab_id: senderTabId,
         handoff_id: handoffId,
         tab_title: message.tab_title || (sender && sender.tab ? sender.tab.title : '') || '',
-        tab_url: message.tab_url || (sender && sender.tab ? sender.tab.url : '') || '',
+        tab_url: message.tab_url || (sender && sender.tab ? (sender.tab.url || sender.tab.pendingUrl) : '') || '',
       };
       const res = await bridgeRequest('/api/handoff/claim', 'POST', claimPayload);
       if (res.connected && res.data && res.data.binding) {
