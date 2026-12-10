@@ -1,8 +1,28 @@
 """Module: @role: 抽出されたaiskelコマンド（c/deps/find/refs/outline）および引き継ぎプレースホルダー引数のパス・オプション検証とCLI引数構築を行う。"""
-from dataclasses import dataclass
 from pathlib import Path
-from typing import FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import FrozenSet, List, Optional, Set, Tuple
 
+from .aistudio_command_explore_validate import (
+    _DEPS_SHORT_BOOL_CHARS,
+    _FIND_SHORT_BOOL_CHARS,
+    _CommonFlags,
+    _ParsedDepsCommand,
+    _ParsedFindCommand,
+    _ParsedOutlineCommand,
+    _ParsedRefsCommand,
+    _append_common_argv,
+    _build_deps_argv,
+    _build_find_argv,
+    _build_outline_argv,
+    _build_refs_argv,
+    _consume_option_value,
+    _expand_combined_short_flags,
+    _merge_common_flags,
+    _parse_common_flag,
+    _parse_positive_int,
+    _split_long_option_value,
+    build_explore_command_argv,
+)
 from .aistudio_command_tokens import (
     _ALLOWED_BOOL_FLAGS,
     _FORBIDDEN_SHELL_META_RE,
@@ -16,66 +36,17 @@ from .aistudio_command_tokens import (
 )
 from .code_extractor_target import parse_structured_target_spec
 
-_GLOB_META_CHARS = frozenset({"*", "?", "[", "]"})
-_DEPS_SHORT_BOOL_CHARS = frozenset({"r", "b", "e"})
-_FIND_SHORT_BOOL_CHARS = frozenset({"r", "E", "s"})
-
-@dataclass(frozen=True)
-class _CommonFlags:
-    max_chars: Optional[int] = None
-    no_focus: bool = False
-    no_paste: bool = False
-    no_error_clipboard: bool = False
-
-@dataclass(frozen=True)
-class _ParsedDepsCommand:
-    targets: Tuple[str, ...]
-    reverse: bool
-    both: bool
-    depth: Optional[int]
-    include_external: bool
-    common: _CommonFlags
-
-@dataclass(frozen=True)
-class _ParsedFindCommand:
-    query: str
-    path_arg: Optional[str]
-    path_filter: Optional[str]
-    regex: bool
-    case_sensitive: bool
-    max_results: Optional[int]
-    max_snippet_chars: Optional[int]
-    common: _CommonFlags
-
-@dataclass(frozen=True)
-class _ParsedRefsCommand:
-    symbol: str
-    path_arg: Optional[str]
-    path_filter: Optional[str]
-    max_results: Optional[int]
-    max_snippet_chars: Optional[int]
-    common: _CommonFlags
-
-@dataclass(frozen=True)
-class _ParsedOutlineCommand:
-    targets: Tuple[str, ...]
-    include_private: bool
-    compact: Optional[bool]
-    no_cache: bool
-    max_files: Optional[int]
-    common: _CommonFlags
-
-def _parse_positive_int(raw_val: str, flag_name: str) -> int:
-    try:
-        parsed = int(raw_val)
-    except ValueError as e:
-        raise CommandValidationError(f"{flag_name} には正の整数を指定してください: {raw_val}") from e
-    if parsed <= 0:
-        raise CommandValidationError(f"{flag_name} には正の整数を指定してください: {raw_val}")
-    return parsed
+_GLOB_META_CHARS: FrozenSet[str] = frozenset({"*", "?", "[", "]"})
 
 def _has_windows_drive_prefix(path_text: str) -> bool:
     return len(path_text) >= 2 and path_text[0].isalpha() and path_text[1] == ":"
+
+def _safe_resolve_path(path: Path, raw_target: str) -> Path:
+    # なぜ必要か: 不正文字や過長パスによるOSError/ValueErrorをCommandValidationErrorへ正規化するため
+    try:
+        return path.resolve()
+    except (OSError, ValueError) as e:
+        raise CommandValidationError(f"パス指定の解決に失敗しました: {raw_target}") from e
 
 def _is_resolved_within_root(candidate: Path, resolved_root: Path, *, allow_root: bool) -> bool:
     if not candidate.is_relative_to(resolved_root):
@@ -92,6 +63,8 @@ def _validate_path_within_root(
     allow_glob: bool = False,
 ) -> str:
     """パス・モジュール名・globフィルタがプロジェクトルート外へ脱出しないことを厳密検証する。"""
+    if "\x00" in raw_target:
+        raise CommandValidationError(f"パス指定に不正な文字が含まれています: {raw_target}")
     cleaned = raw_target.strip()
     if not cleaned or cleaned in ("...", "…"):
         raise CommandValidationError(f"パス指定が空または無効です: {raw_target}")
@@ -102,7 +75,7 @@ def _validate_path_within_root(
     if cleaned.startswith("//") or cleaned.startswith("\\\\"):
         raise CommandValidationError(f"プロジェクトルート外のパス指定は禁止されています: {raw_target}")
 
-    resolved_root = project_root.resolve()
+    resolved_root = _safe_resolve_path(project_root, raw_target)
     has_glob = allow_glob and any(ch in _GLOB_META_CHARS for ch in cleaned)
 
     if not has_glob:
@@ -111,11 +84,13 @@ def _validate_path_within_root(
         if _has_windows_drive_prefix(cleaned) and not raw_path.is_absolute():
             raise CommandValidationError(f"プロジェクトルート外のパス指定は禁止されています: {raw_target}")
         base_candidate = raw_path if raw_path.is_absolute() else (resolved_root / raw_path)
-        if not _is_resolved_within_root(base_candidate.resolve(), resolved_root, allow_root=allow_root):
+        resolved_candidate = _safe_resolve_path(base_candidate, raw_target)
+        if not _is_resolved_within_root(resolved_candidate, resolved_root, allow_root=allow_root):
             raise CommandValidationError(f"プロジェクトルート外のパス指定は禁止されています: {raw_target}")
-        # 末端が未存在でも親ディレクトリがルート外シンボリックリンクを指すケースを遮断
-        if not _is_resolved_within_root(base_candidate.parent.resolve(), resolved_root, allow_root=True):
-            raise CommandValidationError(f"プロジェクトルート外のパス指定は禁止されています: {raw_target}")
+        # なぜ必要か: allow_root=Trueのルート指定自体でparentがルート外になり誤拒否されるのを防ぐため
+        if resolved_candidate != resolved_root:
+            if not _is_resolved_within_root(_safe_resolve_path(base_candidate.parent, raw_target), resolved_root, allow_root=True):
+                raise CommandValidationError(f"プロジェクトルート外のパス指定は禁止されています: {raw_target}")
         return raw_target
 
     normalized_sep = cleaned.replace("\\", "/")
@@ -124,32 +99,40 @@ def _validate_path_within_root(
         raise CommandValidationError(f"プロジェクトルート外のパス指定は禁止されています: {raw_target}")
 
     first_glob_idx = min(idx for idx, ch in enumerate(cleaned) if ch in _GLOB_META_CHARS)
-    prefix_raw = cleaned[:first_glob_idx]
+    prefix_norm = cleaned[:first_glob_idx].replace("\\", "/")
     is_abs_like = (
         normalized_sep.startswith("/")
         or _has_windows_drive_prefix(cleaned)
         or Path(cleaned).is_absolute()
     )
     if is_abs_like:
-        prefix_dir = prefix_raw.rsplit("/", 1)[0] if "/" in prefix_raw.replace("\\", "/") else ""
+        prefix_dir = prefix_norm.rsplit("/", 1)[0] if "/" in prefix_norm else ""
         if not prefix_dir:
             raise CommandValidationError(f"プロジェクトルート外のパス指定は禁止されています: {raw_target}")
+        # なぜ必要か: Windowsドライブ直下(C:)がドライブ相対扱いになるのを防ぐため
+        if _has_windows_drive_prefix(prefix_dir) and len(prefix_dir) == 2:
+            prefix_dir = f"{prefix_dir}/"
         raw_prefix = Path(prefix_dir)
         if _has_windows_drive_prefix(prefix_dir) and not raw_prefix.is_absolute():
             raise CommandValidationError(f"プロジェクトルート外のパス指定は禁止されています: {raw_target}")
-        if not _is_resolved_within_root(raw_prefix.resolve(), resolved_root, allow_root=True):
+        if not _is_resolved_within_root(_safe_resolve_path(raw_prefix, raw_target), resolved_root, allow_root=True):
             raise CommandValidationError(f"プロジェクトルート外のパス指定は禁止されています: {raw_target}")
         return raw_target
 
-    prefix_norm = prefix_raw.replace("\\", "/")
     if "/" in prefix_norm:
         prefix_dir = prefix_norm.rsplit("/", 1)[0]
         if prefix_dir:
-            if not _is_resolved_within_root((resolved_root / Path(prefix_dir)).resolve(), resolved_root, allow_root=True):
+            if not _is_resolved_within_root(
+                _safe_resolve_path(resolved_root / Path(prefix_dir), raw_target),
+                resolved_root,
+                allow_root=True,
+            ):
                 raise CommandValidationError(f"プロジェクトルート外のパス指定は禁止されています: {raw_target}")
     return raw_target
 
 def _validate_spec_within_root(spec: str, project_root: Path) -> str:
+    if "\x00" in spec:
+        raise CommandValidationError(f"不正な対象指定です: {spec}")
     try:
         parsed_spec = parse_structured_target_spec(spec)
     except ValueError as e:
@@ -157,73 +140,6 @@ def _validate_spec_within_root(spec: str, project_root: Path) -> str:
 
     _validate_path_within_root(parsed_spec.path, project_root, allow_root=False, allow_glob=False)
     return spec
-
-def _expand_combined_short_flags(tok: str, allowed_chars: FrozenSet[str]) -> Optional[List[str]]:
-    if len(tok) <= 2 or not tok.startswith("-") or tok.startswith("--"):
-        return None
-    chars = tok[1:]
-    if all(ch in allowed_chars for ch in chars):
-        return [f"-{ch}" for ch in chars]
-    return None
-
-def _consume_option_value(tokens: Sequence[str], idx: int, flag_name: str) -> Tuple[str, int]:
-    if idx + 1 >= len(tokens):
-        raise CommandValidationError(f"{flag_name} の値が指定されていません")
-    val = _unwrap_single_outer_backtick(tokens[idx + 1])
-    if not val:
-        raise CommandValidationError(f"{flag_name} の値が空です")
-    return val, idx + 2
-
-def _split_long_option_value(tok: str, names: Sequence[str]) -> Optional[Tuple[str, str]]:
-    for name in names:
-        prefix = f"{name}="
-        if tok.startswith(prefix):
-            return name, tok[len(prefix):].strip()
-    return None
-
-def _parse_common_flag(
-    tok: str,
-    tokens: Sequence[str],
-    idx: int,
-    common: _CommonFlags,
-) -> Optional[Tuple[_CommonFlags, int]]:
-    if tok == "--no-focus":
-        return _CommonFlags(common.max_chars, True, common.no_paste, common.no_error_clipboard), idx + 1
-    if tok == "--no-paste":
-        return _CommonFlags(common.max_chars, common.no_focus, True, common.no_error_clipboard), idx + 1
-    if tok == "--no-error-clipboard":
-        return _CommonFlags(common.max_chars, common.no_focus, common.no_paste, True), idx + 1
-    if tok == "--max-chars":
-        raw_val, next_idx = _consume_option_value(tokens, idx, "--max-chars")
-        val = _parse_positive_int(raw_val, "--max-chars")
-        return _CommonFlags(val, common.no_focus, common.no_paste, common.no_error_clipboard), next_idx
-    if tok.startswith("--max-chars="):
-        raw_val = tok.split("=", 1)[1].strip()
-        val = _parse_positive_int(raw_val, "--max-chars")
-        return _CommonFlags(val, common.no_focus, common.no_paste, common.no_error_clipboard), idx + 1
-    return None
-
-def _merge_common_flags(base: _CommonFlags, extra: _CommonFlags) -> _CommonFlags:
-    max_chars = base.max_chars
-    if extra.max_chars is not None:
-        max_chars = extra.max_chars if max_chars is None else min(max_chars, extra.max_chars)
-    return _CommonFlags(
-        max_chars=max_chars,
-        no_focus=base.no_focus or extra.no_focus,
-        no_paste=base.no_paste or extra.no_paste,
-        no_error_clipboard=base.no_error_clipboard or extra.no_error_clipboard,
-    )
-
-def _append_common_argv(argv: List[str], display_parts: List[str], common: _CommonFlags) -> None:
-    if common.max_chars is not None:
-        argv.extend(["--max-chars", str(common.max_chars)])
-        display_parts.extend(["--max-chars", str(common.max_chars)])
-    if common.no_focus:
-        argv.append("--no-focus")
-    if common.no_paste:
-        argv.append("--no-paste")
-    if common.no_error_clipboard:
-        argv.append("--no-error-clipboard")
 
 def _tokenize_validated_header(command_line: str) -> Tuple[str, List[str]]:
     cleaned = _PROMPT_PREFIX_RE.sub("", command_line).strip()
@@ -758,7 +674,8 @@ def build_safe_command_argv(
                     seen_specs.add(spec)
                     merged_specs.append(spec)
 
-        argv: List[str] = ["copy", "--dir", str(project_root.resolve())]
+        resolved_root = _safe_resolve_path(project_root, str(project_root))
+        argv: List[str] = ["copy", "--dir", str(resolved_root)]
         display_parts: List[str] = ["aiskel", "c"]
         if merged_deps:
             argv.append("-d")
@@ -768,22 +685,13 @@ def build_safe_command_argv(
         display_parts.extend(_format_display_token(spec) for spec in merged_specs)
         return argv, " ".join(display_parts)
 
-    if cmd_kind == "deps":
-        parsed_deps = [_parse_deps_command(tokens, raw_cmd, project_root) for (_, tokens), raw_cmd in tokenized_commands]
-        return _build_deps_argv(parsed_deps, project_root, base_common)
-    if cmd_kind == "find":
-        parsed_find = [_parse_find_command(tokens, raw_cmd, project_root) for (_, tokens), raw_cmd in tokenized_commands]
-        return _build_find_argv(parsed_find, project_root, base_common)
-    if cmd_kind == "refs":
-        parsed_refs = [_parse_refs_command(tokens, raw_cmd, project_root) for (_, tokens), raw_cmd in tokenized_commands]
-        return _build_refs_argv(parsed_refs, project_root, base_common)
-    if cmd_kind == "outline":
-        parsed_outline = [
-            _parse_outline_command(tokens, raw_cmd, project_root) for (_, tokens), raw_cmd in tokenized_commands
-        ]
-        return _build_outline_argv(parsed_outline, project_root, base_common)
-
-    raise CommandValidationError(f"未対応のコマンド種別です: {cmd_kind}")
+    return build_explore_command_argv(
+        cmd_kind,
+        tokenized_commands,
+        project_root,
+        base_common,
+        validate_path=_validate_path_within_root,
+    )
 
 def build_safe_copy_argv(
     commands: List[str],

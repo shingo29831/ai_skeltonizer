@@ -1,4 +1,4 @@
-"""Module: @role: Google AI Studio応答テキストからパッチ・引き継ぎXMLを除外してaiskel cコマンド行を抽出する。"""
+"""Module: @role: Google AI Studio応答テキストからパッチ・引き継ぎXMLを除外してaiskelコマンド（c/deps/find/refs/outline）行を抽出する。"""
 import re
 from typing import List, Optional, Set
 
@@ -124,6 +124,16 @@ def _is_quoted_token(tok: str, command_line: str) -> bool:
 def _is_placeholder_or_ellipsis(tok: str) -> bool:
     return tok in ("...", "…") or (tok.startswith("<") and ">" in tok)
 
+def _format_command_token_preserving_quote(tok: str, original_line: str) -> str:
+    # なぜ必要か: トリム再結合で日本語や#始まりのクォート済みクエリが裸になり誤除外されるのを防ぐため
+    if _is_quoted_token(tok, original_line) or tok.startswith("#") or any(ch.isspace() for ch in tok):
+        if '"' not in tok:
+            return f'"{tok}"'
+        if "'" not in tok:
+            return f"'{tok}'"
+        return '\'"\''.join(f'"{part}"' for part in tok.split('"'))
+    return _format_display_token(tok)
+
 def _trim_trailing_prose_from_command(command_line: str) -> str:
     """インラインコード直後に連結された説明文を切り離し、自然文のみの言及行を除外する。"""
     if _FORBIDDEN_SHELL_META_RE.search(command_line):
@@ -152,7 +162,7 @@ def _trim_trailing_prose_from_command(command_line: str) -> str:
         return command_line
     if end_idx <= 2:
         return ""
-    return " ".join(_format_display_token(tok) for tok in tokens[:end_idx])
+    return " ".join(_format_command_token_preserving_quote(tok, command_line) for tok in tokens[:end_idx])
 
 def _has_valid_command_arguments(command_line: str) -> bool:
     """許可されたaiskelコマンド（c/deps/find/refs/outline）として実行可能な引数構成か判定する。"""
@@ -182,7 +192,13 @@ def _has_valid_command_arguments(command_line: str) -> bool:
             if not tok:
                 i += 1
                 continue
-            if tok in bool_flags or tok.startswith(value_flag_prefixes):
+            if tok in bool_flags:
+                i += 1
+                continue
+            if tok.startswith(value_flag_prefixes):
+                eq_val = _unwrap_single_outer_backtick(tok.split("=", 1)[1].strip())
+                if _is_placeholder_or_ellipsis(eq_val):
+                    return False
                 i += 1
                 continue
             if tok in value_flags:
@@ -202,6 +218,7 @@ def _has_valid_command_arguments(command_line: str) -> bool:
         return False
 
     query_captured_after_dash = False
+    has_target = False
     i = 2
     while i < len(tokens):
         tok = _unwrap_single_outer_backtick(tokens[i])
@@ -218,10 +235,18 @@ def _has_valid_command_arguments(command_line: str) -> bool:
             query_captured_after_dash = True
             i += 2
             continue
-        if tok in bool_flags or tok.startswith(value_flag_prefixes):
+        if tok in bool_flags:
+            i += 1
+            continue
+        if tok.startswith(value_flag_prefixes):
+            eq_val = _unwrap_single_outer_backtick(tok.split("=", 1)[1].strip())
+            if _is_placeholder_or_ellipsis(eq_val):
+                return False
             i += 1
             continue
         if tok in value_flags:
+            if i + 1 < len(tokens) and _is_placeholder_or_ellipsis(_unwrap_single_outer_backtick(tokens[i + 1])):
+                return False
             i += 2
             continue
         if tok.startswith("-"):
@@ -234,8 +259,9 @@ def _has_valid_command_arguments(command_line: str) -> bool:
         if _is_prose_token(tok) and not (cmd_kind == "find" and _is_quoted_token(tok, command_line)):
             i += 1
             continue
-        return True
-    return query_captured_after_dash
+        has_target = True
+        i += 1
+    return has_target or query_captured_after_dash
 
 def _has_copy_target_argument(command_line: str) -> bool:
     """行末コメントやオプションを除いた上で実行対象引数が含まれるか判定する（後方互換）。"""
