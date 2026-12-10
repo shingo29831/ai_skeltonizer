@@ -44,8 +44,8 @@ from .aistudio_bridge_types import (
 )
 from .aistudio_command import (
     CommandValidationError,
-    build_safe_copy_argv,
-    extract_aiskel_copy_commands,
+    build_safe_command_argv,
+    extract_aiskel_commands,
 )
 from .aistudio_discovery_handoff import capture_task_handoff_xml_from_response
 from .aistudio_handoff.task_queue import save_pending_task_queue
@@ -53,17 +53,17 @@ from .aistudio_handoff.task_queue_model import QUEUE_STATUS_ACTIVE, STOPPED_TASK
 from .aistudio_handoff.types import HandoffKind
 
 def normalize_incoming_commands(payload: Dict[str, object]) -> List[str]:
-    """受信ペイロードから実行対象となるaiskel cコマンド文字列一覧を抽出・正規化する。"""
+    """受信ペイロードから実行対象となるaiskelコマンド（c/deps/find/refs/outline）一覧を抽出・正規化する。"""
     raw_commands = payload.get("commands")
     extracted: List[str] = []
     if isinstance(raw_commands, list):
         for item in raw_commands:
             if isinstance(item, str):
-                extracted.extend(extract_aiskel_copy_commands(item))
-    elif isinstance(payload.get("command"), str):
-        extracted.extend(extract_aiskel_copy_commands(str(payload["command"])))
-    elif isinstance(payload.get("response_text"), str):
-        extracted.extend(extract_aiskel_copy_commands(str(payload["response_text"])))
+                extracted.extend(extract_aiskel_commands(item))
+    if not extracted and isinstance(payload.get("command"), str):
+        extracted.extend(extract_aiskel_commands(str(payload["command"])))
+    if not extracted and isinstance(payload.get("response_text"), str):
+        extracted.extend(extract_aiskel_commands(str(payload["response_text"])))
     return extracted
 
 def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int, BridgeExecutionResult]:
@@ -152,7 +152,7 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
 
     commands = bridge._normalize_incoming_commands(payload)
     if not commands:
-        err_msg = "実行可能な aiskel c コマンドが含まれていません"
+        err_msg = "実行可能な aiskel c / 探索コマンド（deps / find / refs / outline）が含まれていません"
         retry_prompt = build_execute_recovery_prompt(
             "",
             err_msg,
@@ -192,7 +192,7 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
     effective_no_error_clipboard = page_focused is False
 
     try:
-        argv, display_cmd = build_safe_copy_argv(
+        argv, display_cmd = build_safe_command_argv(
             commands,
             project_root=bridge.project_root,
             no_focus=effective_no_focus,

@@ -7,9 +7,12 @@ from .aistudio_command_tokens import (
     _COMMAND_PREFIX_RE,
     _FORBIDDEN_SHELL_META_RE,
     _PROMPT_PREFIX_RE,
+    _SUBCOMMAND_BOOL_FLAGS,
+    _SUBCOMMAND_VALUE_FLAGS,
     _format_display_token,
     _scan_command_tokens,
     _unwrap_single_outer_backtick,
+    normalize_subcommand_kind,
 )
 
 _UNWRAP_INLINE_BACKTICK_RE = re.compile(r"^`([^`\r\n]+)`$")
@@ -115,6 +118,12 @@ def _is_prose_token(tok: str) -> bool:
         return False
     return bool(_PROSE_PUNCT_RE.search(tok) or _HIRAGANA_RE.search(tok))
 
+def _is_quoted_token(tok: str, command_line: str) -> bool:
+    return f'"{tok}"' in command_line or f"'{tok}'" in command_line
+
+def _is_placeholder_or_ellipsis(tok: str) -> bool:
+    return tok in ("...", "…") or (tok.startswith("<") and ">" in tok)
+
 def _trim_trailing_prose_from_command(command_line: str) -> str:
     """インラインコード直後に連結された説明文を切り離し、自然文のみの言及行を除外する。"""
     if _FORBIDDEN_SHELL_META_RE.search(command_line):
@@ -124,16 +133,18 @@ def _trim_trailing_prose_from_command(command_line: str) -> str:
         return command_line
     if tokens[0].lower() not in ("aiskel", "skelify"):
         return command_line
-    if tokens[1].lower() not in ("c", "copy", "cp", "-c", "--copy"):
+    cmd_kind = normalize_subcommand_kind(tokens[1])
+    if cmd_kind is None:
         return command_line
 
+    value_flags = _SUBCOMMAND_VALUE_FLAGS.get(cmd_kind, frozenset())
     # クォートされていない末尾の自然文トークンのみ安全に除去する
     end_idx = len(tokens)
     while end_idx > 2:
         cand = tokens[end_idx - 1]
-        if end_idx - 2 >= 2 and tokens[end_idx - 2] == "--max-chars":
+        if end_idx - 2 >= 2 and tokens[end_idx - 2] in value_flags:
             break
-        if _is_prose_token(cand) and f'"{cand}"' not in command_line and f"'{cand}'" not in command_line:
+        if _is_prose_token(cand) and not _is_quoted_token(cand, command_line):
             end_idx -= 1
             continue
         break
@@ -143,43 +154,95 @@ def _trim_trailing_prose_from_command(command_line: str) -> str:
         return ""
     return " ".join(_format_display_token(tok) for tok in tokens[:end_idx])
 
-def _has_copy_target_argument(command_line: str) -> bool:
-    """行末コメントやオプションを除いた上でコピー対象引数が1つ以上含まれるか判定する。"""
+def _has_valid_command_arguments(command_line: str) -> bool:
+    """許可されたaiskelコマンド（c/deps/find/refs/outline）として実行可能な引数構成か判定する。"""
     if not _COMMAND_PREFIX_RE.match(command_line):
         return False
 
     tokens = _scan_command_tokens(command_line, strict=False)
-    if len(tokens) < 3:
+    if len(tokens) < 2:
         return False
     if tokens[0].lower() not in ("aiskel", "skelify"):
         return False
-    if tokens[1].lower() not in ("c", "copy", "cp", "-c", "--copy"):
+    cmd_kind = normalize_subcommand_kind(tokens[1])
+    if cmd_kind is None:
         return False
 
+    bool_flags = _SUBCOMMAND_BOOL_FLAGS.get(cmd_kind, frozenset())
+    value_flags = _SUBCOMMAND_VALUE_FLAGS.get(cmd_kind, frozenset())
+    value_flag_prefixes = tuple(f"{flag}=" for flag in value_flags if flag.startswith("--"))
+
+    # outline は引数なし実行が有効なため、ダミー/プレースホルダーが含まれる説明行のみ除外する
+    if cmd_kind == "outline":
+        if len(tokens) == 2:
+            return True
+        i = 2
+        while i < len(tokens):
+            tok = _unwrap_single_outer_backtick(tokens[i])
+            if not tok:
+                i += 1
+                continue
+            if tok in bool_flags or tok.startswith(value_flag_prefixes):
+                i += 1
+                continue
+            if tok in value_flags:
+                if i + 1 < len(tokens) and _is_placeholder_or_ellipsis(_unwrap_single_outer_backtick(tokens[i + 1])):
+                    return False
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            if _is_placeholder_or_ellipsis(tok) or (_is_prose_token(tok) and not _is_quoted_token(tok, command_line)):
+                return False
+            i += 1
+        return True
+
+    if len(tokens) < 3:
+        return False
+
+    query_captured_after_dash = False
     i = 2
     while i < len(tokens):
         tok = _unwrap_single_outer_backtick(tokens[i])
         if not tok:
             i += 1
             continue
-        if tok in _ALLOWED_BOOL_FLAGS or tok.startswith("--max-chars="):
+        # findで--直後に検索クエリを1つ取得した後は後続オプションも通常解析へ戻す
+        if tok == "--" and cmd_kind == "find" and not query_captured_after_dash:
+            if i + 1 >= len(tokens):
+                return False
+            q_tok = _unwrap_single_outer_backtick(tokens[i + 1])
+            if not q_tok or _is_placeholder_or_ellipsis(q_tok):
+                return False
+            query_captured_after_dash = True
+            i += 2
+            continue
+        if tok in bool_flags or tok.startswith(value_flag_prefixes):
             i += 1
             continue
-        if tok == "--max-chars":
+        if tok in value_flags:
             i += 2
             continue
         if tok.startswith("-"):
             i += 1
             continue
         # プロンプト説明文中の省略記号・プレースホルダー・自然文トークンによる誤抽出を除外
-        if tok in ("...", "…") or (tok.startswith("<") and ">" in tok) or _is_prose_token(tok):
+        if _is_placeholder_or_ellipsis(tok):
+            i += 1
+            continue
+        if _is_prose_token(tok) and not (cmd_kind == "find" and _is_quoted_token(tok, command_line)):
             i += 1
             continue
         return True
-    return False
+    return query_captured_after_dash
 
-def extract_aiskel_copy_commands(text: str) -> List[str]:
-    """応答テキストまたはコードブロック文字列からパッチ本体とダミー行を除いたaiskel cコマンド行を抽出する。"""
+def _has_copy_target_argument(command_line: str) -> bool:
+    """行末コメントやオプションを除いた上で実行対象引数が含まれるか判定する（後方互換）。"""
+    return _has_valid_command_arguments(command_line)
+
+def extract_aiskel_commands(text: str) -> List[str]:
+    """応答テキストからパッチ本体とダミー行を除いた安全なaiskelコマンド（c/deps/find/refs/outline）を抽出する。"""
     if not text or not text.strip():
         return []
 
@@ -219,8 +282,12 @@ def extract_aiskel_copy_commands(text: str) -> List[str]:
                 cleaned = cleaned[:-1].rstrip() + " " + next_raw
                 idx = next_idx
             cleaned = _trim_trailing_prose_from_command(cleaned)
-        if cleaned and _has_copy_target_argument(cleaned) and cleaned not in seen:
+        if cleaned and _has_valid_command_arguments(cleaned) and cleaned not in seen:
             seen.add(cleaned)
             commands.append(cleaned)
         idx += 1
     return commands
+
+def extract_aiskel_copy_commands(text: str) -> List[str]:
+    """応答テキストからaiskel cおよび探索コマンド行を抽出する（後方互換ファサード）。"""
+    return extract_aiskel_commands(text)

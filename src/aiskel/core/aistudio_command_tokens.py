@@ -2,9 +2,27 @@
 import re
 from typing import List, Optional
 
+from typing import FrozenSet, Tuple
+
+COPY_SUBCOMMANDS: Tuple[str, ...] = ("c", "copy", "cp", "-c", "--copy")
+EXPLORE_SUBCOMMANDS: Tuple[str, ...] = ("deps", "find", "refs", "outline")
+ALLOWED_SUBCOMMANDS: Tuple[str, ...] = COPY_SUBCOMMANDS + EXPLORE_SUBCOMMANDS
+
+_COPY_SUBCOMMAND_SET: FrozenSet[str] = frozenset(COPY_SUBCOMMANDS)
+_EXPLORE_SUBCOMMAND_SET: FrozenSet[str] = frozenset(EXPLORE_SUBCOMMANDS)
+_ALLOWED_SUBCOMMAND_SET: FrozenSet[str] = frozenset(ALLOWED_SUBCOMMANDS)
+
 _PROMPT_PREFIX_RE = re.compile(r"^\s*(?:[$>]\s+)?")
-_COMMAND_PREFIX_RE = re.compile(r"^(?:aiskel|skelify)\s+(?:c|copy|cp|-c|--copy)(?:\s+|$)", re.IGNORECASE)
+_COMMAND_PREFIX_RE = re.compile(
+    r"^(?:aiskel|skelify)\s+(?:c|copy|cp|-c|--copy|deps|find|refs|outline)(?:\s+|$)",
+    re.IGNORECASE,
+)
 _FORBIDDEN_SHELL_META_RE = re.compile(r"[;&|`$<>\r\n]")
+_COMMON_BOOL_FLAGS: FrozenSet[str] = frozenset({
+    "--no-focus",
+    "--no-paste",
+    "--no-error-clipboard",
+})
 _ALLOWED_BOOL_FLAGS = {
     "-d",
     "--deps",
@@ -13,6 +31,38 @@ _ALLOWED_BOOL_FLAGS = {
     "--no-paste",
     "--no-error-clipboard",
 }
+_SUBCOMMAND_BOOL_FLAGS = {
+    "copy": frozenset(_ALLOWED_BOOL_FLAGS),
+    "deps": _COMMON_BOOL_FLAGS | {"-r", "--reverse", "-b", "--both", "-e", "--external"},
+    "find": _COMMON_BOOL_FLAGS | {"-r", "-E", "--regex", "-s", "--case-sensitive"},
+    "refs": _COMMON_BOOL_FLAGS,
+    "outline": _COMMON_BOOL_FLAGS | {
+        "-a",
+        "--all",
+        "--private",
+        "--include-private",
+        "--compact",
+        "--no-compact",
+        "--no-cache",
+        "--force",
+    },
+}
+_SUBCOMMAND_VALUE_FLAGS = {
+    "copy": frozenset({"--max-chars"}),
+    "deps": frozenset({"-d", "--depth", "--max-chars"}),
+    "find": frozenset({"-p", "--path", "-n", "--max-results", "--limit", "--max-snippet-chars", "--max-chars"}),
+    "refs": frozenset({"-p", "--path", "-n", "--max-results", "--limit", "--max-snippet-chars", "--max-chars"}),
+    "outline": frozenset({"-n", "--max-files", "--limit", "--max-chars"}),
+}
+
+def normalize_subcommand_kind(raw_subcmd: str) -> Optional[str]:
+    """サブコマンド表記を正規種別（copy / deps / find / refs / outline）へ変換する。"""
+    lowered = raw_subcmd.lower()
+    if lowered in _COPY_SUBCOMMAND_SET:
+        return "copy"
+    if lowered in _EXPLORE_SUBCOMMAND_SET:
+        return lowered
+    return None
 
 class CommandValidationError(ValueError):
     """許可されていないコマンド形式・オプション・パス指定を検出した際の例外。"""
