@@ -95,6 +95,8 @@ def should_advance_discovery_task_for_tab(
             (callable(getattr(queue, "is_stopped", None)) and queue.is_stopped())
             or queue.current_index > 0
             or bool(getattr(queue, "task_outcomes", None))
+            or (callable(getattr(queue, "has_next", None)) and queue.has_next())
+            or (callable(getattr(queue, "has_resumable_tasks", None)) and queue.has_resumable_tasks())
         ):
             return True
     return False

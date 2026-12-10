@@ -458,10 +458,12 @@ class _PatchHandoffDiscoveryMixin:
                         self._discovery_queue = prep.queue
                     return prep
                 self._discovery_queue = prep.queue
+                # 同一タスク再開時は現在タブの自動新タブ残数をリセットしない
+                reset_limit = auto_tab_limit if prep.advanced_to_next else None
                 self._reset_tab_state_locked(
                     clean_tid,
                     clear_patch=clear_patch,
-                    auto_tab_limit=auto_tab_limit,
+                    auto_tab_limit=reset_limit,
                 )
             return prep
 

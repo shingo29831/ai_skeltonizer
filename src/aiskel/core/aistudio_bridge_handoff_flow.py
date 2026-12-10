@@ -458,7 +458,12 @@ def resume_discovery_task_handoff(
     new_chat_url = normalize_new_chat_url(
         raw_url if isinstance(raw_url, str) and raw_url.strip() else (queue_url or DEFAULT_NEW_CHAT_URL)
     )
-    remaining_tabs = auto_tab_limit if auto_tab_limit is not None else 0
+    default_tabs = auto_tab_limit if auto_tab_limit is not None else 0
+    if prep.resumed_same_task and req_tab_id and hasattr(handoff_manager, "get_remaining_auto_tabs"):
+        # 同一タスク再開時は自動新タブ残数をリセットせず現在タブの残数を維持する
+        remaining_tabs = handoff_manager.get_remaining_auto_tabs(req_tab_id, default_limit=default_tabs)
+    else:
+        remaining_tabs = default_tabs
     try:
         created = handoff_manager.create(
             source_tab_id=req_tab_id,

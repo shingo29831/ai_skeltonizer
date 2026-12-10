@@ -330,6 +330,7 @@
           forceReverify: true,
           expectedUrl: startUrl,
           onComplete: (res) => {
+            const resData = (res && res.data && typeof res.data === 'object') ? res.data : null;
             const handledAction = Boolean(
               res &&
               res.ok &&
@@ -337,7 +338,8 @@
                 res.status === 'resumed' ||
                 res.action === 'patch_handoff' ||
                 res.action === 'discovery_handoff' ||
-                res.action === 'task_resume')
+                res.action === 'task_resume' ||
+                Boolean(resData && (resData.next_task_handoff || resData.all_tasks_completed || resData.applied)))
             );
             const fallbackEligible = Boolean(
               shouldTryTaskResume &&
