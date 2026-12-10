@@ -37,6 +37,7 @@ from .aistudio_handoff import (
     has_handoff_stop_signal_in_text,
     load_project_summary_text,
 )
+from .aistudio_handoff.task_checkpoint_sync import record_checkpoint_verification
 from .aistudio_handoff.text import extract_discovery_tasks
 from .aistudio_prompts import PATCH_HANDOFF_STOP_SIGNAL
 
@@ -391,6 +392,14 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             if recovery_state is not None:
                 resp["recovery"] = recovery_state
             return status, resp
+        # 新タブ引き継ぎ確定後に検証フェーズ・生成コード・検証回数を永続化する
+        project_root = getattr(bridge, "project_root", None)
+        if project_root is not None:
+            record_checkpoint_verification(
+                project_root,
+                generated_code=response_text,
+                output_dir=getattr(bridge, "output_dir", None),
+            )
         bridge._handoff_manager.consume_auto_tab_if_tracked(req_tab_id, next_remaining)
         if req_tab_id and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
             bridge._handoff_manager.reset_no_patch_retries(req_tab_id)

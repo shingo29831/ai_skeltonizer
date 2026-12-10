@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 from pathlib import Path
 from typing import List, Optional, Sequence
+
+_COMMIT_TAG_RE = re.compile(r"<commit>\s*(.*?)\s*</commit>", re.DOTALL | re.IGNORECASE)
 
 from .task_checkpoint import (
     CheckpointTaskItem,
@@ -221,6 +224,32 @@ def sync_checkpoint_from_queue(
     except OSError:
         return None
 
+def _resolve_active_checkpoint_id(
+    project_root: Path,
+    checkpoint_id: Optional[str] = None,
+    *,
+    output_dir: Optional[Path] = None,
+) -> str:
+    target_id = (checkpoint_id or "").strip()
+    if target_id:
+        return target_id
+    for cp in list_task_checkpoints(project_root, output_dir=output_dir):
+        if cp.status != TaskCheckpointStatus.COMPLETED.value:
+            return cp.checkpoint_id
+    return ""
+
+def extract_commit_message_from_patch(patch_text: str) -> str:
+    """パッチテキスト内の末尾<commit>タグからコミットメッセージを抽出する。"""
+    if not patch_text:
+        return ""
+    # 差分本文中の<commit>例示を誤抽出しないよう末尾の非空タグを採用する
+    matched_msg = ""
+    for match in _COMMIT_TAG_RE.finditer(patch_text):
+        candidate = match.group(1).strip()
+        if candidate:
+            matched_msg = candidate
+    return matched_msg
+
 def record_checkpoint_requested_files(
     project_root: Path,
     files: Sequence[str],
@@ -234,12 +263,7 @@ def record_checkpoint_requested_files(
     if not deduped:
         return None
     resolved_root = project_root.resolve()
-    target_id = (checkpoint_id or "").strip()
-    if not target_id:
-        for cp in list_task_checkpoints(resolved_root, output_dir=output_dir):
-            if cp.status != TaskCheckpointStatus.COMPLETED.value:
-                target_id = cp.checkpoint_id
-                break
+    target_id = _resolve_active_checkpoint_id(resolved_root, checkpoint_id, output_dir=output_dir)
     if not target_id:
         return None
     try:
@@ -248,6 +272,128 @@ def record_checkpoint_requested_files(
             target_id,
             phase=phase,
             append_requested_files=deduped,
+            output_dir=output_dir,
+        )
+    except OSError:
+        return None
+
+def record_checkpoint_generated_code(
+    project_root: Path,
+    generated_code: str,
+    *,
+    checkpoint_id: Optional[str] = None,
+    phase: Optional[str] = TaskCheckpointPhase.APPLYING.value,
+    commit_message: Optional[str] = None,
+    output_dir: Optional[Path] = None,
+) -> Optional[TaskCheckpoint]:
+    """AIが生成したパッチコードとコミットメッセージをチェックポイントへ記録する。"""
+    resolved_root = project_root.resolve()
+    target_id = _resolve_active_checkpoint_id(resolved_root, checkpoint_id, output_dir=output_dir)
+    if not target_id:
+        return None
+    resolved_commit_msg = (
+        commit_message.strip()
+        if isinstance(commit_message, str)
+        else extract_commit_message_from_patch(generated_code)
+    )
+    try:
+        return update_task_checkpoint(
+            resolved_root,
+            target_id,
+            phase=phase,
+            status=TaskCheckpointStatus.RUNNING.value,
+            generated_code=generated_code,
+            commit_message=resolved_commit_msg or None,
+            output_dir=output_dir,
+        )
+    except OSError:
+        return None
+
+def record_checkpoint_applied_result(
+    project_root: Path,
+    *,
+    generated_code: str = "",
+    commit_hash: Optional[str] = None,
+    commit_message: Optional[str] = None,
+    checkpoint_id: Optional[str] = None,
+    phase: Optional[str] = TaskCheckpointPhase.APPLYING.value,
+    output_dir: Optional[Path] = None,
+) -> Optional[TaskCheckpoint]:
+    """パッチ適用完了時の生成コード・コミットハッシュ・コミットメッセージを記録する。"""
+    resolved_root = project_root.resolve()
+    target_id = _resolve_active_checkpoint_id(resolved_root, checkpoint_id, output_dir=output_dir)
+    if not target_id:
+        return None
+    resolved_hash = (
+        commit_hash.strip()
+        if isinstance(commit_hash, str) and commit_hash.strip()
+        else resolve_current_git_head(resolved_root)
+    )
+    resolved_msg = (
+        commit_message.strip()
+        if isinstance(commit_message, str)
+        else extract_commit_message_from_patch(generated_code)
+    )
+    try:
+        return update_task_checkpoint(
+            resolved_root,
+            target_id,
+            phase=phase,
+            generated_code=generated_code or None,
+            commit_hash=resolved_hash or None,
+            commit_message=resolved_msg or None,
+            output_dir=output_dir,
+        )
+    except OSError:
+        return None
+
+def record_checkpoint_verification(
+    project_root: Path,
+    *,
+    checkpoint_id: Optional[str] = None,
+    generated_code: Optional[str] = None,
+    output_dir: Optional[Path] = None,
+) -> Optional[TaskCheckpoint]:
+    """AI検証フェーズへの遷移と検証回数(verify_count)のインクリメントを記録する。"""
+    resolved_root = project_root.resolve()
+    target_id = _resolve_active_checkpoint_id(resolved_root, checkpoint_id, output_dir=output_dir)
+    if not target_id:
+        return None
+    commit_msg = extract_commit_message_from_patch(generated_code) if generated_code else None
+    try:
+        return update_task_checkpoint(
+            resolved_root,
+            target_id,
+            phase=TaskCheckpointPhase.VERIFYING.value,
+            status=TaskCheckpointStatus.RUNNING.value,
+            generated_code=generated_code,
+            commit_message=commit_msg or None,
+            increment_verify_count=True,
+            output_dir=output_dir,
+        )
+    except OSError:
+        return None
+
+def mark_checkpoint_interrupted(
+    project_root: Path,
+    *,
+    stop_reason: str = "",
+    checkpoint_id: Optional[str] = None,
+    phase: Optional[str] = None,
+    output_dir: Optional[Path] = None,
+) -> Optional[TaskCheckpoint]:
+    """適用失敗や引き継ぎエラー等で中断した際にチェックポイントを中断状態へ更新する。"""
+    resolved_root = project_root.resolve()
+    target_id = _resolve_active_checkpoint_id(resolved_root, checkpoint_id, output_dir=output_dir)
+    if not target_id:
+        return None
+    try:
+        return update_task_checkpoint(
+            resolved_root,
+            target_id,
+            phase=phase,
+            status=TaskCheckpointStatus.INTERRUPTED.value,
+            stop_reason=stop_reason,
             output_dir=output_dir,
         )
     except OSError:

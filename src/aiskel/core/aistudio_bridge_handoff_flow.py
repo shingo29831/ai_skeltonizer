@@ -23,6 +23,10 @@ from .aistudio_discovery_handoff import (
     should_advance_discovery_task_for_tab,
 )
 from .aistudio_handoff import HandoffKind
+from .aistudio_handoff.task_checkpoint_sync import (
+    delete_checkpoint_for_queue,
+    mark_checkpoint_interrupted,
+)
 from .aistudio_prompts import (
     PATCH_HANDOFF_STOP_SIGNAL,
     PromptPattern,
@@ -200,14 +204,29 @@ def _handle_stop_without_patch(
             if hasattr(bridge._handoff_manager, "clear_task_handoff_xml"):
                 bridge._handoff_manager.clear_task_handoff_xml(req_tab_id)
         clear_recovery_stop_safe(bridge, req_tab_id)
+        if not next_task_info.get("advanced") and not next_task_info.get("all_tasks_completed"):
+            active_queue = sync_latest_discovery_queue(bridge)
+            has_active_queue = bool(
+                active_queue is not None and getattr(active_queue, "total_tasks", 0) > 0
+            )
+            project_root = getattr(bridge, "project_root", None)
+            if not has_active_queue and project_root is not None:
+                delete_checkpoint_for_queue(project_root, output_dir=getattr(bridge, "output_dir", None))
         if dedup_key and dedup_key not in bridge._recent_keys:
             bridge._recent_keys.append(dedup_key)
     else:
         err_text = str(next_task_info["error"])
+        project_root = getattr(bridge, "project_root", None)
+        if project_root is not None:
+            mark_checkpoint_interrupted(
+                project_root,
+                stop_reason=f"next_task_handoff_error: {err_text}",
+                output_dir=getattr(bridge, "output_dir", None),
+            )
         mark_stopped_fn = getattr(bridge._handoff_manager, "mark_discovery_task_stopped", None)
         if callable(mark_stopped_fn):
             mark_stopped_fn(
-                project_root=getattr(bridge, "project_root", None),
+                project_root=project_root,
                 output_dir=getattr(bridge, "output_dir", None),
                 tab_id=req_tab_id,
                 reason=f"next_task_handoff_error: {err_text}",

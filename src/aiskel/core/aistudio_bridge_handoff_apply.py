@@ -32,6 +32,13 @@ from .aistudio_discovery_handoff import (
     advance_next_discovery_task_handoff,
     should_advance_discovery_task_for_tab,
 )
+from .aistudio_handoff.task_checkpoint import TaskCheckpointPhase
+from .aistudio_handoff.task_checkpoint_sync import (
+    delete_checkpoint_for_queue,
+    mark_checkpoint_interrupted,
+    record_checkpoint_applied_result,
+    record_checkpoint_generated_code,
+)
 from .aistudio_handoff.task_queue import bridge_terminal_apply_scope
 
 def execute_handoff_precheck(
@@ -47,6 +54,15 @@ def execute_handoff_precheck(
         return None
     timestamp = datetime.now().strftime("%H:%M:%S")
     print(f"\n[{timestamp}] 🔍 パッチ出力(<<<< ==== >>>>)を検知 -> aiskel a --check を実行します", flush=True)
+    # 検証・適用前に生成コードを先行永続化し中断時のコード喪失を防ぐ
+    project_root = getattr(bridge, "project_root", None)
+    if project_root is not None:
+        record_checkpoint_generated_code(
+            project_root,
+            response_text,
+            phase=TaskCheckpointPhase.GENERATING.value,
+            output_dir=getattr(bridge, "output_dir", None),
+        )
     with bridge_command_scope(
         bridge,
         kind=BridgeCommandKind.AUTO_CHECK.value,
@@ -165,6 +181,15 @@ def run_terminal_auto_apply(
 
     timestamp = datetime.now().strftime("%H:%M:%S")
     print(f"\n[{timestamp}] {log_banner}", flush=True)
+    project_root = getattr(bridge, "project_root", None)
+    bridge_output_dir = getattr(bridge, "output_dir", None)
+    if project_root is not None:
+        record_checkpoint_generated_code(
+            project_root,
+            target_patch,
+            phase=TaskCheckpointPhase.APPLYING.value,
+            output_dir=bridge_output_dir,
+        )
     try:
         policy_violation = validate_handoff_patch_policy(
             target_patch,
@@ -215,6 +240,13 @@ def run_terminal_auto_apply(
     recovery_state: Optional[Dict[str, object]] = None
     auto_version_info: Optional[Dict[str, object]] = None
     if applied:
+        if project_root is not None:
+            record_checkpoint_applied_result(
+                project_root,
+                generated_code=target_patch,
+                phase=TaskCheckpointPhase.APPLYING.value,
+                output_dir=bridge_output_dir,
+            )
         record_applied_fn = getattr(bridge._handoff_manager, "record_applied_patch", None)
         if callable(record_applied_fn):
             record_applied_fn(req_tab_id, target_patch)
@@ -283,6 +315,12 @@ def run_terminal_auto_apply(
             bridge._handoff_manager.set_tab_config_infer_target(req_tab_id, None)
             bridge._handoff_manager.consume_detected_patch(req_tab_id, target_patch)
             err_text = str(next_task_info["error"])
+            if project_root is not None:
+                mark_checkpoint_interrupted(
+                    project_root,
+                    stop_reason=f"next_task_handoff_error: {err_text}",
+                    output_dir=bridge_output_dir,
+                )
             # 既に適用済みのパッチをforce_handoffで二重適用しないようresponse_textは渡さない
             recovery_state = record_recovery_stop_safe(
                 bridge,
@@ -335,6 +373,8 @@ def run_terminal_auto_apply(
                     has_active_queue = bool(
                         active_queue is not None and getattr(active_queue, "total_tasks", 0) > 0
                     )
+                    if not has_active_queue and project_root is not None:
+                        delete_checkpoint_for_queue(project_root, output_dir=bridge_output_dir)
                     should_bump, av_summary = should_trigger_terminal_apply_auto_version(
                         bridge,
                         tab_mode=tab_mode,
@@ -351,6 +391,13 @@ def run_terminal_auto_apply(
                             bridge=bridge,
                             tab_id=req_tab_id,
                         )
+
+    elif project_root is not None:
+        mark_checkpoint_interrupted(
+            project_root,
+            stop_reason=f"apply_failed({apply_phase}): {apply_message}",
+            output_dir=bridge_output_dir,
+        )
 
     resp_body: Dict[str, object] = {
         "ok": True,
