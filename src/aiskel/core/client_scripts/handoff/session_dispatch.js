@@ -11,11 +11,90 @@
     }
   }
 
+  function inferDispatchSiteFromUrl(urlStr) {
+    if (typeof urlStr !== 'string') return '';
+    const trimmed = urlStr.trim();
+    if (!trimmed) return '';
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol === 'https:' && u.hostname === 'gemini.google.com') return 'gemini';
+      if (u.protocol === 'https:' && u.hostname === 'aistudio.google.com') return 'aistudio';
+    } catch (_e) {
+      if (/^https:\/\/gemini\.google\.com(?:[\/?#]|$)/i.test(trimmed)) return 'gemini';
+      if (/^https:\/\/aistudio\.google\.com(?:[\/?#]|$)/i.test(trimmed)) return 'aistudio';
+    }
+    return '';
+  }
+
+  function buildDispatchSameSiteNewChatUrl(sourceUrl, siteHint) {
+    const urlSite = inferDispatchSiteFromUrl(sourceUrl);
+    const site = siteHint || urlSite;
+    if (!site) return '';
+    if (urlSite === site && typeof buildSameAccountNewChatUrl === 'function') {
+      const built = buildSameAccountNewChatUrl(sourceUrl);
+      if (inferDispatchSiteFromUrl(built) === site) {
+        return built;
+      }
+    }
+    const basePath = site === 'gemini' ? '/app' : '/prompts/new_chat';
+    const origin = site === 'gemini' ? 'https://gemini.google.com' : 'https://aistudio.google.com';
+    if (urlSite === site) {
+      try {
+        const u = new URL(sourceUrl);
+        const match = (u.pathname || '').match(/^(\/u\/\d+)(?:\/|$)/);
+        const target = new URL(origin + (match ? match[1] : '') + basePath);
+        const authuser = u.searchParams.get('authuser');
+        if (authuser) {
+          target.searchParams.set('authuser', authuser);
+        }
+        return target.toString();
+      } catch (_e) {}
+    }
+    return origin + basePath;
+  }
+
+  function buildDispatchSiteMetadata(sourceUrl, fallbackUrl) {
+    const currentUrl = typeof window !== 'undefined' && window.location && typeof window.location.href === 'string'
+      ? window.location.href.trim()
+      : '';
+    const currentHost = typeof window !== 'undefined' && window.location && typeof window.location.hostname === 'string'
+      ? window.location.hostname.trim().toLowerCase()
+      : '';
+    const hostSite = currentHost === 'gemini.google.com'
+      ? 'gemini'
+      : (currentHost === 'aistudio.google.com' ? 'aistudio' : '');
+    const candidates = [sourceUrl, fallbackUrl, currentUrl]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .map((v) => v.trim());
+    const effectiveUrl = candidates.find((v) => inferDispatchSiteFromUrl(v)) || candidates[0] || '';
+    const sourceSite = inferDispatchSiteFromUrl(effectiveUrl) || hostSite;
+    let newChatUrl = typeof buildSameAccountNewChatUrl === 'function' && effectiveUrl
+      ? buildSameAccountNewChatUrl(effectiveUrl)
+      : '';
+    // buildSameAccountNewChatUrl未定義やサイト不一致URL返却時も現在サイトとアカウント情報を維持
+    if (sourceSite && (!newChatUrl || inferDispatchSiteFromUrl(newChatUrl) !== sourceSite)) {
+      newChatUrl = buildDispatchSameSiteNewChatUrl(effectiveUrl, sourceSite);
+    }
+    return {
+      source_site: sourceSite || undefined,
+      source_url: effectiveUrl || undefined,
+      tab_url: effectiveUrl || undefined,
+      new_chat_url: newChatUrl || undefined,
+    };
+  }
+
   function createDispatchThreadSnapshot(ctx) {
     const sourceUrl = window.location.href;
+    const currentHost = typeof window !== 'undefined' && window.location && typeof window.location.hostname === 'string'
+      ? window.location.hostname.trim().toLowerCase()
+      : '';
+    const hostSite = currentHost === 'gemini.google.com'
+      ? 'gemini'
+      : (currentHost === 'aistudio.google.com' ? 'aistudio' : '');
     return {
       url: sourceUrl,
       resolvedUrl: sourceUrl,
+      sourceSite: inferDispatchSiteFromUrl(sourceUrl) || hostSite,
       modelTurnRefs: Array.isArray(ctx && ctx.modelTurns) ? ctx.modelTurns.slice() : [],
       modelTurnSigs: (Array.isArray(ctx && ctx.modelTurns) && typeof buildModelTurnsContentSignature === 'function')
         ? ctx.modelTurns.map((turn) => buildModelTurnsContentSignature([turn]))
@@ -134,7 +213,7 @@
     }
     const dispatchTurnSnapshot = createDispatchThreadSnapshot(ctx);
     const expectedUrl = opts.expectedUrl || dispatchTurnSnapshot.url;
-    const newChatUrl = buildSameAccountNewChatUrl(dispatchTurnSnapshot.url);
+    const dispatchSiteMeta = buildDispatchSiteMetadata(dispatchTurnSnapshot.url, expectedUrl);
     const activeOrganize = typeof getActiveAutoSplitStateForCurrentProject === 'function'
       ? getActiveAutoSplitStateForCurrentProject()
       : null;
@@ -159,7 +238,10 @@
           has_code_blocks: hasCodeBlocks,
           has_apply_command_mention: hasApplyCommandMention,
           no_code_block: !hasCodeBlocks,
-          new_chat_url: newChatUrl,
+          source_site: dispatchSiteMeta.source_site,
+          source_url: dispatchSiteMeta.source_url,
+          tab_url: dispatchSiteMeta.tab_url,
+          new_chat_url: dispatchSiteMeta.new_chat_url,
           stop_handoff: isStopHandoff,
           discovery_mode: isDiscoveryCtx,
           organize_mode: isOrganizeActive,
@@ -330,7 +412,10 @@
     const handoffPayload = {
       turn_id: turnId,
       response_text: responseText,
-      new_chat_url: newChatUrl,
+      source_site: dispatchSiteMeta.source_site,
+      source_url: dispatchSiteMeta.source_url,
+      tab_url: dispatchSiteMeta.tab_url,
+      new_chat_url: dispatchSiteMeta.new_chat_url,
       stop_handoff: isStopRequested,
       force: forceReverify,
       discovery_mode: isDiscoveryMode,
