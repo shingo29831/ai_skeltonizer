@@ -1,4 +1,4 @@
-"""Module: @role: copyサブコマンド(c/cp)のコード抽出、クリップボード保存、ブラウザ貼り付け連携およびエラー処理を担当する。"""
+"""Module: @role: copyサブコマンド(c/cp)のファイル・ディレクトリ・シンボル・行範囲コード抽出、クリップボード保存、ブラウザ貼り付け連携およびエラー処理を担当する。"""
 import argparse
 import inspect
 import io
@@ -236,7 +236,7 @@ def execute_copy_command(
     clipboard_writer: Optional[Callable[[str], None]] = None,
     paste_fn: Optional[Callable[..., Tuple[bool, str]]] = None,
 ) -> CopyCommandResult:
-    """対象ノードを抽出してクリップボードへコピーし、必要に応じてブラウザへ貼り付ける。"""
+    """対象ファイル・ディレクトリ・シンボル・行範囲を抽出してクリップボードへコピーし、必要に応じてブラウザへ貼り付ける。"""
     extractor = snippet_extractor or extract_and_format_snippets
     writer = clipboard_writer or set_clipboard_text
     paster = paste_fn or focus_and_paste_clipboard
@@ -271,7 +271,7 @@ def execute_copy_command(
             copied_chars=len(formatted_text),
             clipboard_text=formatted_text,
         )
-    except (ValueError, FileNotFoundError, KeyError, RuntimeError) as e:
+    except (ValueError, FileNotFoundError, KeyError, RuntimeError, OSError) as e:
         print(f"✖ コピー失敗: {e}", file=sys.stderr)
         cmd_flag = "-d " if with_deps else ""
         specs_str = " ".join(copy_specs)

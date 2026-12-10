@@ -13,6 +13,12 @@ CONTROL_FLOW_KEYWORDS = {
     'finally', 'using', 'lock', 'fixed', 'return', 'throw', 'new', 'get', 'set'
 }
 
+METHOD_DISALLOWED_PREFIX_KEYWORDS = CONTROL_FLOW_KEYWORDS | {
+    'class', 'interface', 'struct', 'record', 'enum', 'protocol', 'actor', 'extension',
+    'def', 'function', 'func', 'fn', 'import', 'from', 'export', 'yield', 'await',
+    'raise', 'assert', 'delete', 'typeof', 'package', 'namespace', 'elif',
+}
+
 BLOCK_PATTERN = re.compile(
     r'^[ \t]*' + MODIFIER_PREFIX + r'(?:'
     r'(def|function|func|fn|class|interface|struct|record|enum)\s+([a-zA-Z0-9_]+)(?:[\s\(\{:<\[]|$)|'
@@ -274,6 +280,141 @@ def find_assignment_end(lines: List[str], header_idx: int) -> int:
 
     return end_idx
 
+def _has_unescaped_closing_quote(line: str, start: int, quote_char: str) -> bool:
+    """現在位置以降にエスケープされていない対応クォートが同一行内に存在するか判定する。"""
+    i = start
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == quote_char:
+            return True
+        i += 1
+    return False
+
+def _strip_hash_comment_outside_strings(line: str) -> str:
+    """文字列リテラル内の#を保持しつつ、コード末尾の#コメント部のみを除去する。"""
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_single or in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if in_single and ch == "'":
+                in_single = False
+            elif in_double and ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "#":
+            return line[:i]
+        if ch == "'" and _has_unescaped_closing_quote(line, i + 1, "'"):
+            in_single = True
+        elif ch == '"' and _has_unescaped_closing_quote(line, i + 1, '"'):
+            in_double = True
+        i += 1
+    return line
+
+def _is_valid_method_header_line(
+    lines: List[str],
+    idx: int,
+    match: re.Match,
+) -> bool:
+    """キーワードなしメソッド候補行が単なる関数呼び出しではなく定義行かを判定する。"""
+    matched_text = match.group(0)
+    prefix = (match.group(2) or "").strip()
+
+    if "=" in prefix:
+        return False
+    if prefix:
+        prefix_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", prefix)
+        if any(tok in METHOD_DISALLOWED_PREFIX_KEYWORDS for tok in prefix_tokens):
+            return False
+
+    if matched_text.rstrip().endswith(("{", "=>")):
+        return True
+
+    # なぜ必要か: Allmanスタイル(次行に{)のメソッド定義を許可しつつ単なる呼び出し行を除外
+    for next_idx in range(idx + 1, len(lines)):
+        next_stripped = lines[next_idx].strip()
+        if not next_stripped or next_stripped.startswith(("//", "/*", "*", "#")):
+            continue
+        return next_stripped.startswith("{")
+    return False
+
+def _count_braces_in_code_line(
+    line: str,
+    in_block_comment: bool,
+    in_backtick: bool,
+) -> Tuple[int, int, bool, bool]:
+    """文字列・コメント外の波括弧数を計測し、行跨ぎコメント/テンプレート状態を更新する。"""
+    open_c = 0
+    close_c = 0
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(line)
+
+    while i < n:
+        if in_block_comment:
+            end_pos = line.find("*/", i)
+            if end_pos == -1:
+                break
+            in_block_comment = False
+            i = end_pos + 2
+            continue
+
+        ch = line[i]
+        if in_backtick:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "`":
+                in_backtick = False
+            i += 1
+            continue
+
+        if in_single or in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if in_single and ch == "'":
+                in_single = False
+            elif in_double and ch == '"':
+                in_double = False
+            i += 1
+            continue
+
+        if line[i:i + 2] == "//":
+            break
+        if line[i:i + 2] == "/*":
+            in_block_comment = True
+            i += 2
+            continue
+        if ch == "'":
+            # なぜ必要か: C++桁区切り(1'000)やRustライフタイム('static)を文字列開始と誤認しないため
+            is_digit_sep = i > 0 and i + 1 < n and line[i - 1].isalnum() and line[i + 1].isalnum()
+            if not is_digit_sep and _has_unescaped_closing_quote(line, i + 1, "'"):
+                in_single = True
+        elif ch == '"':
+            if _has_unescaped_closing_quote(line, i + 1, '"'):
+                in_double = True
+        elif ch == "`":
+            in_backtick = True
+        elif ch == "{":
+            open_c += 1
+        elif ch == "}":
+            close_c += 1
+        i += 1
+
+    return open_c, close_c, in_block_comment, in_backtick
+
 def find_block_range(lines: List[str], block_name: str, block_type: str) -> Tuple[int, int]:
     """
     行リストから指定された関数またはクラスの定義範囲（開始行、終了行）を返す。
@@ -283,38 +424,63 @@ def find_block_range(lines: List[str], block_name: str, block_type: str) -> Tupl
     if not block_name:
         return -1, -1
 
+    header_idx = -1
+    base_indent = 0
+    escaped_name = re.escape(block_name)
+
     if block_type in ('def', 'function', 'func', 'fn', 'method'):
-        pattern = re.compile(
+        explicit_pattern = re.compile(
             r'^([ \t]*)' + MODIFIER_PREFIX + r'(?:'
-            r'(?:def|function|func|fn)\s+' + re.escape(block_name) + r'\s*[\(\{]|'
-            r'(?:const|let|var)\s+' + re.escape(block_name) + r'\s*=\s*(?:async\s*)?(?:\([^)]*\)|[a-zA-Z0-9_]+)\s*=>|'
-            r'(?:[a-zA-Z0-9_<>\[\],\?\s\*&]+\s+)?' + re.escape(block_name) + r'\s*\([^{;]*\)\s*(?:where\s+[^{]+)?(?:=>|\{|$)'
+            r'(?:def|function|func|fn)\s+' + escaped_name + r'\s*[\(\{<\[]|'
+            r'(?:const|let|var)\s+' + escaped_name + r'\s*=\s*(?:async\s*)?(?:\([^)]*\)|[a-zA-Z0-9_]+)\s*=>'
             r')'
         )
+        method_pattern = re.compile(
+            r'^([ \t]*)(' + MODIFIER_PREFIX +
+            r'(?:[a-zA-Z0-9_<>\[\],\?\s\*&:]+\s+)?)' + escaped_name +
+            r'(?:<[^>]+>)?\s*\([^{;]*\)(?:\s*:\s*[^{;=]+)?(?:\s*(?:where|throws)\s+[^{]+)?(?:\s*const)?\s*(?:=>|\{|$)'
+        )
+        # なぜ必要か: 明示的定義キーワードを優先走査し、先行する関数呼び出し行への誤マッチを根絶
+        for i, line in enumerate(lines):
+            match = explicit_pattern.match(line)
+            if match:
+                header_idx = i
+                base_indent = len(match.group(1))
+                break
+        if header_idx == -1:
+            for i, line in enumerate(lines):
+                match = method_pattern.match(line)
+                if match and _is_valid_method_header_line(lines, i, match):
+                    header_idx = i
+                    base_indent = len(match.group(1))
+                    break
     elif block_type in ('class', 'interface', 'struct', 'record', 'enum', 'type', 'protocol', 'actor', 'extension'):
         # なぜ必要か: Swift等のprotocol/actor/extensionや型種別を捕捉
         pattern = re.compile(
             r'^([ \t]*)' + MODIFIER_PREFIX +
-            r'(?:class|interface|struct|record|enum|protocol|actor|extension)\s+' + re.escape(block_name) + r'(?:[\s\(\{:<\[]|$)'
+            r'(?:class|interface|struct|record|enum|protocol|actor|extension)\s+' + escaped_name + r'(?:[\s\(\{:<\[]|$)'
         )
+        for i, line in enumerate(lines):
+            match = pattern.match(line)
+            if match:
+                header_idx = i
+                base_indent = len(match.group(1))
+                break
     elif block_type in ('constant', 'const', 'var', 'variable'):
         # なぜ必要か: モジュール定数・変数代入(型注釈やJSのexport/const/let/var対応)を確実に捕捉
         pattern = re.compile(
             r'^([ \t]*)(?:export\s+)?(?:(?:const|let|var|readonly)\s+)?'
-            + re.escape(block_name)
+            + escaped_name
             + r'(?:\s*:[^=]+)?\s*=(?!\s*(?:async\s*)?(?:\([^)]*\)|[a-zA-Z0-9_]+)\s*=>)'
         )
+        for i, line in enumerate(lines):
+            match = pattern.match(line)
+            if match:
+                header_idx = i
+                base_indent = len(match.group(1))
+                break
     else:
         return -1, -1
-
-    header_idx = -1
-    base_indent = 0
-    for i, line in enumerate(lines):
-        match = pattern.match(line)
-        if match:
-            header_idx = i
-            base_indent = len(match.group(1))
-            break
 
     if header_idx == -1:
         return -1, -1
@@ -340,24 +506,26 @@ def find_block_range(lines: List[str], block_name: str, block_type: str) -> Tupl
     sig_end_idx = header_idx
     paren_depth = 0
     for idx in range(header_idx, len(lines)):
-        l = lines[idx]
-        paren_depth += (l.count('(') - l.count(')'))
-        paren_depth += (l.count('[') - l.count(']'))
+        code_part = _strip_hash_comment_outside_strings(lines[idx])
+        paren_depth += (code_part.count('(') - code_part.count(')'))
+        paren_depth += (code_part.count('[') - code_part.count(']'))
         if paren_depth <= 0:
             sig_end_idx = idx
             break
 
     # なぜ必要か: Python（末尾:）とブレース言語（JS/TS/C/C++）でブロック終端判定を厳密に分岐
-    sig_line = lines[sig_end_idx].split('#')[0].rstrip()
+    sig_line = _strip_hash_comment_outside_strings(lines[sig_end_idx]).rstrip()
     is_python_syntax = sig_line.endswith(':')
 
     if not is_python_syntax:
         has_brace = False
         brace_depth = 0
+        in_block_comment = False
+        in_backtick = False
         for idx in range(header_idx, len(lines)):
-            line = lines[idx]
-            open_c = line.count('{')
-            close_c = line.count('}')
+            open_c, close_c, in_block_comment, in_backtick = _count_braces_in_code_line(
+                lines[idx], in_block_comment, in_backtick
+            )
             if open_c > 0:
                 has_brace = True
             brace_depth += (open_c - close_c)
@@ -408,7 +576,7 @@ def extract_blocks(lines: List[str]) -> List[Tuple[str, str, int, int]]:
     typed_method_regex = re.compile(
         r'^[ \t]*(?:(?:public|private|protected|internal|file|static|abstract|sealed|final|partial|readonly|override|virtual|new|async|unsafe|extern)\s+)+'
         r'(?:[a-zA-Z0-9_<>\[\],\?\s\*&]+\s+)?'
-        r'([a-zA-Z0-9_]+)\s*\([^{;]*\)\s*(?:where\s+[^{]+)?(?:=>|\{|$)'
+        r'([a-zA-Z0-9_]+)(?:<[^>]+>)?\s*\([^{;]*\)(?:\s*:\s*[^{;=]+)?(?:\s*(?:where|throws)\s+[^{]+)?\s*(?:=>|\{|$)'
     )
     const_regex = re.compile(
         r'^([ \t]*)(?:export\s+)?(?:(?:const|let|var|readonly)\s+)?'
