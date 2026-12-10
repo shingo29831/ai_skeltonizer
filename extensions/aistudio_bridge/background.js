@@ -2413,7 +2413,13 @@ if (message.type === 'AISKEL_GET_PROMPT') {
       return false;
     }
     try {
-      chrome.tabs.sendMessage(message.tabId, { type: 'AISKEL_REVERIFY_RESPONSE' }, (resp) => {
+      const forwardMsg = { type: 'AISKEL_REVERIFY_RESPONSE' };
+      for (const key of ['continueTasks', 'resumeTasks', 'forceTaskResume', 'force', 'newChatUrl']) {
+        if (message[key] !== undefined) {
+          forwardMsg[key] = message[key];
+        }
+      }
+      chrome.tabs.sendMessage(message.tabId, forwardMsg, (resp) => {
         if (chrome.runtime.lastError) {
           sendResponse({
             ok: false,
@@ -3272,6 +3278,35 @@ if (message.type === 'AISKEL_GET_AUTO_VERSION') {
         openHandoffInNewTab(data, payload.new_chat_url, sender, sendResponse);
       })
       .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
+    return true;
+  }
+  if (message.type === 'AISKEL_RESUME_TASKS') {
+    const payload = buildForwardPayload(message, sender);
+    const finishCommand = beginLocalCommand({
+      command: '残タスク継続',
+      kind: 'resume_tasks',
+      tab_id: payload.tab_id || '',
+    });
+    bridgeRequest('/api/tasks/resume', 'POST', payload)
+      .then((res) => {
+        finishCommand();
+        const data = res.data || {};
+        const shouldOpenTab = Boolean(
+          res.connected &&
+          data.ok &&
+          data.handoff_id &&
+          data.next_task_handoff
+        );
+        if (!shouldOpenTab) {
+          sendResponse(res);
+          return;
+        }
+        openHandoffInNewTab(data, payload.new_chat_url, sender, sendResponse);
+      })
+      .catch((err) => {
+        finishCommand();
+        sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) });
+      });
     return true;
   }
   if (message.type === 'AISKEL_CONSUME_TASK_HANDOFF') {

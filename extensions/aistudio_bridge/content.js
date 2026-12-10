@@ -132,6 +132,7 @@
     if (k === 'aiskel_split_handoff') return '自動分割引き継ぎ準備中';
     if (k === 'aiskel_organize_handoff') return '階層整理引き継ぎ準備中';
     if (k === 'aiskel_config_handoff') return '設定推論引き継ぎ準備中';
+    if (k === 'resume_tasks' || k === 'task_resume') return 'タスク継続処理中';
     return fallbackCommand || 'コマンド実行中';
   }
 
@@ -825,6 +826,7 @@
     createOrganizeFileHandoff: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_ORGANIZE_FILE_HANDOFF', payload }, onDone),
     createConfigHandoff: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_CONFIG_HANDOFF', payload }, onDone),
     reportNoPatchTask: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_NO_PATCH_TASK', payload }, onDone),
+    resumeTasks: (payload, onDone) => sendExtensionHandoffMessage({ type: 'AISKEL_RESUME_TASKS', payload }, onDone),
     claimHandoff: (cb) => {
       const done = typeof cb === 'function' ? cb : null;
       const hid = readExtensionHandoffIdFromHash() || (
@@ -16063,6 +16065,99 @@ function isOrganizeMenuDisabled() {
       }
     }
 
+    function resolveDiscoveryTaskUiState(state) {
+      const st = state && typeof state === 'object' ? state : {};
+      const dt = st.discoveryTasks && typeof st.discoveryTasks === 'object'
+        ? st.discoveryTasks
+        : (st.discovery_tasks && typeof st.discovery_tasks === 'object' ? st.discovery_tasks : null);
+      const totalRaw = (typeof st.discoveryTaskTotal === 'number' && st.discoveryTaskTotal > 0)
+        ? st.discoveryTaskTotal
+        : (dt && typeof dt.total_tasks === 'number'
+          ? dt.total_tasks
+          : (dt && typeof dt.total === 'number'
+            ? dt.total
+            : (dt && typeof dt.total_count === 'number'
+              ? dt.total_count
+              : (dt && Array.isArray(dt.tasks) ? dt.tasks.length : (typeof st.discoveryTaskTotal === 'number' ? st.discoveryTaskTotal : 0)))));
+      const total = Number.isFinite(totalRaw) && totalRaw > 0 ? Math.floor(totalRaw) : 0;
+      const indexRaw = (typeof st.discoveryTaskIndex === 'number' && st.discoveryTaskIndex > 0)
+        ? st.discoveryTaskIndex
+        : (total > 0 && dt && typeof dt.task_index === 'number' && Number.isFinite(dt.task_index) && dt.task_index >= 0
+          ? Math.min(total, Math.floor(dt.task_index) + 1)
+          : (total > 0 && dt && typeof dt.current_index === 'number' && Number.isFinite(dt.current_index) && dt.current_index >= 0
+            ? Math.min(total, Math.floor(dt.current_index) + 1)
+            : (dt && typeof dt.index === 'number'
+              ? dt.index
+              : (dt && typeof dt.currentIndex === 'number' ? dt.currentIndex : 0))));
+      const index = Number.isFinite(indexRaw) && indexRaw > 0 ? Math.floor(indexRaw) : 0;
+      const title = String(
+        st.discoveryTaskTitle
+        || (dt && (dt.current_title || dt.title || dt.currentTitle))
+        || ''
+      ).trim();
+      const remainingRaw = dt && typeof dt.remaining === 'number'
+        ? dt.remaining
+        : (dt && typeof dt.remaining_count === 'number'
+          ? dt.remaining_count
+          : (dt && typeof dt.pending_count === 'number'
+            ? dt.pending_count
+            : (dt && Array.isArray(dt.remaining_tasks) ? dt.remaining_tasks.length : 0)));
+      const remaining = Number.isFinite(remainingRaw) && remainingRaw > 0 ? Math.floor(remainingRaw) : 0;
+      const statusText = String(
+        st.discoveryTaskStatus
+        || (dt && (dt.queue_status || dt.status || dt.state || dt.phase))
+        || ''
+      ).trim().toLowerCase();
+      const stopReason = String(
+        st.discoveryTaskStopReason
+        || (dt && (dt.stop_reason || dt.stopReason))
+        || ''
+      ).trim();
+      const hasResumable = Boolean(
+        st.discoveryTaskHasResumable
+        || (dt && (dt.has_resumable_tasks || dt.has_resumable || dt.hasResumable))
+      );
+      const canResume = Boolean(
+        st.discoveryTaskCanResume
+        || st.discoveryTaskCanForceResume
+        || hasResumable
+        || (dt && (dt.can_resume || dt.canResume || dt.can_force_resume || dt.canForceResume))
+        || remaining > 0
+      );
+      const isExplicitlyCompleted = statusText === 'completed' && !canResume && remaining <= 0;
+      const stopped = !isExplicitlyCompleted && Boolean(
+        st.discoveryTaskStopped
+        || (dt && (dt.stopped || dt.is_stopped || dt.paused))
+        || statusText === 'stopped'
+        || statusText === 'paused'
+        || statusText === 'error'
+        || statusText === 'failed'
+        || statusText === 'stalled'
+        || stopReason
+        || (st.recoveryStopped && total > 0)
+      );
+      const rawActive = Boolean(
+        st.discoveryTaskActive
+        || (dt && (dt.execution_active || dt.active || dt.is_active || dt.running))
+      );
+      const active = rawActive && !stopped && !isExplicitlyCompleted;
+      const continuable = !isExplicitlyCompleted && (
+        (active && total > 1)
+        || (stopped && total > 0)
+        || (canResume && (total !== 1 || stopped))
+      );
+      return {
+        active,
+        total,
+        index,
+        title,
+        remaining,
+        stopped,
+        canResume,
+        continuable,
+      };
+    }
+
     function render(state) {
       ensureMounted();
       currentState = state;
@@ -16086,6 +16181,7 @@ function isOrganizeMenuDisabled() {
       const splitTotNum = typeof state.autoSplitTotalCount === 'number' ? state.autoSplitTotalCount : 0;
       const curDirFiles = typeof state.autoOrganizeCurrentFileCount === 'number' ? state.autoOrganizeCurrentFileCount : 0;
       const totalOrgFiles = typeof state.autoOrganizeTotalFileCount === 'number' ? state.autoOrganizeTotalFileCount : 0;
+      const taskInfo = resolveDiscoveryTaskUiState(state);
       primaryBtn.disabled = actionPending;
       if (state.connected && state.projectName) {
         projectBadge.textContent = state.projectName;
@@ -16145,10 +16241,18 @@ function isOrganizeMenuDisabled() {
             splitFile.title = state.autoSplitCurrentFile || '';
           }
           showSplitBox = true;
-        } else if (state.discoveryTaskActive && state.discoveryTaskTotal > 1) {
-          splitHead.textContent = '分割タスク実行中 (' + state.discoveryTaskIndex + '/' + state.discoveryTaskTotal + ')';
-          splitFile.textContent = state.discoveryTaskTitle || '';
-          splitFile.title = state.discoveryTaskTitle || '';
+        } else if (taskInfo.active && taskInfo.total > 1) {
+          splitHead.textContent = '分割タスク実行中 (' + taskInfo.index + '/' + taskInfo.total + ')';
+          splitFile.textContent = taskInfo.title;
+          splitFile.title = taskInfo.title;
+          showSplitBox = true;
+        } else if (taskInfo.continuable) {
+          const progressSuffix = taskInfo.total > 0
+            ? (taskInfo.index > 0 ? (' (' + taskInfo.index + '/' + taskInfo.total + ')') : (' (全' + taskInfo.total + '件)'))
+            : '';
+          splitHead.textContent = (taskInfo.stopped ? '分割タスク停止中' : '分割タスク継続可能') + progressSuffix;
+          splitFile.textContent = taskInfo.title || '「応答を再検証 (タスク継続)」で残タスクを継続できます';
+          splitFile.title = splitFile.textContent;
           showSplitBox = true;
         }
         primaryBtn.textContent = '紐づけを解除';
@@ -16157,9 +16261,13 @@ function isOrganizeMenuDisabled() {
           ? '設定推論中'
           : (state.autoSplitActive && splitTotNum > 0
             ? ((isOrganizeMode ? '階層整理 ' : '自動分割 ') + splitIdxNum + '/' + splitTotNum)
-            : (state.discoveryTaskActive && state.discoveryTaskTotal > 1
-              ? ('タスク ' + state.discoveryTaskIndex + '/' + state.discoveryTaskTotal)
-              : (state.autoRunAllowed && state.autoRunEnabled ? 'VSCode自動送信' : 'VSCode監視中')));
+            : (taskInfo.active && taskInfo.total > 1
+              ? ('タスク ' + taskInfo.index + '/' + taskInfo.total)
+              : (taskInfo.continuable
+                ? (taskInfo.stopped
+                  ? (taskInfo.total > 0 && taskInfo.index > 0 ? ('タスク停止 ' + taskInfo.index + '/' + taskInfo.total) : 'タスク停止中')
+                  : (taskInfo.total > 0 && taskInfo.index > 0 ? ('タスク継続 ' + taskInfo.index + '/' + taskInfo.total) : 'タスク継続可'))
+                : (state.autoRunAllowed && state.autoRunEnabled ? 'VSCode自動送信' : 'VSCode監視中'))));
       } else if (state.bound) {
         dotVariant = 'dot-other';
         titleEl.textContent = '他タブ紐づけ中';
@@ -16314,9 +16422,16 @@ function isOrganizeMenuDisabled() {
       }
       subBtnsRow.className = showSplitBtn ? 'btns-row' : 'btns-row btn-hidden';
       if (showSplitBtn && typeof actions.onReverify === 'function') {
+        // タスク実行中・停止中・完了後でも手動再検証と残タスク継続を押下可能に保つ
         reverifyBtn.disabled = actionPending || reverifyPending || splitPending || configInferPending;
         reverifyBtn.className = 'btn btn-reverify btn-full';
-        reverifyBtn.textContent = reverifyPending ? '再検証中...' : '応答を再検証';
+        if (taskInfo.continuable) {
+          reverifyBtn.textContent = reverifyPending ? '再検証・タスク継続中...' : '応答を再検証 (タスク継続)';
+          reverifyBtn.title = '最新のAI応答を再検証し、停止・完了後を含む残タスクの継続を実行します';
+        } else {
+          reverifyBtn.textContent = reverifyPending ? '再検証中...' : '応答を再検証';
+          reverifyBtn.title = '最新のAI応答を再スキャンしてパッチ適用・コマンド実行・引き継ぎを再試行します';
+        }
       } else {
         reverifyBtn.className = 'btn btn-reverify btn-full btn-hidden';
       }
@@ -16599,6 +16714,10 @@ function handleOrganizeOptionChange(ev) {
         reverifyBtn.addEventListener('click', () => {
       if (actionPending || reverifyPending || splitPending || configInferPending || !currentState || !currentState.connected || !currentState.isCurrentTabBound) return;
       if (typeof actions.onReverify !== 'function') return;
+      const taskInfo = resolveDiscoveryTaskUiState(currentState);
+      const reverifyOptions = taskInfo.continuable
+        ? { continueTasks: true, forceTaskResume: true }
+        : null;
       reverifyPending = true;
       render(currentState);
       let settled = false;
@@ -16609,7 +16728,18 @@ function handleOrganizeOptionChange(ev) {
         if (currentState) render(currentState);
       };
       try {
-        actions.onReverify(done);
+        // verify_reverify.js直結時は(options, done)、ラッパー経由時は(done, options)で継続フラグを伝播
+        if (typeof reverifyLatestResponse === 'function' && actions.onReverify === reverifyLatestResponse) {
+          if (reverifyOptions) {
+            actions.onReverify(reverifyOptions, done);
+          } else {
+            actions.onReverify(done);
+          }
+        } else if (reverifyOptions) {
+          actions.onReverify(done, reverifyOptions);
+        } else {
+          actions.onReverify(done);
+        }
       } catch (_e) {
         done();
       }
@@ -17199,6 +17329,36 @@ function handleOrganizeOptionChange(ev) {
       discoveryTaskIndex: typeof data.discovery_task_index === 'number' ? data.discovery_task_index : 0,
       discoveryTaskTotal: typeof data.discovery_task_total === 'number' ? data.discovery_task_total : 0,
       discoveryTaskTitle: String(data.discovery_task_title || ''),
+      discoveryTasks: (data.discovery_tasks && typeof data.discovery_tasks === 'object' && !Array.isArray(data.discovery_tasks))
+        ? data.discovery_tasks
+        : null,
+      discoveryTaskStatus: String(
+        data.discovery_task_status ||
+        (data.discovery_tasks && (data.discovery_tasks.queue_status || data.discovery_tasks.status)) ||
+        ''
+      ),
+      discoveryTaskStopped: Boolean(
+        data.discovery_task_stopped ||
+        (data.discovery_tasks && (data.discovery_tasks.queue_status === 'stopped' || data.discovery_tasks.stopped || data.discovery_tasks.stop_reason))
+      ),
+      discoveryTaskStopReason: String(
+        data.discovery_task_stop_reason ||
+        (data.discovery_tasks && (data.discovery_tasks.stop_reason || data.discovery_tasks.stopReason)) ||
+        ''
+      ),
+      discoveryTaskCanResume: Boolean(
+        data.discovery_task_can_resume ||
+        (data.discovery_tasks && data.discovery_tasks.can_resume)
+      ),
+      discoveryTaskCanForceResume: Boolean(
+        data.discovery_task_can_force_resume ||
+        (data.discovery_tasks && data.discovery_tasks.can_force_resume)
+      ),
+      discoveryTaskHasResumable: Boolean(
+        data.discovery_task_has_resumable ||
+        (data.discovery_tasks && data.discovery_tasks.has_resumable_tasks)
+      ),
+      recoveryStopped: Boolean(data.recovery_stopped || (data.recovery && data.recovery.stopped)),
     };
     const statusSentAt = options && typeof options._statusSentAt === 'number' ? options._statusSentAt : 0;
     const isStaleExecPoll = Boolean(statusSentAt && typeof lastCommandEndedAt === 'number' && statusSentAt < lastCommandEndedAt);
@@ -17529,9 +17689,15 @@ function handleOrganizeOptionChange(ev) {
           done();
         }
       },
-      onReverify: (done) => {
+      onReverify: (doneOrOpts, maybeOptsOrDone) => {
+        const done = typeof doneOrOpts === 'function'
+          ? doneOrOpts
+          : (typeof maybeOptsOrDone === 'function' ? maybeOptsOrDone : null);
+        const extraOpts = (doneOrOpts && typeof doneOrOpts === 'object')
+          ? doneOrOpts
+          : ((maybeOptsOrDone && typeof maybeOptsOrDone === 'object') ? maybeOptsOrDone : {});
         if (typeof reverifyLatestResponse === 'function') {
-          reverifyLatestResponse({ source: 'ui' }, (result) => {
+          reverifyLatestResponse(Object.assign({ source: 'ui' }, extraOpts), (result) => {
             if (done) done(result);
           });
         } else {
@@ -17716,14 +17882,22 @@ function handleOrganizeOptionChange(ev) {
       });
     }
     if (typeof bindingTransport.onReverify === 'function') {
-      bindingTransport.onReverify((_msg, reply) => {
+      bindingTransport.onReverify((msg, reply) => {
         if (typeof reverifyLatestResponse !== 'function') {
           if (typeof reply === 'function') {
             reply({ ok: false, status: 'error', reason: 'not_available', error: '再検証機能が利用できません' });
           }
           return;
         }
-        reverifyLatestResponse({ source: 'transport' }, (result) => {
+        const reverifyOpts = { source: 'transport' };
+        if (msg && typeof msg === 'object') {
+          if (msg.continueTasks !== undefined) reverifyOpts.continueTasks = msg.continueTasks;
+          if (msg.resumeTasks !== undefined) reverifyOpts.resumeTasks = msg.resumeTasks;
+          if (msg.forceTaskResume !== undefined) reverifyOpts.forceTaskResume = msg.forceTaskResume;
+          if (msg.force !== undefined) reverifyOpts.force = msg.force;
+          if (msg.newChatUrl !== undefined) reverifyOpts.newChatUrl = msg.newChatUrl;
+        }
+        reverifyLatestResponse(reverifyOpts, (result) => {
           if (typeof reply === 'function') {
             const payload = Object.assign({ ok: false, status: 'error' }, result || {});
             if (!payload.ok && !payload.error) {
