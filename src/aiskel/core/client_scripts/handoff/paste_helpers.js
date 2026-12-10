@@ -82,6 +82,9 @@
     }
     if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
       try {
+        targetEl.dispatchEvent(new FocusEvent('focus', { bubbles: false, composed: true }));
+      } catch (_e) {}
+      try {
         targetEl.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
       } catch (_e) {}
     }

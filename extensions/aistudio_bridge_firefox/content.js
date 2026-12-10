@@ -3651,8 +3651,12 @@
     } catch (_e) {
       try { targetEl.focus(); } catch (_e2) {}
     }
-    // macOS等でブラウザウィンドウ非フォーカス時にDOM貼り付けしてもAngularが活性化するようfocusinを補完
-    if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+    const isWindowUnfocused = typeof document.hasFocus === 'function' && !document.hasFocus();
+    // 非フォーカス時にDOM貼り付けしてもフレームワーク側が活性化するようfocus/focusinを補完
+    if (isWindowUnfocused) {
+      try {
+        targetEl.dispatchEvent(new FocusEvent('focus', { bubbles: false, composed: true }));
+      } catch (_e) {}
       try {
         targetEl.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
       } catch (_e) {}
@@ -3749,36 +3753,42 @@
       typeof getEditableInputText === 'function' ? getEditableInputText(node) : (node.textContent || '')
     );
     let usedFallback = false;
-    try {
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.selectNodeContents(targetEl);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      const inserted = Boolean(
-        document.execCommand && (
-          expectedNonEmpty
-            ? document.execCommand('insertText', false, rawText)
-            : (document.execCommand('delete', false) || document.execCommand('insertText', false, ''))
-        )
-      );
-      const afterInsertText = readEditableText(targetEl);
-      const onlyPlaceholder = typeof isPlaceholderOnlyInputText === 'function' && isPlaceholderOnlyInputText(targetEl, afterInsertText);
-      // execCommandの部分挿入・置換失敗・空クリア無視を検知してDOMフォールバックへ切替
-      const failedClear = !expectedNonEmpty && hasVisiblePromptText(afterInsertText) && !onlyPlaceholder;
-      const failedInsertOrReplace = Boolean(
-        expectedNonEmpty &&
-        normLines(afterInsertText) !== normLines(rawText)
-      );
-      if (!inserted || failedClear || failedInsertOrReplace || (expectedNonEmpty && (!hasVisiblePromptText(afterInsertText) || onlyPlaceholder))) {
+    // 非フォーカス時はexecCommandが不安定なためDOM直接反映パスへ直行する
+    if (isWindowUnfocused) {
+      applyFallbackNodes();
+      usedFallback = true;
+    } else {
+      try {
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(targetEl);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        const inserted = Boolean(
+          document.execCommand && (
+            expectedNonEmpty
+              ? document.execCommand('insertText', false, rawText)
+              : (document.execCommand('delete', false) || document.execCommand('insertText', false, ''))
+          )
+        );
+        const afterInsertText = readEditableText(targetEl);
+        const onlyPlaceholder = typeof isPlaceholderOnlyInputText === 'function' && isPlaceholderOnlyInputText(targetEl, afterInsertText);
+        // execCommandの部分挿入・置換失敗・空クリア無視を検知してDOMフォールバックへ切替
+        const failedClear = !expectedNonEmpty && hasVisiblePromptText(afterInsertText) && !onlyPlaceholder;
+        const failedInsertOrReplace = Boolean(
+          expectedNonEmpty &&
+          normLines(afterInsertText) !== normLines(rawText)
+        );
+        if (!inserted || failedClear || failedInsertOrReplace || (expectedNonEmpty && (!hasVisiblePromptText(afterInsertText) || onlyPlaceholder))) {
+          applyFallbackNodes();
+          usedFallback = true;
+        }
+      } catch (_e) {
         applyFallbackNodes();
         usedFallback = true;
       }
-    } catch (_e) {
-      applyFallbackNodes();
-      usedFallback = true;
     }
     if (isQuillEditor && targetEl.classList) {
       const currentText = readEditableText(targetEl);
@@ -5889,6 +5899,14 @@
       try {
         targetEl.focus();
       } catch (_e2) {}
+    }
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+      try {
+        targetEl.dispatchEvent(new FocusEvent('focus', { bubbles: false, composed: true }));
+      } catch (_e) {}
+      try {
+        targetEl.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+      } catch (_e) {}
     }
   }
 
