@@ -322,4 +322,5 @@ def handle_tasks_no_patch(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             max_retries=max_retries,
             dedup_key=dedup_key,
             advance_fn=advance_next_discovery_task_handoff,
+            payload=payload,
         )

@@ -2,9 +2,10 @@
 import re
 from datetime import datetime
 from http import HTTPStatus
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from .aistudio_auto_version import attach_auto_version_to_response
+from .aistudio_bridge_handoff_site import resolve_bridge_handoff_target
 from .aistudio_bridge_prompts import CodeBlockStopAnalysis, build_no_patch_recovery_prompt
 from .aistudio_bridge_types import BridgeStopReason
 from .aistudio_config_infer import resolve_target_config_file
@@ -199,6 +200,12 @@ def _handle_no_patch_completion_mode(
                 tab_id=req_tab_id,
                 response_text=response_text,
             )
+        resolve_bridge_handoff_target(
+            bridge,
+            payload,
+            tab_id=req_tab_id,
+            record_tab_site=True,
+        )
         prev_msg = "タスクをスキップしました" if outcome_kind == "skipped" else "変更なし完了（パッチ出力なし）"
         adv_kwargs: Dict[str, Any] = {
             "source_tab_id": req_tab_id,
@@ -209,7 +216,10 @@ def _handle_no_patch_completion_mode(
         }
         if force_reverify:
             adv_kwargs["reuse_existing_handoff"] = True
-        next_info = advance_fn(bridge, **adv_kwargs)
+        try:
+            next_info = advance_fn(bridge, **adv_kwargs, payload=payload)
+        except TypeError:
+            next_info = advance_fn(bridge, **adv_kwargs)
         has_error = bool(next_info.get("error"))
         if not has_error:
             _clear_tab_task_state(bridge, req_tab_id)
@@ -332,9 +342,17 @@ def _handle_no_patch_exhausted(
     max_retries: int,
     dedup_key: str,
     advance_fn: Callable[..., Dict[str, object]],
+    payload: Optional[Mapping[str, object]] = None,
 ) -> Tuple[int, Dict[str, object]]:
     """再試行上限到達時の次タスクスキップ進行または安全停止状態を記録して返す。"""
     if allow_advance_on_exhausted and has_queue and is_discovery_tab_eligible:
+        if payload is not None:
+            resolve_bridge_handoff_target(
+                bridge,
+                payload,
+                tab_id=req_tab_id,
+                record_tab_site=True,
+            )
         adv_kwargs: Dict[str, Any] = {
             "source_tab_id": req_tab_id,
             "prev_apply_message": "コードブロック未出力スキップ（再試行上限到達）",
@@ -344,7 +362,13 @@ def _handle_no_patch_exhausted(
         }
         if force_reverify:
             adv_kwargs["reuse_existing_handoff"] = True
-        next_info = advance_fn(bridge, **adv_kwargs)
+        if payload is not None:
+            try:
+                next_info = advance_fn(bridge, **adv_kwargs, payload=payload)
+            except TypeError:
+                next_info = advance_fn(bridge, **adv_kwargs)
+        else:
+            next_info = advance_fn(bridge, **adv_kwargs)
         has_error = bool(next_info.get("error"))
         if not has_error:
             _clear_tab_task_state(bridge, req_tab_id)

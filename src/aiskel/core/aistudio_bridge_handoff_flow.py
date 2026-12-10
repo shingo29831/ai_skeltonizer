@@ -3,7 +3,7 @@ import sys
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from ..prompt_constraints import OrganizeOptions
 from .aistudio_auto_version import attach_auto_version_to_response
@@ -28,6 +28,17 @@ from .aistudio_prompts import (
     PromptPattern,
     load_prompt_for_pattern,
 )
+
+__all__ = [
+    "DEFAULT_NEW_CHAT_URL",
+    "_can_skip_discovery_task",
+    "_handle_auto_tab_limit_reached",
+    "_handle_stop_without_patch",
+    "build_handoff_review_prompt",
+    "get_bridge_discovery_task_status",
+    "normalize_new_chat_url",
+    "resume_discovery_task_handoff",
+]
 
 def build_handoff_review_prompt(
     project_root: Path,
@@ -132,6 +143,7 @@ def _handle_stop_without_patch(
     turn_id: str = "",
     force_reverify: bool = False,
     organize_options: Optional[OrganizeOptions] = None,
+    payload: Optional[Mapping[str, object]] = None,
 ) -> Tuple[int, Dict[str, object]]:
     tab_mode = (
         bridge._handoff_manager.get_tab_mode(req_tab_id)
@@ -160,7 +172,13 @@ def _handle_stop_without_patch(
             }
             if force_reverify:
                 adv_kwargs["reuse_existing_handoff"] = True
-            next_task_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs)
+            if payload is not None:
+                try:
+                    next_task_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs, payload=payload)
+                except TypeError:
+                    next_task_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs)
+            else:
+                next_task_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs)
         except Exception as e:
             next_task_info = {
                 "has_queue": True,
@@ -275,6 +293,7 @@ def _handle_auto_tab_limit_reached(
     organize_options: Optional[OrganizeOptions] = None,
     is_organize_mode: bool = False,
     force_reverify: bool = False,
+    payload: Optional[Mapping[str, object]] = None,
 ) -> Tuple[int, Dict[str, object]]:
     if ignored_self_stop:
         timestamp = datetime.now().strftime("%H:%M:%S")
@@ -299,13 +318,21 @@ def _handle_auto_tab_limit_reached(
         apply_kwargs["is_organize_mode"] = True
     if organize_options is not None:
         apply_kwargs["organize_options"] = organize_options
+    extra_kwargs: Dict[str, Any] = {}
+    if payload is not None:
+        extra_kwargs["payload"] = payload
     if force_reverify:
-        try:
-            status_code, body = bridge._run_terminal_auto_apply(**apply_kwargs, force_reverify=True)
-        except TypeError:
+        extra_kwargs["force_reverify"] = True
+    try:
+        status_code, body = bridge._run_terminal_auto_apply(**apply_kwargs, **extra_kwargs)
+    except TypeError:
+        if force_reverify:
+            try:
+                status_code, body = bridge._run_terminal_auto_apply(**apply_kwargs, force_reverify=True)
+            except TypeError:
+                status_code, body = bridge._run_terminal_auto_apply(**apply_kwargs)
+        else:
             status_code, body = bridge._run_terminal_auto_apply(**apply_kwargs)
-    else:
-        status_code, body = bridge._run_terminal_auto_apply(**apply_kwargs)
     body["self_stop_ignored"] = ignored_self_stop
     if body.get("next_task_error"):
         mark_stopped_fn = getattr(bridge._handoff_manager, "mark_discovery_task_stopped", None)
@@ -319,197 +346,3 @@ def _handle_auto_tab_limit_reached(
     if dedup_key and not body.get("next_task_error") and dedup_key not in bridge._recent_keys:
         bridge._recent_keys.append(dedup_key)
     return status_code, body
-
-def get_bridge_discovery_task_status(bridge: Any) -> Dict[str, object]:
-    """ブリッジが保持するDiscoveryタスクキューの実行・停止・再開可否状態を返す。"""
-    handoff_manager = getattr(bridge, "_handoff_manager", None)
-    if handoff_manager is None:
-        return {
-            "execution_active": False,
-            "resume_in_progress": False,
-            "has_active_handoff": False,
-            "has_resumable_tasks": False,
-            "can_resume": False,
-            "can_force_resume": False,
-            "total_tasks": 0,
-        }
-    sync_latest_discovery_queue(bridge)
-    state_fn = getattr(handoff_manager, "get_discovery_execution_state", None)
-    if callable(state_fn):
-        state = state_fn()
-        if isinstance(state, dict):
-            return state
-    return {
-        "execution_active": False,
-        "resume_in_progress": False,
-        "has_active_handoff": False,
-        "has_resumable_tasks": False,
-        "can_resume": False,
-        "can_force_resume": False,
-        "total_tasks": 0,
-    }
-
-def resume_discovery_task_handoff(
-    bridge: Any,
-    payload: Optional[Dict[str, object]] = None,
-) -> Tuple[int, Dict[str, object]]:
-    """停止または完了状態にある残タスクキューの継続再開（次タスクまたは現在タスク再実行）をディスパッチする。"""
-    req_payload = payload if isinstance(payload, dict) else {}
-    binding_manager = getattr(bridge, "_binding_manager", None)
-    if binding_manager is not None:
-        tab_error = binding_manager.validate_execute_payload(req_payload)
-        if tab_error is not None:
-            return int(HTTPStatus.CONFLICT), {
-                "ok": False,
-                "skipped": True,
-                "resumed": False,
-                "message": tab_error,
-            }
-
-    handoff_manager = getattr(bridge, "_handoff_manager", None)
-    begin_resume_fn = getattr(handoff_manager, "begin_discovery_resume", None) if handoff_manager else None
-    if not callable(begin_resume_fn):
-        return int(HTTPStatus.NOT_IMPLEMENTED), {
-            "ok": False,
-            "resumed": False,
-            "message": "タスク継続再開機能はこのブリッジ構成では利用できません",
-        }
-
-    raw_tab_id = req_payload.get("tab_id")
-    req_tab_id = raw_tab_id.strip() if isinstance(raw_tab_id, str) else ""
-    force_resume = (req_payload.get("force") is True) or (req_payload.get("reverify") is True)
-    clear_patch = req_payload.get("clear_patch") is True
-    project_root = getattr(bridge, "project_root", None)
-    output_dir = getattr(bridge, "output_dir", None)
-    auto_tab_limit = _resolve_auto_tab_limit(bridge)
-
-    # 完了済みキューをstoppedへ誤上書きせず停滞フラグ・未消費ハンドオフのみ原子解除するためforceを渡す
-    resume_kwargs: Dict[str, object] = {
-        "project_root": project_root,
-        "output_dir": output_dir,
-        "tab_id": req_tab_id,
-        "allow_reorganize": resolve_bridge_allow_reorganize(bridge),
-        "auto_tab_limit": auto_tab_limit,
-        "clear_patch": clear_patch,
-        "clear_when_done": True,
-    }
-    try:
-        prep = begin_resume_fn(**resume_kwargs, force=force_resume)
-    except TypeError:
-        prep = begin_resume_fn(**resume_kwargs)
-
-    if not prep.ok:
-        err = str(prep.error or "resume_failed")
-        if err == "no_pending_queue":
-            return int(HTTPStatus.OK), {
-                "ok": True,
-                "has_queue": False,
-                "resumed": False,
-                "all_tasks_completed": False,
-                "message": "再開可能な残タスクキューはありません",
-            }
-        if err in ("task_already_running", "resume_in_progress", "handoff_in_progress"):
-            return int(HTTPStatus.CONFLICT), {
-                "ok": False,
-                "has_queue": True,
-                "resumed": False,
-                "error": err,
-                "message": "タスクが実行中または引き継ぎ処理中のため再開をスキップしました",
-            }
-        return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
-            "ok": False,
-            "has_queue": prep.queue is not None,
-            "resumed": False,
-            "error": err,
-            "message": f"タスク継続の準備に失敗しました: {err}",
-        }
-
-    if prep.all_completed:
-        clear_recovery_stop_safe(bridge, req_tab_id)
-        resp_body: Dict[str, object] = {
-            "ok": True,
-            "has_queue": True,
-            "resumed": False,
-            "all_tasks_completed": True,
-            "total_tasks": prep.total_tasks,
-            "message": "すべての分割タスクは完了しています",
-        }
-        if project_root is not None:
-            auto_ver = run_auto_version_on_completion(
-                project_root,
-                output_dir=output_dir,
-                commit_summary="全分割タスク完了",
-                bridge=bridge,
-                tab_id=req_tab_id,
-            )
-            attach_auto_version_to_response(resp_body, auto_ver)
-        return int(HTTPStatus.OK), resp_body
-
-    raw_url = req_payload.get("new_chat_url")
-    queue_url = getattr(prep.queue, "new_chat_url", "") if prep.queue is not None else ""
-    new_chat_url = normalize_new_chat_url(
-        raw_url if isinstance(raw_url, str) and raw_url.strip() else (queue_url or DEFAULT_NEW_CHAT_URL)
-    )
-    default_tabs = auto_tab_limit if auto_tab_limit is not None else 0
-    if prep.resumed_same_task and req_tab_id and hasattr(handoff_manager, "get_remaining_auto_tabs"):
-        # 同一タスク再開時は自動新タブ残数をリセットせず現在タブの残数を維持する
-        remaining_tabs = handoff_manager.get_remaining_auto_tabs(req_tab_id, default_limit=default_tabs)
-    else:
-        remaining_tabs = default_tabs
-    try:
-        created = handoff_manager.create(
-            source_tab_id=req_tab_id,
-            new_chat_url=new_chat_url,
-            response_text="",
-            summary_text="",
-            remaining_auto_tabs=remaining_tabs,
-            handoff_kind=HandoffKind.DISCOVERY.value,
-            target_file=prep.target_summary,
-            raw_combined_text=prep.combined_text,
-        )
-    except Exception as exc:
-        abort_fn = getattr(handoff_manager, "abort_discovery_resume", None)
-        if callable(abort_fn):
-            abort_fn(
-                project_root=project_root,
-                output_dir=output_dir,
-                tab_id=req_tab_id,
-                reason=f"handoff_create_failed: {exc}",
-            )
-        err_text = str(exc).strip() or type(exc).__name__
-        return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
-            "ok": False,
-            "has_queue": True,
-            "resumed": False,
-            "error": err_text,
-            "message": f"継続タスクの引き継ぎ作成に失敗しました: {err_text}",
-        }
-
-    complete_fn = getattr(handoff_manager, "complete_discovery_resume", None)
-    if callable(complete_fn):
-        complete_fn(
-            tab_id=req_tab_id,
-            queue_id=prep.queue.queue_id if prep.queue is not None else None,
-            task_index=prep.task_index,
-            mark_running=False,
-        )
-    clear_recovery_stop_safe(bridge, req_tab_id)
-    timestamp = datetime.now().strftime("%H:%M:%S")
-    print(
-        f"\n[{timestamp}] ▶ 分割タスク ({prep.task_number}/{prep.total_tasks}) の継続実行を引き継ぎます: {prep.target_summary}",
-        flush=True,
-    )
-    return int(HTTPStatus.OK), {
-        "ok": True,
-        "has_queue": True,
-        "resumed": True,
-        "next_task_handoff": True,
-        "handoff_id": created.handoff_id,
-        "new_chat_url": created.new_chat_url,
-        "task_index": prep.task_number,
-        "total_tasks": prep.total_tasks,
-        "target_file": prep.target_summary,
-        "resumed_same_task": prep.resumed_same_task,
-        "advanced_to_next": prep.advanced_to_next,
-        "message": f"タスク ({prep.task_number}/{prep.total_tasks}) の継続実行を開始します",
-    }

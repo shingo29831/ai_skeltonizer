@@ -2,7 +2,7 @@
 import sys
 from datetime import datetime
 from http import HTTPStatus
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from ..prompt_constraints import OrganizeOptions
 from .aistudio_auto_apply import AutoApplyOutcome, execute_auto_check_patch_detailed
@@ -153,6 +153,7 @@ def run_terminal_auto_apply(
     organize_options: Optional[OrganizeOptions] = None,
     is_organize_mode: bool = False,
     force_reverify: bool = False,
+    payload: Optional[Mapping[str, object]] = None,
 ) -> Tuple[int, Dict[str, object]]:
     """最終フェーズ到達時のクリップボード保存およびaiskel a自動適用を実行する。"""
     copied_to_clipboard = False
@@ -243,7 +244,13 @@ def run_terminal_auto_apply(
                 }
                 if force_reverify:
                     adv_kwargs["reuse_existing_handoff"] = True
-                next_task_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs)
+                if payload is not None:
+                    try:
+                        next_task_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs, payload=payload)
+                    except TypeError:
+                        next_task_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs)
+                else:
+                    next_task_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs)
             except Exception as e:
                 next_task_info = {
                     "has_queue": True,

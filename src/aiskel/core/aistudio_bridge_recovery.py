@@ -373,14 +373,17 @@ def handle_recovery_action(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 "message": "スキップ可能な進行中タスクキューがありません",
             }
         try:
-            next_info = advance_next_discovery_task_handoff(
-                bridge,
-                source_tab_id=req_tab_id,
-                prev_apply_message="ブラウザ復旧操作によりタスクをスキップしました",
-                prev_test_failed=False,
-                store_pending_external=bool(payload.get("store_pending_external")),
-                prev_task_outcome="skipped",
-            )
+            adv_kwargs: Dict[str, Any] = {
+                "source_tab_id": req_tab_id,
+                "prev_apply_message": "ブラウザ復旧操作によりタスクをスキップしました",
+                "prev_test_failed": False,
+                "store_pending_external": bool(payload.get("store_pending_external")),
+                "prev_task_outcome": "skipped",
+            }
+            try:
+                next_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs, payload=payload)
+            except TypeError:
+                next_info = advance_next_discovery_task_handoff(bridge, **adv_kwargs)
         except Exception as e:
             next_info = {
                 "has_queue": True,

@@ -212,7 +212,10 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                     stop_kwargs["force_reverify"] = True
                 if organize_options is not None:
                     stop_kwargs["organize_options"] = organize_options
-                return _handle_stop_without_patch(bridge, **stop_kwargs)
+                try:
+                    return _handle_stop_without_patch(bridge, **stop_kwargs, payload=payload)
+                except TypeError:
+                    return _handle_stop_without_patch(bridge, **stop_kwargs)
             # 最終適用フェーズ到達後は適用失敗リトライ時に再度レビュー新タブを開かないよう残数を確定消費
             bridge._handoff_manager.consume_auto_tab_if_tracked(req_tab_id, 0)
             terminal_kwargs: Dict[str, object] = {
@@ -231,13 +234,19 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 terminal_kwargs["is_organize_mode"] = True
             if organize_options is not None:
                 terminal_kwargs["organize_options"] = organize_options
+            extra_kwargs: Dict[str, object] = {"payload": payload}
             if force_handoff:
-                try:
-                    status_code, body = bridge._run_terminal_auto_apply(**terminal_kwargs, force_reverify=True)
-                except TypeError:
+                extra_kwargs["force_reverify"] = True
+            try:
+                status_code, body = bridge._run_terminal_auto_apply(**terminal_kwargs, **extra_kwargs)
+            except TypeError:
+                if force_handoff:
+                    try:
+                        status_code, body = bridge._run_terminal_auto_apply(**terminal_kwargs, force_reverify=True)
+                    except TypeError:
+                        status_code, body = bridge._run_terminal_auto_apply(**terminal_kwargs)
+                else:
                     status_code, body = bridge._run_terminal_auto_apply(**terminal_kwargs)
-            else:
-                status_code, body = bridge._run_terminal_auto_apply(**terminal_kwargs)
             if dedup_key and not body.get("next_task_error") and dedup_key not in bridge._recent_keys:
                 bridge._recent_keys.append(dedup_key)
             return status_code, body
@@ -256,7 +265,10 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 limit_kwargs["is_organize_mode"] = True
             if force_handoff:
                 limit_kwargs["force_reverify"] = True
-            return _handle_auto_tab_limit_reached(bridge, **limit_kwargs)
+            try:
+                return _handle_auto_tab_limit_reached(bridge, **limit_kwargs, payload=payload)
+            except TypeError:
+                return _handle_auto_tab_limit_reached(bridge, **limit_kwargs)
 
         check_outcome = execute_handoff_precheck(
             bridge,
