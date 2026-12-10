@@ -589,23 +589,23 @@ function renderTabs(tabs, connected) {
     reverifyBtn.type = 'button';
     reverifyBtn.className = 'btn-reverify';
     reverifyBtn.disabled = !connected || !tab.is_bound;
-    reverifyBtn.textContent = '応答を再検証';
+    reverifyBtn.textContent = '推論を復帰';
     reverifyBtn.title = tab.is_bound
-      ? '最新のAI応答を再スキャンしてパッチ適用・コマンド実行・引き継ぎを再試行します'
-      : 'このタブを紐づけると再検証できます';
+      ? '止まった推論・自動処理を復帰します（最新応答を再確認して適用・次タスク進行を再開）'
+      : 'このタブを紐づけると推論を復帰できます';
     reverifyBtn.addEventListener('click', async () => {
       reverifyBtn.disabled = true;
-      reverifyBtn.textContent = '再検証中...';
+      reverifyBtn.textContent = '復帰中...';
       errorBox.hidden = true;
       const res = await sendRuntimeMessage({ type: 'AISKEL_REVERIFY_RESPONSE', tabId: tab.id });
       if (res && res.ok) {
-        reverifyBtn.textContent = '再検証完了 ✓';
+        reverifyBtn.textContent = '復帰完了 ✓';
         window.setTimeout(() => { refresh(); }, 1200);
       } else {
-        reverifyBtn.textContent = '応答を再検証';
+        reverifyBtn.textContent = '推論を復帰';
         reverifyBtn.disabled = !connected || !tab.is_bound;
         errorBox.hidden = false;
-        errorBox.textContent = (res && (res.error || res.message)) ? String(res.error || res.message) : '応答の再検証に失敗しました';
+        errorBox.textContent = (res && (res.error || res.message)) ? String(res.error || res.message) : '推論の復帰に失敗しました';
       }
     });
 

@@ -13635,6 +13635,8 @@
         source_url: dispatchCtx.url,
         tab_title: document.title || '',
         page_focused: document.hasFocus() && document.visibilityState === 'visible',
+        force: forceReverify,
+        reverify: forceReverify,
       },
       (succeeded, responseData) => {
         inFlightKeys.delete(dedupKey);
@@ -13776,10 +13778,146 @@
     );
   }
 
+  function getDiscoveryTaskResumeState() {
+    const dt = (bindingState && bindingState.discoveryTasks && typeof bindingState.discoveryTasks === 'object')
+      ? bindingState.discoveryTasks
+      : null;
+    const executionActive = Boolean(
+      (dt && dt.execution_active) ||
+      (bindingState && bindingState.discoveryTaskActive)
+    );
+    const canResume = Boolean(
+      (dt && dt.can_resume) ||
+      (bindingState && bindingState.discoveryTaskCanResume)
+    );
+    const canForceResume = Boolean(
+      (dt && dt.can_force_resume) ||
+      (bindingState && bindingState.discoveryTaskCanForceResume)
+    );
+    const hasResumableTasks = Boolean(
+      (dt && dt.has_resumable_tasks) ||
+      (bindingState && bindingState.discoveryTaskHasResumable)
+    );
+    const totalTasks = Number(
+      (dt && dt.total_tasks) ||
+      (bindingState && bindingState.discoveryTaskTotal) ||
+      0
+    );
+    return {
+      executionActive,
+      canResume,
+      canForceResume,
+      hasResumableTasks,
+      totalTasks,
+      shouldAttemptResume: Boolean(
+        canResume || canForceResume || hasResumableTasks || executionActive || totalTasks > 0
+      ),
+    };
+  }
+
+  function requestDiscoveryTaskResume(resumeOpts, onDone) {
+    const opts = resumeOpts || {};
+    const finishResume = typeof onDone === 'function' ? onDone : () => {};
+    if (!hasHandoffTransport || typeof handoffTransport.resumeTasks !== 'function') {
+      finishResume({
+        ok: false,
+        status: 'not_resumed',
+        action: 'task_resume',
+        hasQueue: false,
+        data: {},
+        message: 'タスク継続機能が利用できません',
+      });
+      return;
+    }
+    const newChatUrl = opts.newChatUrl
+      ? String(opts.newChatUrl)
+      : (typeof buildSameAccountNewChatUrl === 'function'
+        ? buildSameAccountNewChatUrl(window.location.href)
+        : '');
+    const payload = {
+      force: true,
+      reverify: true,
+    };
+    if (newChatUrl) {
+      payload.new_chat_url = newChatUrl;
+    }
+    const trackId = typeof beginTrackedCommand === 'function'
+      ? beginTrackedCommand({ kind: 'resume_tasks', label: 'タスク継続処理中', detail: '' })
+      : 0;
+    try {
+      handoffTransport.resumeTasks(payload, (res) => {
+        if (trackId && typeof endTrackedCommand === 'function') {
+          endTrackedCommand(trackId);
+        }
+        const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+        const connected = Boolean(res && res.connected);
+        if (connected && data.ok && data.resumed) {
+          const msg = String(data.message || '残タスクの継続を開始しました');
+          if (typeof clearErrorPanel === 'function') clearErrorPanel();
+          if (typeof showToast === 'function') showToast('aiskel タスク継続: ' + msg, false);
+          if (typeof refreshBindingStatus === 'function') refreshBindingStatus();
+          finishResume({
+            ok: true,
+            status: 'resumed',
+            action: 'task_resume',
+            resumed: true,
+            data,
+            message: msg,
+          });
+          return;
+        }
+        if (connected && data.ok && data.all_tasks_completed) {
+          const msg = String(data.message || 'すべてのタスクが完了しています');
+          if (typeof showToast === 'function') showToast('aiskel タスク継続: ' + msg, false);
+          if (typeof refreshBindingStatus === 'function') refreshBindingStatus();
+          finishResume({
+            ok: true,
+            status: 'completed',
+            action: 'task_resume',
+            allTasksCompleted: true,
+            data,
+            message: msg,
+          });
+          return;
+        }
+        finishResume({
+          ok: false,
+          status: data.has_queue === false ? 'no_queue' : 'not_resumed',
+          action: 'task_resume',
+          hasQueue: Boolean(data.has_queue),
+          data,
+          message: String(data.message || (res && res.error) || ''),
+        });
+      });
+    } catch (err) {
+      if (trackId && typeof endTrackedCommand === 'function') {
+        endTrackedCommand(trackId);
+      }
+      finishResume({
+        ok: false,
+        status: 'not_resumed',
+        action: 'task_resume',
+        hasQueue: false,
+        data: {},
+        message: err && err.message ? String(err.message) : 'タスク継続リクエストに失敗しました',
+      });
+    }
+  }
+
   function reverifyLatestResponse(optionsOrDone, maybeDone) {
+    const opts = (optionsOrDone && typeof optionsOrDone === 'object') ? optionsOrDone : {};
     const done = typeof optionsOrDone === 'function'
       ? optionsOrDone
-      : (typeof maybeDone === 'function' ? maybeDone : null);
+      : (typeof maybeDone === 'function'
+        ? maybeDone
+        : (typeof opts.onComplete === 'function' ? opts.onComplete : null));
+    const allowTaskResume = opts.continueTasks !== false && opts.resumeTasks !== false;
+    const forceTaskResume = Boolean(opts.forceTaskResume || opts.force || opts.continueTasks);
+    const taskResumeState = getDiscoveryTaskResumeState();
+    // 強制タスク継続指定または停滞再開可能時は引き継ぎ中ロックをバイパスする
+    const canBypassHandoffLock = Boolean(
+      allowTaskResume && (forceTaskResume || taskResumeState.canForceResume)
+    );
     let settled = false;
     let safetyTimer = null;
     let ownsFlightLock = false;
@@ -13845,7 +13983,7 @@
       finish({ ok: false, status: 'busy', reason: 'operation_in_flight', message: msg });
       return false;
     }
-    if (typeof isHandoffPendingOrActive === 'function' && isHandoffPendingOrActive()) {
+    if (!canBypassHandoffLock && typeof isHandoffPendingOrActive === 'function' && isHandoffPendingOrActive()) {
       const msg = '新規タブ引き継ぎ処理中のため再検証できません';
       showToast('aiskel 再検証: ' + msg, true);
       finish({ ok: false, status: 'busy', reason: 'handoff_active', message: msg });
@@ -13909,7 +14047,7 @@
           finish({ ok: false, status: 'busy', reason: 'operation_in_flight', message: msg });
           return;
         }
-        if (typeof isHandoffPendingOrActive === 'function' && isHandoffPendingOrActive()) {
+        if (!canBypassHandoffLock && typeof isHandoffPendingOrActive === 'function' && isHandoffPendingOrActive()) {
           const msg = '新規タブ引き継ぎ処理が開始されたため再検証を中断しました';
           showToast('aiskel 再検証: ' + msg, true);
           finish({ ok: false, status: 'busy', reason: 'handoff_active', message: msg });
@@ -13917,7 +14055,23 @@
         }
         const ctx = getTurnContext();
         const currentSig = buildModelSignature(ctx);
+        const currentTaskState = getDiscoveryTaskResumeState();
+        const shouldTryTaskResume = Boolean(
+          allowTaskResume && (forceTaskResume || currentTaskState.shouldAttemptResume)
+        );
         if (!ctx.modelTurns.length || !currentSig) {
+          if (shouldTryTaskResume) {
+            requestDiscoveryTaskResume({ newChatUrl: opts.newChatUrl }, (resumeRes) => {
+              if (resumeRes && (resumeRes.ok || resumeRes.resumed || resumeRes.allTasksCompleted)) {
+                finish(resumeRes);
+                return;
+              }
+              const msg = '検証対象のAI応答が画面上に見つかりません';
+              showToast('aiskel 再検証: ' + msg, true);
+              finish({ ok: false, status: 'not_found', reason: 'no_model_turn', message: msg });
+            });
+            return;
+          }
           const msg = '検証対象のAI応答が画面上に見つかりません';
           showToast('aiskel 再検証: ' + msg, true);
           finish({ ok: false, status: 'not_found', reason: 'no_model_turn', message: msg });
@@ -13936,7 +14090,39 @@
         executeResponseVerification(ctx, currentSig, currentRunSeq, {
           forceReverify: true,
           expectedUrl: startUrl,
-          onComplete: (res) => finish(res),
+          onComplete: (res) => {
+            const resData = (res && res.data && typeof res.data === 'object') ? res.data : null;
+            const handledAction = Boolean(
+              res &&
+              res.ok &&
+              (res.status === 'dispatched' ||
+                res.status === 'resumed' ||
+                res.action === 'patch_handoff' ||
+                res.action === 'discovery_handoff' ||
+                res.action === 'task_resume' ||
+                Boolean(resData && (resData.next_task_handoff || resData.all_tasks_completed || resData.applied)))
+            );
+            const fallbackEligible = Boolean(
+              shouldTryTaskResume &&
+              !handledAction &&
+              (!res ||
+                res.status === 'not_found' ||
+                res.status === 'skipped' ||
+                res.status === 'completed' ||
+                res.reason === 'no_actionable_target')
+            );
+            if (fallbackEligible) {
+              requestDiscoveryTaskResume({ newChatUrl: opts.newChatUrl }, (resumeRes) => {
+                if (resumeRes && (resumeRes.ok || resumeRes.resumed || resumeRes.allTasksCompleted)) {
+                  finish(resumeRes);
+                  return;
+                }
+                finish(res);
+              });
+              return;
+            }
+            finish(res);
+          },
         });
       } catch (err) {
         const errMsg = err && err.message ? String(err.message) : '再検証中に予期しないエラーが発生しました';
