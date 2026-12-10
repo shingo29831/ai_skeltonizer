@@ -10,9 +10,22 @@ from .aistudio_bridge_handoff_site import (
     extract_handoff_site_fields,
     resolve_bridge_handoff_target,
 )
+from .aistudio_bridge_handoff_interrupted import (
+    discard_interrupted_task,
+    get_interrupted_task_status,
+    resume_interrupted_task,
+)
 from .aistudio_bridge_state import sync_latest_discovery_queue
 from .aistudio_bridge_types import resolve_bridge_allow_reorganize
 from .aistudio_handoff import HandoffKind
+
+__all__ = [
+    "get_bridge_discovery_task_status",
+    "resume_discovery_task_handoff",
+    "get_interrupted_task_status",
+    "resume_interrupted_task",
+    "discard_interrupted_task",
+]
 
 def _resolve_auto_tab_limit(bridge: Any) -> Optional[int]:
     get_max_tabs_fn = getattr(bridge, "get_patch_handoff_max_tabs", None)

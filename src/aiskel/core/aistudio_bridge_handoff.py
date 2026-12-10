@@ -13,6 +13,11 @@ from .aistudio_bridge_handoff_create import (
     DEFAULT_NEW_CHAT_URL,
     handle_handoff_create,
 )
+from .aistudio_bridge_handoff_interrupted import (
+    discard_interrupted_task,
+    get_interrupted_task_status,
+    resume_interrupted_task,
+)
 from .aistudio_bridge_types import (
     MAX_PATCH_HANDOFF_MAX_TABS,
     extract_allow_reorganize_option,
@@ -31,6 +36,9 @@ __all__ = [
     "handle_handoff_create",
     "handle_handoff_claim",
     "handle_handoff_ack",
+    "get_interrupted_task_status",
+    "resume_interrupted_task",
+    "discard_interrupted_task",
     "_resolve_organize_allow_rename",
     "_resolve_config_infer_target",
 ]

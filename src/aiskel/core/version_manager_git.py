@@ -301,15 +301,7 @@ def rollback_to_previous_version(
 
     cleaned = False
     if clean_untracked:
-        # ai_meta系および指定output_dirを保護しつつ未追跡ファイルを削除する
-        clean_args = ["clean", "-fd", "-e", "ai_meta/", "-e", ".ai_meta/"]
-        if output_dir is not None:
-            try:
-                rel_out = output_dir.resolve().relative_to(resolved_root).as_posix().strip("/")
-                if rel_out and rel_out not in ("ai_meta", ".ai_meta"):
-                    clean_args.extend(["-e", f"{rel_out}/"])
-            except ValueError:
-                pass
+        clean_args = _build_safe_git_clean_args(resolved_root, output_dir)
         rc_clean, out_clean, err_clean = run_git(resolved_root, clean_args)
         if rc_clean != 0:
             return VersionRollbackResult(
@@ -341,3 +333,65 @@ def rollback_to_previous_version(
         reset_executed=True,
         cleaned_untracked=cleaned,
     )
+
+def _build_safe_git_clean_args(
+    resolved_root: Path,
+    output_dir: Optional[Path] = None,
+) -> List[str]:
+    # ai_meta系および指定output_dirを保護しつつ未追跡ファイルを削除する
+    clean_args = ["clean", "-fd", "-e", "ai_meta/", "-e", ".ai_meta/"]
+    if output_dir is not None:
+        try:
+            rel_out = output_dir.resolve().relative_to(resolved_root).as_posix().strip("/")
+            if rel_out and rel_out not in ("ai_meta", ".ai_meta"):
+                clean_args.extend(["-e", f"{rel_out}/"])
+        except ValueError:
+            pass
+    return clean_args
+
+def rollback_to_commit(
+    project_root: Path,
+    commit_hash: str,
+    *,
+    output_dir: Optional[Path] = None,
+    clean_untracked: bool = True,
+) -> Tuple[bool, Optional[str]]:
+    """指定コミットへ git reset --hard で復元し、必要に応じて ai_meta を保護しつつ未追跡ファイルを削除する。"""
+    target_hash = (commit_hash or "").strip() if isinstance(commit_hash, str) else ""
+    if not target_hash:
+        return False, "ロールバック先のベースコミットハッシュが指定されていません"
+    # gitオプション誤解釈や不正制御文字混入を防ぐ
+    if target_hash.startswith("-") or any(ch.isspace() or ord(ch) < 32 for ch in target_hash):
+        return False, f"ロールバック先のコミット指定が不正です: {target_hash!r}"
+
+    resolved_root = project_root.resolve()
+    is_repo, repo_err = is_git_repository(resolved_root)
+    if not is_repo:
+        return False, repo_err or "Gitリポジトリではありません"
+
+    rc_verify, out_verify, err_verify = run_git(
+        resolved_root,
+        ["rev-parse", "--verify", f"{target_hash}^{{commit}}"],
+    )
+    resolved_hash = out_verify.strip()
+    if rc_verify != 0 or not resolved_hash:
+        return False, format_git_error(
+            out_verify,
+            err_verify,
+            f"指定コミット {target_hash} がGit履歴に見つかりません",
+        )
+
+    rc_reset, out_reset, err_reset = run_git(
+        resolved_root,
+        ["reset", "--hard", resolved_hash],
+    )
+    if rc_reset != 0:
+        return False, format_git_error(out_reset, err_reset, "git reset --hard に失敗しました")
+
+    if clean_untracked:
+        clean_args = _build_safe_git_clean_args(resolved_root, output_dir)
+        rc_clean, out_clean, err_clean = run_git(resolved_root, clean_args)
+        if rc_clean != 0:
+            return False, format_git_error(out_clean, err_clean, "git clean -fd に失敗しました")
+
+    return True, None
