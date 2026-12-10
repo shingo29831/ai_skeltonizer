@@ -416,6 +416,10 @@ def handle_recovery_action(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             else "現在タスクをスキップし、全タスクが完了しました"
         ),
     }
+    if next_info.get("source_site"):
+        resp_body["source_site"] = next_info.get("source_site")
+    if "source_url" in next_info:
+        resp_body["source_url"] = next_info.get("source_url")
     attach_auto_version_to_response(resp_body, next_info.get("auto_version"))
     return int(HTTPStatus.OK), resp_body
 

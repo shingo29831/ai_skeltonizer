@@ -5,8 +5,8 @@ from .aistudio_bridge_execution import (
     handle_execute_command,
     handle_run_shell_command,
     handle_trigger_run,
-    normalize_incoming_commands,
 )
+from .aistudio_bridge_job_dispatch import BridgeServerJobDispatchMixin
 from .aistudio_bridge_handoff import (
     get_patch_handoff_max_tabs as _get_patch_handoff_max_tabs,
     handle_handoff_ack as _handle_handoff_ack,
@@ -44,15 +44,11 @@ from .aistudio_bridge_recovery import (
     handle_recovery_report as _handle_recovery_report,
     handle_recovery_status as _handle_recovery_status,
 )
-from .aistudio_bridge_runtime import (
-    dispatch_bridge_job,
-    execute_bridge_action,
-)
 from .aistudio_bridge_types import (
     BridgeExecutionResult,
     BridgeStopReason,
-    resolve_target_title_keywords,
 )
+from .aistudio_handoff.types import infer_handoff_site_from_url
 from .aistudio_bridge_version import (
     build_auto_version_status as _build_auto_version_status,
     handle_auto_version_update as _handle_auto_version_update,
@@ -65,7 +61,7 @@ from .aistudio_discovery_handoff import (
 from .aistudio_no_patch_handoff import handle_tasks_no_patch as _handle_tasks_no_patch
 from .aistudio_prompts import PromptPattern
 
-class BridgeServerDispatchMixin:
+class BridgeServerDispatchMixin(BridgeServerJobDispatchMixin):
     """AiskelBridgeServerからHTTP/メインスレッドAPIハンドラへの委譲メソッド群を提供する。"""
 
     def get_patch_handoff_max_tabs(self) -> int:
@@ -365,10 +361,26 @@ class BridgeServerDispatchMixin:
         if organize_options is not None:
             bind_kwargs["organize_options"] = organize_options
         raw_info = self._binding_manager.bind(**bind_kwargs)
-        # assign_tabで自動生成タブの残り回数を確定させてからbinding情報を拡張する
-        if handoff_id:
-            self._handoff_manager.assign_tab(handoff_id, str(raw_info.get("tab_id") or tab_id))
+        self._sync_bound_tab_handoff_state(raw_info, tab_id, tab_url, handoff_id)
         return self._enrich_binding_info(raw_info)
+
+    def _sync_bound_tab_handoff_state(
+        self,
+        raw_info: Dict[str, object],
+        tab_id: str,
+        tab_url: str,
+        handoff_id: Optional[str],
+    ) -> None:
+        resolved_tid = str(raw_info.get("tab_id") or tab_id).strip()
+        # assign_tabで自動生成タブの残り回数を確定させてからサイト情報を記録する
+        if handoff_id:
+            self._handoff_manager.assign_tab(handoff_id, resolved_tid)
+        clean_tab_url = str(raw_info.get("tab_url") or tab_url or "").strip()
+        inferred_site = infer_handoff_site_from_url(clean_tab_url)
+        if inferred_site is not None and resolved_tid:
+            set_site_fn = getattr(self._handoff_manager, "set_tab_site", None)
+            if callable(set_site_fn):
+                set_site_fn(resolved_tid, inferred_site, source_url=clean_tab_url)
 
     def bind_tab_if_unbound(
         self,
@@ -392,17 +404,14 @@ class BridgeServerDispatchMixin:
         if organize_options is not None:
             bind_kwargs["organize_options"] = organize_options
         newly_bound, raw_info = self._binding_manager.bind_if_unbound(**bind_kwargs)
-        if newly_bound and handoff_id:
-            self._handoff_manager.assign_tab(handoff_id, str(raw_info.get("tab_id") or tab_id))
+        if newly_bound:
+            self._sync_bound_tab_handoff_state(raw_info, tab_id, tab_url, handoff_id)
         return newly_bound, self._enrich_binding_info(raw_info)
 
     def unbind_tab(self, tab_id: Optional[str] = None) -> Tuple[bool, Dict[str, object]]:
         """現在のブラウザタブ紐づけを解除する。"""
         changed, info = self._binding_manager.unbind(tab_id=tab_id)
         return changed, self._enrich_binding_info(info)
-
-    def _resolve_target_title_keywords(self, payload: Dict[str, object]) -> Tuple[str, ...]:
-        return resolve_target_title_keywords(self._binding_manager, payload)
 
     def _normalize_incoming_commands(self, payload: Dict[str, object]) -> List[str]:
         return normalize_incoming_commands(payload)
@@ -462,9 +471,6 @@ class BridgeServerDispatchMixin:
     def handle_recovery_clear_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """停止状態をクリアする。"""
         return _handle_recovery_clear(self, payload)
-
-    def _execute_action(self, action: str, payload: Dict[str, object]) -> Tuple[int, Any]:
-        return execute_bridge_action(self, action, payload)
 
     def _dispatch_job(self, payload: Dict[str, object], action: str) -> Tuple[int, Any]:
         return dispatch_bridge_job(self, payload, action)

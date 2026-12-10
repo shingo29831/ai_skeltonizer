@@ -21,6 +21,11 @@ from .aistudio_bridge_handoff_flow import (
     build_handoff_review_prompt,
     normalize_new_chat_url,
 )
+from .aistudio_bridge_handoff_site import (
+    create_handoff_with_site,
+    extract_handoff_site_fields,
+    resolve_bridge_handoff_target,
+)
 from .aistudio_bridge_types import BridgeStopReason, resolve_bridge_allow_reorganize
 from .aistudio_discovery_handoff import (
     capture_task_handoff_xml_from_response,
@@ -84,7 +89,12 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
     )
 
     turn_id = str(payload.get("turn_id") or "").strip()
-    new_chat_url = normalize_new_chat_url(payload.get("new_chat_url"))
+    source_site, source_url, new_chat_url = resolve_bridge_handoff_target(
+        bridge,
+        payload,
+        tab_id=req_tab_id,
+        record_tab_site=True,
+    )
 
     if has_discovery:
         discovery_dedup_key = f"DISCOVERY::{req_tab_id}::{turn_id}" if turn_id else ""
@@ -340,6 +350,8 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 "source_command_is_error": (check_attempted or policy_violation is not None) and (not check_passed),
                 "allow_rename": allow_rename,
                 "config_infer_target": config_infer_target,
+                "source_site": source_site,
+                "source_url": source_url,
             }
             if organize_options is not None:
                 create_kwargs["organize_options"] = organize_options
@@ -347,7 +359,7 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 clear_pending_fn = getattr(bridge._handoff_manager, "clear_pending_handoffs_by_source", None)
                 if callable(clear_pending_fn):
                     clear_pending_fn(req_tab_id, handoff_kind=HandoffKind.PATCH_REVIEW.value)
-            handoff = bridge._handoff_manager.create(**create_kwargs)
+            handoff = create_handoff_with_site(bridge._handoff_manager, **create_kwargs)
         except (OSError, ValueError, RuntimeError) as e:
             err_msg = f"新規タブ引き継ぎの生成に失敗しました: {e}"
             recovery_state = record_recovery_stop_safe(
@@ -390,6 +402,11 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 f"\n[{timestamp}] 📋 パッチ出力(<<<< ==== >>>>)を検知 -> 応答をコピーし、新規タブへ要約とともに引き継ぎます (新規タブ残り回数: {next_remaining})",
                 flush=True,
             )
+        handoff_site, handoff_url = extract_handoff_site_fields(
+            handoff,
+            fallback_site=source_site,
+            fallback_url=source_url,
+        )
         return int(HTTPStatus.OK), {
             "ok": True,
             "skipped": False,
@@ -404,5 +421,7 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             "check_error_report": check_error_report,
             "handoff_id": handoff.handoff_id,
             "new_chat_url": handoff.new_chat_url,
+            "source_site": handoff_site,
+            "source_url": handoff_url,
             "message": "パッチ応答をコピーし、新規タブ引き継ぎを準備しました",
         }

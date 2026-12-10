@@ -145,6 +145,10 @@ def _attach_next_task_fields(resp_body: Dict[str, object], next_info: Dict[str, 
     if next_info.get("advanced"):
         resp_body["handoff_id"] = next_info.get("handoff_id")
         resp_body["new_chat_url"] = next_info.get("new_chat_url")
+        if next_info.get("source_site"):
+            resp_body["source_site"] = next_info.get("source_site")
+        if "source_url" in next_info:
+            resp_body["source_url"] = next_info.get("source_url")
         resp_body["task_index"] = next_info.get("task_index")
         resp_body["total_tasks"] = next_info.get("total_tasks")
         resp_body["target_file"] = next_info.get("target_file")

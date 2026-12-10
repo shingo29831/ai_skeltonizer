@@ -6,14 +6,18 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from ..prompt_constraints import OrganizeOptions
-from .aistudio_auto_version import attach_auto_version_to_response, run_auto_version_on_completion
+from .aistudio_auto_version import attach_auto_version_to_response
 from .aistudio_bridge_handoff_apply import clear_recovery_stop_safe, record_recovery_stop_safe
+from .aistudio_bridge_handoff_resume import (
+    _resolve_auto_tab_limit,
+    get_bridge_discovery_task_status,
+    resume_discovery_task_handoff,
+)
 from .aistudio_bridge_state import sync_latest_discovery_queue
 from .aistudio_bridge_types import (
     DEFAULT_NEW_CHAT_URL,
     BridgeStopReason,
     normalize_new_chat_url,
-    resolve_bridge_allow_reorganize,
 )
 from .aistudio_discovery_handoff import (
     advance_next_discovery_task_handoff,
@@ -237,6 +241,10 @@ def _handle_stop_without_patch(
         resp_body["next_task_handoff"] = True
         resp_body["handoff_id"] = next_task_info.get("handoff_id")
         resp_body["new_chat_url"] = next_task_info.get("new_chat_url")
+        if next_task_info.get("source_site"):
+            resp_body["source_site"] = next_task_info.get("source_site")
+        if "source_url" in next_task_info:
+            resp_body["source_url"] = next_task_info.get("source_url")
         resp_body["task_index"] = task_idx
         resp_body["total_tasks"] = task_tot
         resp_body["target_file"] = next_task_info.get("target_file")
@@ -312,21 +320,6 @@ def _handle_auto_tab_limit_reached(
     if dedup_key and not body.get("next_task_error") and dedup_key not in bridge._recent_keys:
         bridge._recent_keys.append(dedup_key)
     return status_code, body
-
-def _resolve_auto_tab_limit(bridge: Any) -> Optional[int]:
-    get_max_tabs_fn = getattr(bridge, "get_patch_handoff_max_tabs", None)
-    if callable(get_max_tabs_fn):
-        try:
-            return max(0, int(get_max_tabs_fn()))
-        except (TypeError, ValueError):
-            return None
-    raw_limit = getattr(bridge, "patch_handoff_max_tabs", None)
-    if raw_limit is None:
-        return None
-    try:
-        return max(0, int(raw_limit))
-    except (TypeError, ValueError):
-        return None
 
 def get_bridge_discovery_task_status(bridge: Any) -> Dict[str, object]:
     """ブリッジが保持するDiscoveryタスクキューの実行・停止・再開可否状態を返す。"""

@@ -19,6 +19,7 @@ from .aistudio_bridge_types import (
     extract_organize_options_payload,
     resolve_bridge_allow_reorganize,
 )
+from .aistudio_handoff.types import HandoffSite, infer_handoff_site_from_url
 
 __all__ = [
     "DEFAULT_NEW_CHAT_URL",
@@ -136,10 +137,17 @@ def handle_handoff_claim(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
         current_info = bridge.get_binding_info()
         if not current_info.get("bound") or current_info.get("tab_id") != req_tab_id:
             try:
+                raw_tab_url = payload.get("tab_url")
+                clean_payload_url = raw_tab_url.strip() if isinstance(raw_tab_url, str) else ""
+                target_url = clean_payload_url or item.new_chat_url
+                raw_tab_title = payload.get("tab_title")
+                clean_payload_title = raw_tab_title.strip() if isinstance(raw_tab_title, str) else ""
+                effective_site = infer_handoff_site_from_url(target_url) or getattr(item, "source_site", None)
+                default_title = "Gemini" if effective_site == HandoffSite.GEMINI.value else "Google AI Studio"
                 binding_info = bridge.bind_tab(
                     tab_id=req_tab_id,
-                    tab_title=str(payload.get("tab_title") or "Google AI Studio"),
-                    tab_url=str(payload.get("tab_url") or item.new_chat_url),
+                    tab_title=clean_payload_title or default_title,
+                    tab_url=target_url,
                     handoff_id=item.handoff_id,
                 )
                 print(f"\n🔗 新規タブをVSCodeプロジェクトと自動紐づけしました: {req_tab_id}", flush=True)

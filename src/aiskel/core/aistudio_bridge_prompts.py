@@ -30,10 +30,14 @@ from .aistudio_bridge_task_prompts import (
     handle_split_handoff,
     handle_split_prompt,
 )
+from .aistudio_bridge_handoff_site import (
+    create_handoff_with_site,
+    extract_handoff_site_fields,
+    resolve_bridge_handoff_target,
+)
 from .aistudio_bridge_types import (
     DEFAULT_NEW_CHAT_URL,
     extract_allow_reorganize_option,
-    normalize_new_chat_url,
     resolve_bridge_allow_reorganize,
     resolve_bridge_organize_options,
     validate_optional_tab_id,
@@ -248,7 +252,12 @@ def handle_config_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
     if tab_error is not None:
         return int(HTTPStatus.CONFLICT), {"ok": False, "skipped": True, "message": tab_error}
 
-    new_chat_url = normalize_new_chat_url(payload.get("new_chat_url"))
+    source_site, source_url, new_chat_url = resolve_bridge_handoff_target(
+        bridge,
+        payload,
+        tab_id=req_tab_id,
+        record_tab_site=True,
+    )
 
     with bridge._exec_lock:
         try:
@@ -270,7 +279,8 @@ def handle_config_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         if hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
             bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
         max_tabs = bridge.get_patch_handoff_max_tabs()
-        handoff = bridge._handoff_manager.create(
+        handoff = create_handoff_with_site(
+            bridge._handoff_manager,
             source_tab_id="",
             new_chat_url=new_chat_url,
             response_text="",
@@ -280,6 +290,8 @@ def handle_config_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             target_file=target_rel_path,
             raw_combined_text=combined_text,
             config_infer_target=target_rel_path,
+            source_site=source_site,
+            source_url=source_url,
         )
 
     timestamp = datetime.now().strftime("%H:%M:%S")
@@ -287,12 +299,19 @@ def handle_config_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         f"\n[{timestamp}] ⚙ 設定推論引き継ぎ: aiskel 同期完了 -> {target_rel_path} を新規タブで推論します (自動新タブ上限: {max_tabs})",
         flush=True,
     )
+    handoff_site, handoff_url = extract_handoff_site_fields(
+        handoff,
+        fallback_site=source_site,
+        fallback_url=source_url,
+    )
     return int(HTTPStatus.OK), {
         "ok": True,
         "skipped": False,
         "remaining_auto_tabs": max_tabs,
         "handoff_id": handoff.handoff_id,
         "new_chat_url": handoff.new_chat_url,
+        "source_site": handoff_site,
+        "source_url": handoff_url,
         "target_file": target_rel_path,
         "config_exists": config_exists,
         "message": "設定ファイル推論を新規タブへ引き継ぎます",

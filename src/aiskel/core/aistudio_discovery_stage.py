@@ -6,6 +6,11 @@ from http import HTTPStatus
 from typing import Any, Dict, Tuple
 
 from ..config import load_two_stage_config_from_meta
+from .aistudio_bridge_handoff_site import (
+    create_handoff_with_site,
+    extract_handoff_site_fields,
+    resolve_bridge_handoff_target,
+)
 from .aistudio_bridge_types import resolve_bridge_allow_reorganize
 from .aistudio_handoff.bridge_session import update_bridge_session_task_state
 from .aistudio_handoff.task_queue import (
@@ -43,6 +48,13 @@ def handle_discovery_handoff(
     total_tasks = len(tasks)
     allow_reorganize = resolve_bridge_allow_reorganize(bridge)
     force_handoff = (payload.get("force") is True) or (payload.get("reverify") is True)
+    source_site, source_url, resolved_new_chat_url = resolve_bridge_handoff_target(
+        bridge,
+        payload,
+        tab_id=req_tab_id,
+        fallback_new_chat_url=new_chat_url,
+        record_tab_site=True,
+    )
 
     with bridge._exec_lock:
         if (not force_handoff) and dedup_key and dedup_key in bridge._recent_keys:
@@ -122,7 +134,7 @@ def handle_discovery_handoff(
                 queue_id=secrets.token_urlsafe(12),
                 project_root=str(bridge.project_root.resolve()),
                 original_request=original_request,
-                new_chat_url=new_chat_url,
+                new_chat_url=resolved_new_chat_url,
                 tasks=list(tasks),
                 current_index=0,
                 created_at=now,
@@ -173,9 +185,10 @@ def handle_discovery_handoff(
             if callable(clear_pending_fn):
                 clear_pending_fn(req_tab_id, handoff_kind=HandoffKind.DISCOVERY.value)
 
-        handoff = bridge._handoff_manager.create(
+        handoff = create_handoff_with_site(
+            bridge._handoff_manager,
             source_tab_id=req_tab_id,
-            new_chat_url=new_chat_url,
+            new_chat_url=resolved_new_chat_url,
             response_text="",
             summary_text=scoped_bundle_text,
             remaining_auto_tabs=max_tabs,
@@ -186,6 +199,8 @@ def handle_discovery_handoff(
                 f"{notice_prefix}スコープ限定バンドル生成完了: 対象 {len(resolution.primary_files)} 件 + 直接依存 {len(resolution.dependency_files)} 件"
             ),
             source_command_is_error=False,
+            source_site=source_site,
+            source_url=source_url,
         )
         if req_tab_id and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
             bridge._handoff_manager.reset_no_patch_retries(req_tab_id)
@@ -210,6 +225,11 @@ def handle_discovery_handoff(
             f"(対象 {len(resolution.primary_files)} + 依存 {len(resolution.dependency_files)} ファイル) で2度目タブへ引き継ぎます",
             flush=True,
         )
+    handoff_site, handoff_url = extract_handoff_site_fields(
+        handoff,
+        fallback_site=source_site,
+        fallback_url=source_url,
+    )
     return int(HTTPStatus.OK), {
         "ok": True,
         "skipped": False,
@@ -219,6 +239,8 @@ def handle_discovery_handoff(
         "remaining_auto_tabs": max_tabs,
         "handoff_id": handoff.handoff_id,
         "new_chat_url": handoff.new_chat_url,
+        "source_site": handoff_site,
+        "source_url": handoff_url,
         "target_file": display_target,
         "scoped_primary_count": len(resolution.primary_files),
         "scoped_dependency_count": len(resolution.dependency_files),

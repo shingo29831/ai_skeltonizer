@@ -10,11 +10,15 @@ from .aistudio_auto_split import (
     format_bloat_targets_payload,
     validate_split_target_request,
 )
+from .aistudio_bridge_handoff_site import (
+    create_handoff_with_site,
+    extract_handoff_site_fields,
+    resolve_bridge_handoff_target,
+)
 from .aistudio_bridge_task_prompts_helpers import (
     attach_organize_options_to_response,
     extract_source_notice,
     extract_target_info_organize_options,
-    normalize_new_chat_url,
     reset_tab_state_for_handoff,
     reset_tab_state_for_prompt,
     validate_bridge_tab_request,
@@ -166,7 +170,12 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
             body["skipped"] = True
         return int(HTTPStatus.BAD_REQUEST), body
 
-    new_chat_url = normalize_new_chat_url(payload.get("new_chat_url"))
+    source_site, source_url, new_chat_url = resolve_bridge_handoff_target(
+        bridge,
+        payload,
+        tab_id=req_tab_id,
+        record_tab_site=True,
+    )
     allow_reorganize = bool(target_info.get("allow_reorganize", resolve_bridge_allow_reorganize(bridge)))
     organize_opts = extract_target_info_organize_options(
         target_info,
@@ -204,10 +213,12 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
             "raw_combined_text": combined_text,
             "source_command_notice": source_notice,
             "source_command_is_error": source_is_error,
+            "source_site": source_site,
+            "source_url": source_url,
         }
         if organize_opts is not None:
             create_kwargs["organize_options"] = organize_opts.to_dict()
-        handoff = bridge._handoff_manager.create(**create_kwargs)
+        handoff = create_handoff_with_site(bridge._handoff_manager, **create_kwargs)
 
     timestamp = datetime.now().strftime("%H:%M:%S")
     print(
@@ -215,12 +226,19 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
         f"{target_info['rel_path']} -> 新規タブへ移行します (自動新タブ上限: {max_tabs})",
         flush=True,
     )
+    handoff_site, handoff_url = extract_handoff_site_fields(
+        handoff,
+        fallback_site=source_site,
+        fallback_url=source_url,
+    )
     resp: Dict[str, object] = {
         "ok": True,
         "skipped": False,
         "remaining_auto_tabs": max_tabs,
         "handoff_id": handoff.handoff_id,
         "new_chat_url": handoff.new_chat_url,
+        "source_site": handoff_site,
+        "source_url": handoff_url,
         "target_file": target_info["rel_path"],
         "allow_reorganize": bool(target_info["allow_reorganize"]),
         "message": "次ファイルの自動分割を新規タブへ引き継ぎます",
