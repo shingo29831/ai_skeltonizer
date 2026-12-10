@@ -6,7 +6,9 @@ from typing import Any, Optional
 from .core.aistudio_extension import DEFAULT_BRIDGE_HOST, DEFAULT_BRIDGE_PORT
 from .core.bloat_detector import DEFAULT_BLOAT_MAX_CHARS, DEFAULT_BLOAT_MAX_LINES, DEFAULT_TOP_FILES_COUNT
 from .core.code_extractor import DEFAULT_MAX_CHARS
-
+from .core.dependency_graph import DEFAULT_TRAVERSE_DEPTH
+from .core.outline_extractor import DEFAULT_MAX_FILES
+from .core.search_common import DEFAULT_MAX_RESULTS, DEFAULT_MAX_SNIPPET_CHARS
 
 class TrackFormatAction(argparse.Action):
     def __call__(
@@ -19,6 +21,15 @@ class TrackFormatAction(argparse.Action):
         setattr(namespace, self.dest, values)
         setattr(namespace, "_explicit_format", True)
 
+
+def _add_common_output_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--stdout", action="store_true", help="結果をクリップボードへコピーせず標準出力へ出力します")
+    parser.add_argument("--no-clipboard", action="store_true", help="クリップボードへの自動コピーをスキップし、標準出力へ出力します")
+    parser.add_argument("--no-focus", action="store_true", help="コピー後にデフォルトブラウザを最前面に表示する処理をスキップします")
+    parser.add_argument("--no-paste", action="store_true", help="ブラウザ最前面化後のプロンプト入力欄への自動貼り付けをスキップします")
+    parser.add_argument("--no-error-clipboard", action="store_true", help="抽出失敗時にエラー詳細でクリップボードを上書きする処理をスキップします")
+    parser.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help=f"出力・コピーを許可する最大文字数 (デフォルト: {DEFAULT_MAX_CHARS:,})")
+    parser.add_argument("--dir", type=Path, default=Path("."), help="プロジェクトのルートディレクトリ (デフォルト: カレントディレクトリ)")
 
 def register_context_subcommands(subparsers: Any) -> None:
     scope_parser = subparsers.add_parser("scope", aliases=["sc"], help="指定したディレクトリやファイル＋直接依存先のみに限定して要約バンドルを生成します")
@@ -37,11 +48,41 @@ def register_context_subcommands(subparsers: Any) -> None:
     copy_parser = subparsers.add_parser("copy", aliases=["c", "cp"], help="指定したファイルや関数・クラスのコードをクリップボードにコピーします")
     copy_parser.add_argument("specs", nargs="+", help="コピー対象 (書式: path/to/file[:func_or_class,...])")
     copy_parser.add_argument("-d", "--deps", "--dependencies", action="store_true", help="指定した関数・クラスが参照している同一ファイル内の依存ノードも自動で一緒にコピーします")
-    copy_parser.add_argument("--no-focus", action="store_true", help="コピー後にデフォルトブラウザを最前面に表示する処理をスキップします")
-    copy_parser.add_argument("--no-paste", action="store_true", help="ブラウザ最前面化後のプロンプト入力欄への自動貼り付けをスキップします")
-    copy_parser.add_argument("--no-error-clipboard", action="store_true", help="コード抽出失敗時にエラー詳細でクリップボードを上書きする処理をスキップします")
-    copy_parser.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help=f"コピーを許可する最大文字数 (デフォルト: {DEFAULT_MAX_CHARS:,})")
-    copy_parser.add_argument("--dir", type=Path, default=Path("."), help="プロジェクトのルートディレクトリ")
+    _add_common_output_arguments(copy_parser)
+
+    deps_parser = subparsers.add_parser("deps", help="指定ファイルの順・逆インポート依存グラフを探索して出力します")
+    deps_parser.add_argument("targets", nargs="+", help="依存関係を調べる対象ファイルパスまたはモジュール名 (複数指定可)")
+    deps_parser.add_argument("-r", "--reverse", action="store_true", help="逆依存（対象ファイルをインポートしている側）を探索します")
+    deps_parser.add_argument("-b", "--both", action="store_true", help="順依存と逆依存の両方を同時に出力します")
+    deps_parser.add_argument("-d", "--depth", type=int, default=DEFAULT_TRAVERSE_DEPTH, help=f"依存ツリーの探索深さ (デフォルト: {DEFAULT_TRAVERSE_DEPTH})")
+    deps_parser.add_argument("-e", "--external", dest="include_external", action="store_true", help="外部パッケージ依存も併記します")
+    _add_common_output_arguments(deps_parser)
+
+    find_parser = subparsers.add_parser("find", help="関数・クラス文脈付きの軽量キーワード検索を実行して出力します")
+    find_parser.add_argument("query", type=str, help="検索するキーワードまたは正規表現パターン")
+    find_parser.add_argument("path", nargs="?", default=None, help="検索対象を絞り込むパスまたはglobパターン (省略時はプロジェクト全体)")
+    find_parser.add_argument("-p", "--path", dest="path_filter", type=str, default=None, help="検索対象を絞り込むパスまたはglobパターン (例: src/aiskel, *.py)")
+    find_parser.add_argument("-r", "-E", "--regex", action="store_true", help="検索クエリを正規表現として扱います")
+    find_parser.add_argument("-s", "--case-sensitive", action="store_true", help="大文字・小文字を区別して検索します")
+    find_parser.add_argument("-n", "--max-results", "--limit", dest="max_results", type=int, default=DEFAULT_MAX_RESULTS, help=f"最大表示件数 (デフォルト: {DEFAULT_MAX_RESULTS})")
+    find_parser.add_argument("--max-snippet-chars", type=int, default=DEFAULT_MAX_SNIPPET_CHARS, help=f"各ヒット行スニペットの最大文字数 (デフォルト: {DEFAULT_MAX_SNIPPET_CHARS})")
+    _add_common_output_arguments(find_parser)
+
+    refs_parser = subparsers.add_parser("refs", help="指定シンボルの定義箇所と参照箇所をプロジェクト全体から逆引きして出力します")
+    refs_parser.add_argument("symbol", type=str, help="逆引きするシンボル名 (例: MyClass, MyClass.method, func_name)")
+    refs_parser.add_argument("path", nargs="?", default=None, help="検索対象を絞り込むパスまたはglobパターン (省略時はプロジェクト全体)")
+    refs_parser.add_argument("-p", "--path", dest="path_filter", type=str, default=None, help="検索対象を絞り込むパスまたはglobパターン (例: src/aiskel, *.py)")
+    refs_parser.add_argument("-n", "--max-results", "--limit", dest="max_results", type=int, default=DEFAULT_MAX_RESULTS, help=f"最大表示件数 (デフォルト: {DEFAULT_MAX_RESULTS})")
+    refs_parser.add_argument("--max-snippet-chars", type=int, default=DEFAULT_MAX_SNIPPET_CHARS, help=f"各出現行スニペットの最大文字数 (デフォルト: {DEFAULT_MAX_SNIPPET_CHARS})")
+    _add_common_output_arguments(refs_parser)
+
+    outline_parser = subparsers.add_parser("outline", help="ディレクトリ・ファイル単位の1行要約と公開シグネチャのアウトラインを抽出して出力します")
+    outline_parser.add_argument("targets", nargs="*", default=[], help="対象ディレクトリ・ファイル・globパターン (省略時はプロジェクト全体)")
+    outline_parser.add_argument("-a", "--all", "--private", "--include-private", dest="include_private", action="store_true", help="プライベートな関数・メソッド・クラスも含めて出力します")
+    outline_parser.add_argument("--compact", action=argparse.BooleanOptionalAction, default=None, help="コンパクト出力形式を強制有効/無効化します (--no-compact で詳細シグネチャ強制)")
+    outline_parser.add_argument("--no-cache", "--force", dest="no_cache", action="store_true", help="要約キャッシュを使用せず最新ソースから直接再解析します")
+    outline_parser.add_argument("-n", "--max-files", "--limit", dest="max_files", type=int, default=DEFAULT_MAX_FILES, help=f"最大抽出ファイル数 (デフォルト: {DEFAULT_MAX_FILES})")
+    _add_common_output_arguments(outline_parser)
 
     bloat_parser = subparsers.add_parser("bloat", aliases=["b", "size"], help="ファイルの行数・文字数を計測し、肥大化ファイルを検出してAI向け分割指示をクリップボードに保存します")
     bloat_parser.add_argument("project_dir", type=Path, nargs="?", default=Path("."), help="プロジェクトのルートディレクトリ (デフォルト: カレントディレクトリ)")

@@ -8,13 +8,20 @@ from pathlib import Path
 from typing import Any, Callable, List, Optional, Union
 
 from .cli_apply_io import load_patch_text, print_failed_details
+from .cli_explore import EXPLORE_COMMAND_NAMES
 from .cli_interaction import extract_commit_message, prompt_user_command
 from .cli_parser import parse_arguments
 from .core.patch.applier import apply_patch
 
-_COMMANDS_WITH_DIR_OPT = {"apply", "a", "revert", "r", "commit", "cm", "ci", "test", "t", "copy", "c", "cp"}
+_COMMANDS_WITH_DIR_OPT = {
+    "apply", "a", "revert", "r", "commit", "cm", "ci", "test", "t", "copy", "c", "cp",
+    *EXPLORE_COMMAND_NAMES,
+}
 _BLOAT_VALUE_OPTS = {"-l", "--max-lines", "-c", "-C", "--max-chars", "-n", "--top", "--limit", "-e", "--exclude"}
-_PASS_THROUGH_SUBCOMMANDS = {"copy", "c", "cp", "test", "t", "bloat", "b", "size", "docs", "d"}
+_PASS_THROUGH_SUBCOMMANDS = {
+    "copy", "c", "cp", "test", "t", "bloat", "b", "size", "docs", "d",
+    *EXPLORE_COMMAND_NAMES,
+}
 _BLOCKED_IN_SESSION_SUBCOMMANDS = {"revert", "r", "commit", "cm", "ci"}
 
 
@@ -66,9 +73,11 @@ def _inject_project_root_if_needed(tokens: List[str], project_root: Path) -> Lis
         return tokens
     cmd = tokens[0]
     if cmd in _COMMANDS_WITH_DIR_OPT:
-        if any(t == "--dir" or t.startswith("--dir=") for t in tokens[1:]):
+        rest = tokens[1:]
+        head = rest[: rest.index("--")] if "--" in rest else rest
+        if any(t == "--dir" or t.startswith("--dir=") for t in head):
             return tokens
-        return [cmd, "--dir", str(project_root)] + tokens[1:]
+        return [cmd, "--dir", str(project_root)] + rest
     if cmd in ("bloat", "b", "size"):
         i = 1
         has_pos = False

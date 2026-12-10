@@ -1,9 +1,17 @@
-"""Module: @role: 肥大化検査(bloat)・テスト実行(test)・HTML抽出(docs)・監視(watch)・通常同期(sync)サブコマンドのハンドラを担当する。"""
+"""Module: @role: 肥大化検査(bloat)・テスト実行(test)・HTML抽出(docs)・監視(watch)・通常同期(sync)・探索系コマンド再エクスポートを担当する。"""
 import argparse
 import sys
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Set, Tuple
 
+from .cli_explore import (
+    EXPLORE_COMMAND_NAMES as EXPLORE_COMMAND_NAMES,
+    handle_deps_command as handle_deps_command,
+    handle_explore_command as handle_explore_command,
+    handle_find_command as handle_find_command,
+    handle_outline_command as handle_outline_command,
+    handle_refs_command as handle_refs_command,
+)
 from .cli_parser import process_comma_separated_args
 from .cli_sync import resolve_output_dir, run_sync
 from .cli_version import (

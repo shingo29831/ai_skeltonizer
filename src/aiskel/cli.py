@@ -53,6 +53,12 @@ from .cli_copy import (
     handle_copy_parse_failure,
     is_copy_invocation,
 )
+from .cli_explore import (
+    EXPLORE_COMMAND_NAMES,
+    execute_explore_command,
+    handle_explore_parse_failure,
+    is_explore_invocation,
+)
 from .cli_listen import handle_listen_command
 from .cli_start import handle_start_command
 from .cli_parser import (
@@ -83,6 +89,7 @@ _PASTE_RETRY_DELAYS = PASTE_RETRY_DELAYS
 _KNOWN_NON_COPY_SUBCOMMANDS = KNOWN_NON_COPY_SUBCOMMANDS
 _TeeStderr = TeeStderr
 _is_copy_invocation = is_copy_invocation
+_is_explore_invocation = is_explore_invocation
 
 def _focus_and_paste_clipboard(
     *,
@@ -137,6 +144,37 @@ def _execute_copy_command(
         paste_fn=_focus_and_paste_clipboard,
     )
 
+def _handle_explore_parse_failure(
+    raw_args: Sequence[str],
+    stderr_text: str,
+    exit_code: int,
+    *,
+    focus_browser: bool,
+    allowed_title_keywords: Optional[Sequence[str]],
+) -> CopyCommandResult:
+    return handle_explore_parse_failure(
+        raw_args,
+        stderr_text,
+        exit_code,
+        focus_browser=focus_browser,
+        allowed_title_keywords=allowed_title_keywords,
+        clipboard_writer=set_clipboard_text,
+        paste_fn=_focus_and_paste_clipboard,
+    )
+
+def _execute_explore_command(
+    parsed_args,
+    focus_browser: bool = True,
+    allowed_title_keywords: Optional[Sequence[str]] = None,
+) -> CopyCommandResult:
+    return execute_explore_command(
+        parsed_args,
+        focus_browser=focus_browser,
+        allowed_title_keywords=allowed_title_keywords,
+        token_estimator=estimate_tokens,
+        clipboard_writer=set_clipboard_text,
+        paste_fn=_focus_and_paste_clipboard,
+    )
 
 def run_structured_command(
     args: Optional[List[str]] = None,
@@ -144,13 +182,14 @@ def run_structured_command(
     focus_browser: bool = True,
     allowed_title_keywords: Optional[Sequence[str]] = None,
 ) -> CopyCommandResult:
-    """CLIコマンドを実行し、copy系コマンド時は貼り付け成否を含む構造化結果を返す。"""
+    """CLIコマンドを実行し、copy系・探索系コマンド時は貼り付け成否を含む構造化結果を返す。"""
     raw_args = list(args) if args is not None else sys.argv[1:]
     tee_stderr = _TeeStderr(sys.stderr)
     try:
         with contextlib.redirect_stderr(tee_stderr):
             parsed_args = parse_arguments(args)
-        is_copy_cmd = hasattr(parsed_args, "command") and parsed_args.command in ("copy", "c", "cp")
+        cmd = getattr(parsed_args, "command", None)
+        is_copy_cmd = cmd in ("copy", "c", "cp")
         copy_specs = parsed_args.specs if is_copy_cmd else getattr(parsed_args, "copy", None)
         if copy_specs:
             project_root = (parsed_args.dir if is_copy_cmd else parsed_args.project_dir).resolve()
@@ -158,6 +197,12 @@ def run_structured_command(
                 parsed_args,
                 copy_specs=copy_specs,
                 project_root=project_root,
+                focus_browser=focus_browser,
+                allowed_title_keywords=allowed_title_keywords,
+            )
+        if cmd in EXPLORE_COMMAND_NAMES:
+            return _execute_explore_command(
+                parsed_args,
                 focus_browser=focus_browser,
                 allowed_title_keywords=allowed_title_keywords,
             )
@@ -171,12 +216,19 @@ def run_structured_command(
                 focus_browser=focus_browser,
                 allowed_title_keywords=allowed_title_keywords,
             )
+        if exit_code != 0 and _is_explore_invocation(raw_args):
+            return _handle_explore_parse_failure(
+                raw_args,
+                tee_stderr.getvalue(),
+                exit_code,
+                focus_browser=focus_browser,
+                allowed_title_keywords=allowed_title_keywords,
+            )
         raise
     except Exception as e:
         print(f"\n致命的なエラーが発生しました: {e}\n{traceback.format_exc()}", file=sys.stderr)
         return CopyCommandResult(exit_code=1, pasted=False, paste_reason=str(e), error_message=str(e))
     return CopyCommandResult(exit_code=main(args), pasted=False)
-
 
 def main(args: Optional[List[str]] = None) -> int:
     raw_args = list(args) if args is not None else sys.argv[1:]
@@ -189,6 +241,14 @@ def main(args: Optional[List[str]] = None) -> int:
             exit_code = int(e.code) if isinstance(e.code, int) else 1
             if exit_code != 0 and _is_copy_invocation(raw_args):
                 return _handle_copy_parse_failure(
+                    raw_args,
+                    tee_stderr.getvalue(),
+                    exit_code,
+                    focus_browser=True,
+                    allowed_title_keywords=None,
+                ).exit_code
+            if exit_code != 0 and _is_explore_invocation(raw_args):
+                return _handle_explore_parse_failure(
                     raw_args,
                     tee_stderr.getvalue(),
                     exit_code,
@@ -223,6 +283,9 @@ def main(args: Optional[List[str]] = None) -> int:
                 project_root=project_root,
                 focus_browser=True,
             ).exit_code
+
+        if cmd in EXPLORE_COMMAND_NAMES:
+            return _execute_explore_command(parsed_args, focus_browser=True).exit_code
 
         if cmd in ("scope", "sc"):
             return handle_scope_command(

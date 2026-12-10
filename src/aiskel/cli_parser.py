@@ -31,6 +31,8 @@ def _add_root_arguments(target_parser: argparse.ArgumentParser) -> None:
     target_parser.add_argument("-g", "--git-diff", "--git-dif", "--diff", dest="git_diff", action="store_true", help="Gitの差分から、変更されたファイルとそれに直接依存するファイルのみを抽出する")
     target_parser.add_argument("-c", "--copy", nargs="+", metavar="SPEC", help="指定したファイルや関数・クラスのコードをクリップボードにコピーします")
     target_parser.add_argument("-d", "--deps", "--dependencies", action="store_true", help="コピー時に参照している依存ノードも自動で一緒にコピーします")
+    target_parser.add_argument("--stdout", action="store_true", help="コピー対象コードをクリップボードへ保存せず標準出力へ出力します")
+    target_parser.add_argument("--no-clipboard", action="store_true", help="クリップボードへの自動コピーをスキップし、標準出力へ出力します")
     target_parser.add_argument("--no-focus", action="store_true", help="コピー後にデフォルトブラウザを最前面に表示する処理をスキップします")
     target_parser.add_argument("--no-paste", action="store_true", help="ブラウザ最前面化後のプロンプト入力欄への自動貼り付けをスキップします")
     target_parser.add_argument("--no-error-clipboard", action="store_true", help="コード抽出失敗時にエラー詳細でクリップボードを上書きする処理をスキップします")

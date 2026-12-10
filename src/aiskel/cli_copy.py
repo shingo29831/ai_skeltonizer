@@ -19,6 +19,7 @@ KNOWN_NON_COPY_SUBCOMMANDS = frozenset({
     "move", "mv", "rename",
     "version", "ver", "v", "version-down", "vdown", "rollback",
     "test", "t", "bloat", "b", "size", "docs", "d", "scope", "sc", "watch", "w", "listen", "l", "start", "s",
+    "deps", "find", "refs", "outline",
 })
 
 class TeeStderr:
@@ -57,6 +58,7 @@ class CopyCommandResult:
     copied_chars: int = 0
     error_message: str = ""
     clipboard_text: str = ""
+    output_text: str = ""
 
 def _call_paste_fn_safe(paste_fn: Callable[..., Tuple[bool, str]], **kwargs: Any) -> Tuple[bool, str]:
     """既存テストモック等のシグネチャ差異を吸収して貼り付け関数を呼び出す。"""
@@ -157,17 +159,25 @@ def focus_and_paste_clipboard(
         return False, paste_res.reason
     return False, ""
 
+def _tokens_before_double_dash(raw_args: Sequence[str]) -> Sequence[str]:
+    try:
+        idx = list(raw_args).index("--")
+        return raw_args[:idx]
+    except ValueError:
+        return raw_args
+
 def is_copy_invocation(raw_args: Sequence[str]) -> bool:
     """生のCLI引数群がcopyサブコマンドまたは--copyオプション指定かを判定する。"""
     if not raw_args:
         return False
-    if any(tok in ("-h", "--help") for tok in raw_args):
+    head_tokens = _tokens_before_double_dash(raw_args)
+    if any(tok in ("-h", "--help") for tok in head_tokens):
         return False
     if raw_args[0] in ("copy", "c", "cp"):
         return True
     if raw_args[0] in KNOWN_NON_COPY_SUBCOMMANDS:
         return False
-    return any(tok in ("-c", "--copy") for tok in raw_args)
+    return any(tok in ("-c", "--copy") for tok in head_tokens)
 
 def handle_copy_parse_failure(
     raw_args: Sequence[str],
@@ -190,9 +200,10 @@ def handle_copy_parse_failure(
         f"失敗原因: {detail}\n\n"
         f"上記エラーを解消するための正しい aiskel c コマンド（オプションや対象指定）を提示してください。"
     )
-    no_error_clipboard = "--no-error-clipboard" in raw_args
-    no_focus = "--no-focus" in raw_args
-    no_paste = "--no-paste" in raw_args
+    head_tokens = _tokens_before_double_dash(raw_args)
+    no_error_clipboard = any(tok in ("--no-error-clipboard", "--stdout", "--no-clipboard") for tok in head_tokens)
+    no_focus = "--no-focus" in head_tokens
+    no_paste = "--no-paste" in head_tokens
 
     copied_ok = False
     pasted = False
@@ -242,12 +253,23 @@ def execute_copy_command(
     paster = paste_fn or focus_and_paste_clipboard
     max_chars = parsed_args.max_chars
     with_deps = getattr(parsed_args, "deps", False)
+    use_stdout = bool(getattr(parsed_args, "stdout", False) or getattr(parsed_args, "no_clipboard", False))
     no_focus = getattr(parsed_args, "no_focus", False)
     no_paste = getattr(parsed_args, "no_paste", False)
     try:
         formatted_text, est_tokens, item_count = extractor(
             copy_specs, project_root, max_chars=max_chars, with_deps=with_deps
         )
+        if use_stdout:
+            print(formatted_text)
+            return CopyCommandResult(
+                exit_code=0,
+                pasted=False,
+                paste_reason="",
+                copied_chars=0,
+                clipboard_text="",
+                output_text=formatted_text,
+            )
         writer(formatted_text)
         deps_note = " (依存ノード自動解決含む)" if with_deps else ""
         print(f"📋 クリップボードに {item_count} 件のコード{deps_note}をコピーしました。")
@@ -270,8 +292,9 @@ def execute_copy_command(
             paste_reason=paste_reason,
             copied_chars=len(formatted_text),
             clipboard_text=formatted_text,
+            output_text=formatted_text,
         )
-    except (ValueError, FileNotFoundError, KeyError, RuntimeError, OSError) as e:
+    except (ValueError, FileNotFoundError, KeyError, RuntimeError, OSError, NotImplementedError) as e:
         print(f"✖ コピー失敗: {e}", file=sys.stderr)
         cmd_flag = "-d " if with_deps else ""
         specs_str = " ".join(copy_specs)
@@ -285,7 +308,7 @@ def execute_copy_command(
         copied_ok = False
         pasted = False
         paste_reason = ""
-        if not getattr(parsed_args, "no_error_clipboard", False):
+        if not use_stdout and not getattr(parsed_args, "no_error_clipboard", False):
             try:
                 writer(error_report)
                 copied_ok = True
