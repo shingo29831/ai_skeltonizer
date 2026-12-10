@@ -39,6 +39,8 @@ from .aistudio_bridge_types import (
     resolve_bridge_mode,
     resolve_bridge_organize_options,
 )
+from .aistudio_bridge_handler_get import handle_bridge_get_request
+from .aistudio_bridge_handler_post import handle_bridge_post_request
 
 def _handle_get_root(handler: Any) -> None:
     accept = (handler.headers.get("Accept") or "").lower()
@@ -585,3 +587,11 @@ def handle_bridge_post_request(
     except Exception as e:
         print(f"✖ ブリッジ実行中に予期しないエラーが発生しました: {e}", file=sys.stderr, flush=True)
         handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
+
+
+"""Module: @role: ローカルブリッジHTTPサーバーのGETおよびPOST各APIエンドポイント処理の公開ファサードを提供する。"""
+
+__all__ = [
+    "handle_bridge_get_request",
+    "handle_bridge_post_request",
+]

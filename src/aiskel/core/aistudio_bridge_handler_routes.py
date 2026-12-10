@@ -1,8 +1,11 @@
 """Module: @role: ローカルブリッジHTTPサーバーのルート定義・案内HTMLおよび実行・復旧状態取得補助を提供する。"""
+import sys
+from http import HTTPStatus
 from typing import Any, Dict, Tuple
 
 from .aistudio_bridge_payloads import (
     resolve_bridge_auto_version_status,
+    resolve_bridge_interrupted_task_status,
     resolve_bridge_mode_status,
 )
 
@@ -95,6 +98,9 @@ def build_landing_info_payload() -> Dict[str, object]:
             "tasks_consume_open": "/api/tasks/consume_open",
             "tasks_clear": "/api/tasks/clear",
             "tasks_no_patch": "/api/tasks/no_patch",
+            "tasks_interrupted": "/api/tasks/interrupted",
+            "tasks_interrupted_resume": "/api/tasks/interrupted/resume",
+            "tasks_interrupted_discard": "/api/tasks/interrupted/discard",
             "recovery": "/api/recovery",
             "recovery_report": "/api/recovery/report",
             "recovery_action": "/api/recovery/action",
@@ -152,3 +158,54 @@ def get_bridge_auto_version_status(
 ) -> Dict[str, object]:
     """ブリッジから現在の自動バージョン管理設定および現在バージョン情報を取得する。"""
     return resolve_bridge_auto_version_status(bridge, use_git_cache=use_git_cache)
+
+def get_bridge_interrupted_task_status(bridge: Any) -> Dict[str, object]:
+    """ブリッジから非実行時の中断タスク検知状態を取得する。"""
+    return resolve_bridge_interrupted_task_status(bridge)
+
+def handle_get_interrupted_task(handler: Any, bridge: Any) -> None:
+    """GET /api/tasks/interrupted を処理して現在の中断タスク検知状態を返す。"""
+    if not handler.verify_access():
+        return
+    status = get_bridge_interrupted_task_status(bridge)
+    handler.send_json(int(HTTPStatus.OK), {"ok": True, **status})
+
+def handle_post_interrupted_task_resume(handler: Any, bridge: Any) -> None:
+    """POST /api/tasks/interrupted/resume を処理して中断タスクを復帰する。"""
+    if not handler.verify_access():
+        return
+    payload = handler.read_json_body(allow_empty=True)
+    if payload is None:
+        return
+    try:
+        dispatch_fn = getattr(bridge, "_dispatch_interrupted_task_resume_payload", None)
+        if callable(dispatch_fn):
+            status_code, body = dispatch_fn(payload)
+        else:
+            from .aistudio_bridge_handoff_interrupted import resume_interrupted_task
+
+            status_code, body = resume_interrupted_task(bridge, payload)
+        handler.send_json(status_code, body)
+    except Exception as e:
+        print(f"✖ 中断タスク復帰処理中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+        handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
+
+def handle_post_interrupted_task_discard(handler: Any, bridge: Any) -> None:
+    """POST /api/tasks/interrupted/discard を処理して中断タスク削除とロールバックを行う。"""
+    if not handler.verify_access():
+        return
+    payload = handler.read_json_body(allow_empty=True)
+    if payload is None:
+        return
+    try:
+        dispatch_fn = getattr(bridge, "_dispatch_interrupted_task_discard_payload", None)
+        if callable(dispatch_fn):
+            status_code, body = dispatch_fn(payload)
+        else:
+            from .aistudio_bridge_handoff_interrupted import discard_interrupted_task
+
+            status_code, body = discard_interrupted_task(bridge, payload)
+        handler.send_json(status_code, body)
+    except Exception as e:
+        print(f"✖ 中断タスク削除・ロールバック処理中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+        handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})

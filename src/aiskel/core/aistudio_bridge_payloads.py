@@ -332,6 +332,38 @@ def resolve_bridge_organize_options(bridge: Any) -> Optional[OrganizeOptions]:
             return val
     return None
 
+def resolve_bridge_interrupted_task_status(bridge: Any) -> Dict[str, object]:
+    """タスクおよびコマンド非実行時にのみ中断タスク検知結果辞書を安全に取得する。"""
+    exec_getter = getattr(bridge, "get_execution_status", None)
+    if callable(exec_getter):
+        exec_status = exec_getter()
+        if isinstance(exec_status, dict) and exec_status.get("running") is True:
+            return {"has_interrupted_task": False, "interrupted_task": None}
+    binding_manager = getattr(bridge, "_binding_manager", None)
+    bm_exec_getter = getattr(binding_manager, "get_execution_status", None)
+    if callable(bm_exec_getter):
+        exec_status = bm_exec_getter()
+        if isinstance(exec_status, dict) and exec_status.get("running") is True:
+            return {"has_interrupted_task": False, "interrupted_task": None}
+
+    status_getter = getattr(bridge, "get_interrupted_task_status", None)
+    if callable(status_getter):
+        raw = status_getter()
+    else:
+        # 循環インポート回避のため遅延参照する
+        from .aistudio_bridge_handoff_interrupted import get_interrupted_task_status
+
+        raw = get_interrupted_task_status(bridge)
+
+    if isinstance(raw, dict) and raw.get("has_interrupted_task") is True:
+        task_info = raw.get("interrupted_task")
+        if isinstance(task_info, dict):
+            return {
+                "has_interrupted_task": True,
+                "interrupted_task": task_info,
+            }
+    return {"has_interrupted_task": False, "interrupted_task": None}
+
 def extract_organize_options_payload(
     payload: Mapping[str, object],
     *,
