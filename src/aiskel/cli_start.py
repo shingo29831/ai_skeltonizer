@@ -5,7 +5,7 @@ import sys
 import threading
 import webbrowser
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from .cli_parser import process_comma_separated_args
 from .cli_start_browser import (
@@ -43,7 +43,7 @@ from .config import load_bundle_filename_from_meta
 from .core.aistudio_bridge import MAX_PATCH_HANDOFF_MAX_TABS, run_bridge_server
 from .core.aistudio_extension import DEFAULT_BRIDGE_HOST, DEFAULT_BRIDGE_PORT
 from .core.browser_focus import focus_browser_target, focus_default_browser, focus_default_browser_target
-from .core.browser_paste import PasteResult, paste_to_browser_prompt
+from .core.browser_paste import PasteResult, paste_to_browser_prompt, try_paste_via_bridge
 from .core.browser_tab_reuse import focus_existing_empty_chat_tab
 from .core.browser_tab_reuse.types import is_new_chat_target_url
 from .core.clipboard import set_clipboard_text
@@ -110,6 +110,7 @@ def handle_start_command(
     paste_timeout_sec: float = DEFAULT_PASTE_TIMEOUT_SEC,
     existing_tab_focuser: Optional[Callable[..., Optional[Union[bool, int, str]]]] = None,
     on_run_structured: Optional[Callable[..., Any]] = None,
+    bridge_paster: Optional[Callable[[str], Tuple[bool, str]]] = None,
 ) -> int:
     """プロジェクト同期・バンドルコピー・既存空タブ再利用・AI Studio監視ブリッジ待機を一括開始する。"""
     launch_cwd: Path = Path.cwd().resolve()
@@ -154,6 +155,7 @@ def handle_start_command(
         bundle_path = _resolve_existing_bundle_path(project_root, output_dir)
 
     copied_bundle = False
+    copied_text_holder: List[str] = []
     two_stage_override = getattr(parsed_args, "two_stage", None)
     mode_arg = getattr(parsed_args, "mode", None)
     is_slide_mode = (
@@ -162,7 +164,13 @@ def handle_start_command(
         else load_default_mode_from_meta(project_root, output_dir) == AppMode.SLIDE.value
     )
     if not no_clipboard:
-        writer = clipboard_writer or set_clipboard_text
+        base_writer = clipboard_writer or set_clipboard_text
+
+        def _capturing_writer(text: str) -> None:
+            base_writer(text)
+            copied_text_holder.append(text)
+
+        writer = _capturing_writer
         has_manual_scope = bool(
             getattr(parsed_args, "focus", [])
             or getattr(parsed_args, "git_diff", False)
@@ -240,6 +248,28 @@ def handle_start_command(
         focus_default_browser is not _ORIG_FOCUS_DEFAULT_BROWSER
         or focus_default_browser_target is not _ORIG_FOCUS_DEFAULT_BROWSER_TARGET
     )
+    bridge_host = getattr(parsed_args, "host", DEFAULT_BRIDGE_HOST)
+    bridge_token = getattr(parsed_args, "token", None)
+    can_use_default_bridge_paster = (
+        prompt_paster is None
+        and existing_tab_focuser is None
+        and browser_opener is None
+        and browser_focuser is None
+        and not has_custom_focus_monkeypatch
+    )
+    effective_bridge_paster: Optional[Callable[[str], Tuple[bool, str]]] = bridge_paster
+    if effective_bridge_paster is None and can_use_default_bridge_paster:
+        # 登録済みセッション情報から接続先URL・トークンを解決するためhost/portは未指定にする
+        effective_bridge_paster = lambda text: try_paste_via_bridge(
+            text,
+            host=None,
+            port=None,
+            token=bridge_token,
+            project_root=project_root,
+            source="start",
+            interactive_only=False,
+        )
+    copied_text = copied_text_holder[-1] if copied_text_holder else None
     ready_config = StartBrowserReadyConfig(
         target_url=target_url,
         should_focus_on_start=should_focus_on_start,
@@ -262,6 +292,8 @@ def handle_start_command(
         window_refocuser=focus_browser_target,
         interactive_checker=is_interactive_environment,
         paste_retry_fn=_paste_with_retry,
+        copied_text=copied_text,
+        bridge_paste_fn=effective_bridge_paster,
     )
 
     def _on_bridge_ready(stop_event: threading.Event) -> None:
@@ -273,9 +305,9 @@ def handle_start_command(
     bridge_kwargs: Dict[str, Any] = {
         "project_root": project_root,
         "on_run_command": on_run_command,
-        "host": getattr(parsed_args, "host", DEFAULT_BRIDGE_HOST),
+        "host": bridge_host,
         "port": port,
-        "explicit_token": getattr(parsed_args, "token", None),
+        "explicit_token": bridge_token,
         "extension_dir_arg": getattr(parsed_args, "extension_dir", None),
         "no_focus": bridge_no_focus,
         "no_paste": bridge_no_paste,

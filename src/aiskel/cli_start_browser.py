@@ -200,11 +200,26 @@ class StartBrowserReadyConfig:
     window_refocuser: Callable[..., Optional[Union[int, str]]] = focus_browser_target
     interactive_checker: Callable[[], bool] = is_interactive_environment
     paste_retry_fn: Callable[..., PasteResult] = paste_with_retry
+    copied_text: Optional[str] = None
+    bridge_paste_fn: Optional[Callable[[str], Tuple[bool, str]]] = None
 
 def execute_start_browser_ready(stop_event: threading.Event, config: StartBrowserReadyConfig) -> None:
     """ブリッジ起動完了後に既存の空チャットタブを再利用し、必要に応じて自動貼り付けを行う。"""
     if stop_event.is_set():
         return
+
+    # 紐づけ済みタブがあればフォーカスを奪わず拡張機能経由で自動入力を優先試行する
+    if config.paste_requested_on_start and config.copied_text and config.bridge_paste_fn is not None:
+        try:
+            delegated, _ = config.bridge_paste_fn(config.copied_text)
+            if stop_event.is_set():
+                return
+            if delegated:
+                print("📝 紐づけ済みタブへ拡張機能経由で自動入力を送信しました。", flush=True)
+                return
+        except Exception:
+            if stop_event.is_set():
+                return
 
     if not config.should_focus_on_start:
         if config.paste_requested_on_start and config.supported_paste_url and (config.no_focus or config.no_start_focus):
