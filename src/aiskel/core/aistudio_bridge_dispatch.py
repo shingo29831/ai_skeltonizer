@@ -413,9 +413,6 @@ class BridgeServerDispatchMixin(BridgeServerJobDispatchMixin):
         changed, info = self._binding_manager.unbind(tab_id=tab_id)
         return changed, self._enrich_binding_info(info)
 
-    def _normalize_incoming_commands(self, payload: Dict[str, object]) -> List[str]:
-        return normalize_incoming_commands(payload)
-
     def handle_execute_payload(self, payload: Dict[str, object]) -> Tuple[int, BridgeExecutionResult]:
         """受信JSONペイロードを検証し、安全なaiskel cコマンドを排他実行する。"""
         return handle_execute_command(self, payload)

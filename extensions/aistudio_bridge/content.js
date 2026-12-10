@@ -12689,11 +12689,9 @@
         const cleanCombined = String(combinedText || '').trim();
         const cleanPrompt = String(promptText || '').trim();
         if (!cleanCombined || !activeInput) {
-          if (usedFallbackWarning) {
-            const suffix = errDetail ? (': ' + errDetail) : '';
-            showToast('aiskel 要約・プロンプトの取得に失敗したためそのまま送信します' + suffix, true);
-          }
-          submitNow(submitBtn);
+          const suffix = errDetail ? (': ' + errDetail) : '';
+          showToast('aiskel 要約・プロンプトの取得に失敗したため送信を中止しました' + suffix, true);
+          abortFlow();
           return;
         }
         // 非同期取得中に切断・未紐づけ化した場合は挿入せず元の送信のみ通す
@@ -12752,8 +12750,8 @@
           nextValue = prependSummaryPromptAtTop(activeInput, textToInsert);
         }
         if (!nextValue) {
-          showToast('aiskel 要約・プロンプトの挿入に失敗したためそのまま送信します', true);
-          submitNow(submitBtn);
+          showToast('aiskel 要約・プロンプトの挿入に失敗したため送信を中止しました', true);
+          abortFlow();
           return;
         }
         // ポリシー差し替えのみの場合は既存スレッドの種別（分割/レビュー等）を上書きしない
@@ -12808,15 +12806,8 @@
     };
 
     const isSlideModeNow = typeof bindingState !== 'undefined' && bindingState && bindingState.currentMode === 'slide';
+    // エラー発生時はキャッシュ送信せず明示的に送信を中止する
     const proceedWithCachedFallback = (errDetail) => {
-      const cached = typeof getCachedSummaryPromptIfValid === 'function' ? getCachedSummaryPromptIfValid() : null;
-      if (cached && cached.combinedText) {
-        const inferredPattern = isSlideModeNow || cached.appMode === 'slide'
-          ? 'slide'
-          : (hasSpecializedAiskelPromptInText(cached.promptText || cached.combinedText) ? 'discovery' : 'default');
-        proceedWithSummaryPrompt(cached.combinedText, cached.promptText || '', false, '', inferredPattern);
-        return;
-      }
       proceedWithSummaryPrompt('', '', true, errDetail, '');
     };
 
