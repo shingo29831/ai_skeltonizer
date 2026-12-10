@@ -1,3 +1,25 @@
+  function recordAutoRunAttemptCount(ctxSnapshot) {
+    if (!ctxSnapshot || ctxSnapshot.autoRunCounted) return;
+    ctxSnapshot.prevAutoRunCommandKey = lastAutoRunCommandKey;
+    ctxSnapshot.autoRunCounted = true;
+    consecutiveAutoRuns += 1;
+    lastAutoRunCommandKey = ctxSnapshot.commandsKey;
+  }
+
+  function rollbackFailedAutoRunCount(ctxSnapshot) {
+    if (!ctxSnapshot || !ctxSnapshot.autoRunCounted) return;
+    // 送信失敗を連続送信成功と誤カウントして次回自動送信が解除されるのを防ぐ
+    ctxSnapshot.autoRunCounted = false;
+    if (consecutiveAutoRuns > 0) {
+      consecutiveAutoRuns -= 1;
+    }
+    if (lastAutoRunCommandKey === ctxSnapshot.commandsKey) {
+      lastAutoRunCommandKey = typeof ctxSnapshot.prevAutoRunCommandKey === 'string'
+        ? ctxSnapshot.prevAutoRunCommandKey
+        : '';
+    }
+  }
+
   function tryGeminiEnterFallback(ctxSnapshot, reasonPrefix) {
     if (!isMonitoringActive()) {
       clearAutoRunTimer();
@@ -6,6 +28,7 @@
     }
     const readiness = typeof getPageAuthReadinessState === 'function' ? getPageAuthReadinessState() : null;
     if (readiness && hasBlockingAuthOrInitReadiness(readiness)) {
+      rollbackFailedAutoRunCount(ctxSnapshot);
       if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
       reportBridgeError(
         'aiskel 自動Run送信中止',
@@ -15,6 +38,7 @@
     }
     if (!(ctxSnapshot && ctxSnapshot.allowBackgroundDomSubmit)) {
       if (!document.hasFocus() || document.visibilityState !== 'visible') {
+        rollbackFailedAutoRunCount(ctxSnapshot);
         if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
         reportBridgeError('aiskel 自動送信中止', 'タブが非アクティブのためEnter送信フォールバックを中止しました。');
         return;
@@ -26,6 +50,7 @@
         executeNativeCtrlEnterFallback(ctxSnapshot, reasonPrefix + '\n入力欄未検出のためOS送信へフォールバック');
         return;
       }
+      rollbackFailedAutoRunCount(ctxSnapshot);
       if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
       reportBridgeError(
         'aiskel 自動Run送信エラー',
@@ -70,6 +95,7 @@
       }
       inputEl.dispatchEvent(new KeyboardEvent('keyup', keyInit));
     } catch (err) {
+      rollbackFailedAutoRunCount(ctxSnapshot);
       if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
       reportBridgeError(
         'aiskel 自動Run送信エラー',
@@ -90,6 +116,7 @@
           executeNativeCtrlEnterFallback(ctxSnapshot, reasonPrefix + '\nDOM Enter送信後に推論開始を検出できなかったためOS送信へフォールバック');
           return;
         }
+        rollbackFailedAutoRunCount(ctxSnapshot);
         if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
         reportBridgeError(
           'aiskel 自動Run送信エラー',
@@ -109,6 +136,7 @@
     }
     const inputEl = findAutoRunPromptInputElement();
     if (!inputEl) {
+      rollbackFailedAutoRunCount(ctxSnapshot);
       if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
       reportBridgeError(
         'aiskel 自動Run送信エラー',
@@ -154,6 +182,7 @@
       }
       inputEl.dispatchEvent(new KeyboardEvent('keyup', keyInit));
     } catch (err) {
+      rollbackFailedAutoRunCount(ctxSnapshot);
       if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
       reportBridgeError(
         'aiskel 自動Run送信エラー',
@@ -170,6 +199,7 @@
         return;
       }
       if (!hasRunStartedForContext(ctxSnapshot)) {
+        rollbackFailedAutoRunCount(ctxSnapshot);
         if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
         reportBridgeError(
           'aiskel 自動Run送信エラー',
@@ -189,6 +219,7 @@
     }
     const readiness = typeof getPageAuthReadinessState === 'function' ? getPageAuthReadinessState() : null;
     if (readiness && hasBlockingAuthOrInitReadiness(readiness)) {
+      rollbackFailedAutoRunCount(ctxSnapshot);
       if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
       reportBridgeError(
         'aiskel 自動Run送信中止',
@@ -202,6 +233,7 @@
         tryAiStudioDomShortcutFallback(ctxSnapshot, reasonPrefix);
         return;
       }
+      rollbackFailedAutoRunCount(ctxSnapshot);
       if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
       reportBridgeError(
         'aiskel 自動Run送信エラー',
@@ -214,6 +246,7 @@
         tryAiStudioDomShortcutFallback(ctxSnapshot, reasonPrefix);
         return;
       }
+      rollbackFailedAutoRunCount(ctxSnapshot);
       if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
       reportBridgeError('aiskel 自動送信中止', 'タブが非アクティブのためCtrl+Enterフォールバックを中止しました。');
       return;
@@ -242,6 +275,7 @@
         }
         if (!ok) {
           osTriggerRunInFlight = false;
+          rollbackFailedAutoRunCount(ctxSnapshot);
           if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
           reportBridgeError(
             'aiskel 自動Run送信エラー',
@@ -260,6 +294,7 @@
             return;
           }
           if (!hasRunStartedForContext(ctxSnapshot)) {
+            rollbackFailedAutoRunCount(ctxSnapshot);
             if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
             reportBridgeError(
               'aiskel 自動Run送信エラー',
@@ -375,8 +410,7 @@
         return;
       }
       clearAutoRunTimer();
-      consecutiveAutoRuns += 1;
-      lastAutoRunCommandKey = ctxSnapshot.commandsKey;
+      recordAutoRunAttemptCount(ctxSnapshot);
       tryAutoRunSubmitFallback(
         ctxSnapshot,
         isGemini ? '送信ボタンがクリック可能になりませんでした' : 'Runボタンがクリック可能になりませんでした'
@@ -384,8 +418,7 @@
       return;
     }
     clearAutoRunTimer();
-    consecutiveAutoRuns += 1;
-    lastAutoRunCommandKey = ctxSnapshot.commandsKey;
+    recordAutoRunAttemptCount(ctxSnapshot);
     if (typeof markSubmitPending === 'function') {
       markSubmitPending();
     }
@@ -408,12 +441,30 @@
       }
       const postClickReadiness = typeof getPageAuthReadinessState === 'function' ? getPageAuthReadinessState() : null;
       if (postClickReadiness && hasBlockingAuthOrInitReadiness(postClickReadiness, { allowUnreadyComposer: true })) {
+        rollbackFailedAutoRunCount(ctxSnapshot);
         if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
         const errTitle = postClickReadiness.hasAuthError ? 'aiskel 自動Run送信エラー' : 'aiskel 自動Run送信中止';
         const errPrefix = postClickReadiness.hasAuthError
           ? '送信直後に未認証または権限エラーを検出しました: '
           : '送信直後にページ初期化または認証未完了状態を検出しました: ';
         reportBridgeError(errTitle, errPrefix + describeReadinessBlockReason(postClickReadiness));
+        return;
+      }
+      // クリック抜け時にチャット欄へテキストが残存し送信可能なら1回だけ再クリックで救済する
+      const retryTarget = resolveAutoRunButtonTarget();
+      const retrySnap = getAutoRunPromptInputSnapshot(retryTarget.runBtn);
+      if (
+        (ctxSnapshot.buttonClickRetryCount || 0) < 1 &&
+        retrySnap &&
+        retrySnap.hasContent &&
+        !retrySnap.isAttachmentLoading &&
+        retryTarget.runBtn &&
+        retryTarget.runHost &&
+        isAutoRunButtonSendable(retryTarget.runBtn, retryTarget.runHost, retryTarget.isGemini)
+      ) {
+        ctxSnapshot.buttonClickRetryCount = (ctxSnapshot.buttonClickRetryCount || 0) + 1;
+        rollbackFailedAutoRunCount(ctxSnapshot);
+        submitAutoRunWithButton(ctxSnapshot, retryTarget.runBtn);
         return;
       }
       const failReason = isGeminiAutoRunContext()

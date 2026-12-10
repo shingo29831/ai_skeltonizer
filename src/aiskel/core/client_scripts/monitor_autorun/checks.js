@@ -219,6 +219,16 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
     lastAutoRunDiagReason = '';
   }
 
+  function hasAiskelContextOutputInText(cleanText) {
+    if (!cleanText || cleanText.length < 16) return false;
+    return (
+      cleanText.indexOf('ファイルパス:') !== -1 ||
+      cleanText.indexOf('<ai_architecture_bundle') !== -1 ||
+      cleanText.indexOf('=== 前タスクからの引き継ぎ情報 ===') !== -1 ||
+      /^File:\s+\S+/m.test(cleanText)
+    );
+  }
+
   function isPasteReflectedForContext(ctxSnapshot, snap) {
     if (!ctxSnapshot || !snap || !snap.hasContent) return false;
     const cleanSnapText = stripAutoRunInvisibleChars(snap.text);
@@ -234,6 +244,11 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
     const textUpdated = cleanSnapText !== cleanBeforeText && hasTextContent;
     const chipUpdated = snap.chipSignature !== ctxSnapshot.chipSignatureBefore && (chipCount > chipCountBefore || hasChipContent);
     if (pasteDetected && (textUpdated || chipUpdated)) return true;
+    const stablePolls = typeof ctxSnapshot.stableContentPolls === 'number' ? ctxSnapshot.stableContentPolls : 0;
+    // 既存aiskel c出力がチャット欄に存在し複数回安定確認できた場合は未反映扱いにしない
+    if (hasTextContent && hasAiskelContextOutputInText(cleanSnapText) && stablePolls >= 2) {
+      return true;
+    }
     // 短文貼付・上書き貼付・同一テキスト再貼付も確実に自動送信へ繋ぐ
     if (ctxSnapshot.responsePasted) {
       if (pasteDetected && (hasTextContent || hasChipContent)) return true;
@@ -241,6 +256,8 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
       const wasEmptyBefore = !ctxSnapshot.hadContentBefore || (!cleanBeforeText && hasExplicitZeroChipsBefore);
       if (wasEmptyBefore && (hasTextContent || hasChipContent)) return true;
       if (chipUpdated || textUpdated) return true;
+      // 貼付済みフラグがあり複数回連続で入力内容が安定存在すれば同一テキスト再貼付でも反映済とする
+      if (stablePolls >= 2 && (hasTextContent || hasChipContent)) return true;
     }
     return false;
   }

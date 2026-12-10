@@ -95,7 +95,7 @@
     ) {
       return 'mic';
     }
-    if (fontIcon === 'send' || iconText === 'send') return 'send';
+    if (fontIcon === 'send' || fontIcon === 'arrow_upward' || iconText === 'send' || iconText === 'arrow_upward') return 'send';
     if (icon.matches && icon.matches('.send-button-icon, .send-icon')) return 'send';
     return '';
   }
@@ -151,7 +151,10 @@
       return true;
     }
     // .persistent-mic配下の送信・停止ボタンが親クラスだけで誤除外されるのを防止
-    if (el.matches && el.matches('button.send-button, [role="button"].send-button, [data-test-id="send-button"], .stop, .stop-button, [data-test-id="stop-button"]')) {
+    if (
+      (el.matches && el.matches('button.send-button, [role="button"].send-button, [data-test-id="send-button"], .stop, .stop-button, [data-test-id="stop-button"]')) ||
+      (el.closest && el.closest('[data-test-id="send-button-container"], .send-button-container, gem-icon-button.send-button'))
+    ) {
       return false;
     }
     if (el.matches && el.matches('.persistent-mic')) return true;

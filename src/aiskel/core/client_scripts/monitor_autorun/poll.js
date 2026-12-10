@@ -41,6 +41,9 @@
     const readiness = typeof getPageAuthReadinessState === 'function' ? getPageAuthReadinessState() : null;
     const { runBtn, runHost, isGemini } = resolveAutoRunButtonTarget();
     const snap = getAutoRunPromptInputSnapshot(runBtn);
+    const cleanSnapText = snap && typeof snap.text === 'string' ? stripAutoRunInvisibleChars(snap.text) : '';
+    const hasStableInput = Boolean(snap && snap.hasContent && (cleanSnapText.length > 0 || (typeof snap.chipCount === 'number' && snap.chipCount > 0)));
+    ctxSnapshot.stableContentPolls = hasStableInput ? ((ctxSnapshot.stableContentPolls || 0) + 1) : 0;
     const reflected = isPasteReflectedForContext(ctxSnapshot, snap);
     if (isGemini) {
       const needsSendButtonNudge = !runBtn || !runHost || (
@@ -267,8 +270,9 @@
       }
       const diag = lastAutoRunDiagReason || '貼り付け反映待ちがタイムアウトしました';
       const hasStopSignal = Boolean(runBtn && runHost && hasAutoRunStopSignal(runBtn, runHost));
+      const hasConfirmedInput = Boolean(reflected || (hasStableInput && ctxSnapshot.responsePasted));
       const allowFallback = Boolean(
-        reflected &&
+        hasConfirmedInput &&
         !snap.isAttachmentLoading &&
         !hasStopSignal &&
         !hasBlockingAuthOrInitReadiness(readiness)
@@ -276,8 +280,7 @@
       clearAutoRunTimer();
       // 認証・初期化未完了、停止表示中および添付処理未完了のタイムアウト時は強行送信を抑止
       if (allowFallback) {
-        consecutiveAutoRuns += 1;
-        lastAutoRunCommandKey = ctxSnapshot.commandsKey;
+        recordAutoRunAttemptCount(ctxSnapshot);
         tryAutoRunSubmitFallback(ctxSnapshot, diag);
       } else {
         reportBridgeError(
@@ -311,6 +314,9 @@
       dispatchCtx.geminiSendButtonNudged = false;
       dispatchCtx.aiStudioDisabledRunButtonPolls = 0;
       dispatchCtx.aiStudioRunButtonNudgeCount = 0;
+      dispatchCtx.stableContentPolls = 0;
+      dispatchCtx.buttonClickRetryCount = 0;
+      dispatchCtx.autoRunCounted = false;
       dispatchCtx.hardDeadline = Date.now() + effectiveTimeout + stableHoldMs + 1000;
     }
     pendingAutoRunContext = dispatchCtx;
