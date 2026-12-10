@@ -9,7 +9,6 @@ from ..prompt_constraints import OrganizeOptions
 from .aistudio_auto_version import attach_auto_version_to_response
 from .aistudio_bridge_handoff_apply import clear_recovery_stop_safe, record_recovery_stop_safe
 from .aistudio_bridge_handoff_resume import (
-    _resolve_auto_tab_limit,
     get_bridge_discovery_task_status,
     resume_discovery_task_handoff,
 )
