@@ -336,6 +336,7 @@
   };
 
   function resolveBridgePasteInputElement() {
+    let fallbackEditable = null;
     const directFinders = [
       typeof findAutoRunPromptInputElement === 'function' ? findAutoRunPromptInputElement : null,
       typeof findPromptInputElement === 'function' ? findPromptInputElement : null,
@@ -348,8 +349,13 @@
         const resolved = typeof resolvePromptEditableTarget === 'function'
           ? resolvePromptEditableTarget(found)
           : found;
-        if (resolved && resolved.isConnected && (typeof isElementVisible !== 'function' || isElementVisible(resolved))) {
+        if (!resolved || !resolved.isConnected) continue;
+        if (typeof isElementVisible !== 'function' || isElementVisible(resolved)) {
           return resolved;
+        }
+        // 非フォーカス・バックグラウンドタブ時のレイアウト未計算に備え接続済み要素を保持
+        if (!fallbackEditable) {
+          fallbackEditable = resolved;
         }
       } catch (_e) {}
     }
@@ -371,17 +377,20 @@
           if (node.closest && (node.closest('.ql-clipboard') || node.closest(excludedSelector))) continue;
           if (node.disabled || node.readOnly) continue;
           if (node.getAttribute && (node.getAttribute('aria-disabled') === 'true' || node.getAttribute('aria-readonly') === 'true')) continue;
-          if (typeof isElementVisible === 'function' && !isElementVisible(node)) continue;
           const resolved = typeof resolvePromptEditableTarget === 'function'
             ? resolvePromptEditableTarget(node)
             : node;
-          if (resolved && resolved.isConnected && (typeof isElementVisible !== 'function' || isElementVisible(resolved))) {
+          if (!resolved || !resolved.isConnected) continue;
+          if (typeof isElementVisible !== 'function' || isElementVisible(resolved)) {
             return resolved;
+          }
+          if (!fallbackEditable) {
+            fallbackEditable = resolved;
           }
         }
       } catch (_e) {}
     }
-    return null;
+    return fallbackEditable;
   }
 
   registerBindingAsyncListener('AISKEL_BRIDGE_PASTE', (msg, reply) => {

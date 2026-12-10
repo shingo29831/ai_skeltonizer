@@ -15,6 +15,9 @@
             }
             await syncReorganizeFromBridgeBinding(res, syncSeq);
             syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
+            if (res.connected && res.data && res.data.has_pending_paste && typeof drainPendingBridgePastes === 'function') {
+              drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || '');
+            }
             res.data = enrichBindingData(res.data, tabIdStr, res.connected);
             if (res.connected) {
               res.data.is_tab_active = Boolean(tab.active);
@@ -155,6 +158,9 @@
             }
           }
           const rawBindingData = res.data;
+          if (res.connected && rawBindingData && rawBindingData.has_pending_paste && typeof drainPendingBridgePastes === 'function') {
+            drainPendingBridgePastes(rawBindingData.pending_paste_tab_id || rawBindingData.tab_id || '');
+          }
           res.data = enrichBindingData(rawBindingData, tabIdStr, res.connected);
           if (res.connected) {
             res.data.is_tab_active = Boolean(tab.active);
