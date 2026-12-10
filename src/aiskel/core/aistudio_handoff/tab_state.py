@@ -1,10 +1,17 @@
 """Module: @role: 引き継ぎタブ単位の系譜・パッチ・モード・コンテキスト状態追跡ミックスインを提供する。"""
 import threading
 from collections import OrderedDict
-from typing import Dict, Optional, Set
+from typing import Dict, Optional, Set, Tuple, Union
 
 from ...prompt_constraints import OrganizeOptions
-from .types import MAX_TRACKED_AUTO_TABS
+from .types import (
+    MAX_TRACKED_AUTO_TABS,
+    HandoffSite,
+    infer_handoff_site_from_url,
+    normalize_handoff_site,
+    resolve_handoff_site,
+    resolve_new_chat_url,
+)
 
 class _PatchHandoffTabStateMixin:
     """PatchHandoffManagerのタブ単位メタデータおよびパッチ系譜をスレッドセーフに管理する。"""
@@ -17,6 +24,8 @@ class _PatchHandoffTabStateMixin:
     _tab_config_infer_targets: "OrderedDict[str, str]"
     _tab_modes: "OrderedDict[str, str]"
     _tab_handoff_contexts: "OrderedDict[str, str]"
+    _tab_sites: "OrderedDict[str, str]"
+    _tab_source_urls: "OrderedDict[str, str]"
     _last_detected_patch: Optional[str]
     _tab_no_patch_retries: "OrderedDict[str, int]"
 
@@ -329,3 +338,122 @@ class _PatchHandoffTabStateMixin:
                 visited.add(cur)
                 self._tab_handoff_contexts.pop(cur, None)
                 cur = self._tab_lineage.get(cur, "")
+
+    def _set_tab_site_locked(
+        self,
+        tab_id: str,
+        site: Optional[Union[HandoffSite, str]],
+        *,
+        source_url: Optional[str] = None,
+    ) -> Optional[str]:
+        clean_tid = (tab_id or "").strip()
+        if not clean_tid:
+            return None
+        normalized_site = normalize_handoff_site(site)
+        clean_url = source_url.strip() if isinstance(source_url, str) else ""
+        if normalized_site is None and clean_url:
+            normalized_site = infer_handoff_site_from_url(clean_url)
+        if normalized_site is None:
+            self._tab_sites.pop(clean_tid, None)
+            self._tab_source_urls.pop(clean_tid, None)
+            return None
+        prev_site = self._tab_sites.get(clean_tid)
+        self._tab_sites[clean_tid] = normalized_site
+        self._tab_sites.move_to_end(clean_tid)
+        while len(self._tab_sites) > MAX_TRACKED_AUTO_TABS:
+            evicted_tid, _ = self._tab_sites.popitem(last=False)
+            self._tab_source_urls.pop(evicted_tid, None)
+        if clean_url and infer_handoff_site_from_url(clean_url) == normalized_site:
+            self._tab_source_urls[clean_tid] = clean_url
+            self._tab_source_urls.move_to_end(clean_tid)
+            while len(self._tab_source_urls) > MAX_TRACKED_AUTO_TABS:
+                self._tab_source_urls.popitem(last=False)
+        elif prev_site != normalized_site:
+            self._tab_source_urls.pop(clean_tid, None)
+        return normalized_site
+
+    def _get_tab_site_locked(self, tab_id: str = "") -> Optional[str]:
+        clean_tid = (tab_id or "").strip()
+        if not clean_tid:
+            return None
+        visited: Set[str] = set()
+        cur = clean_tid
+        while cur and cur not in visited:
+            if cur in self._tab_sites:
+                return self._tab_sites[cur]
+            visited.add(cur)
+            cur = self._tab_lineage.get(cur, "")
+        return None
+
+    def _resolve_tab_site_and_urls_locked(
+        self,
+        tab_id: str = "",
+        *,
+        source_site: Optional[Union[HandoffSite, str]] = None,
+        source_url: Optional[str] = None,
+        new_chat_url: Optional[str] = None,
+    ) -> Tuple[str, str, str]:
+        clean_tid = (tab_id or "").strip()
+        clean_url = source_url.strip() if isinstance(source_url, str) else ""
+        recorded_site = self._get_tab_site_locked(clean_tid)
+        recorded_url = self._tab_source_urls.get(clean_tid, "") if clean_tid else ""
+        resolved_site = resolve_handoff_site(
+            source_site=source_site,
+            source_url=clean_url,
+            new_chat_url=new_chat_url,
+            fallback_site=recorded_site,
+        )
+        effective_source_url = (
+            clean_url
+            if infer_handoff_site_from_url(clean_url) == resolved_site
+            else (recorded_url if infer_handoff_site_from_url(recorded_url) == resolved_site else "")
+        )
+        resolved_new_chat_url = resolve_new_chat_url(
+            new_chat_url=new_chat_url,
+            source_site=resolved_site,
+            source_url=effective_source_url,
+            fallback_site=recorded_site,
+        )
+        return resolved_site, effective_source_url, resolved_new_chat_url
+
+    def set_tab_site(
+        self,
+        tab_id: str,
+        site: Optional[Union[HandoffSite, str]] = None,
+        *,
+        source_url: Optional[str] = None,
+    ) -> Optional[str]:
+        """指定タブの元サイト種別（および元URL）を記録または解除する。"""
+        with self._lock:
+            return self._set_tab_site_locked(tab_id, site, source_url=source_url)
+
+    def get_tab_site(self, tab_id: str = "") -> Optional[str]:
+        """指定タブ（またはその系譜）の元サイト種別を返す。"""
+        with self._lock:
+            return self._get_tab_site_locked(tab_id)
+
+    def get_tab_source_url(self, tab_id: str = "") -> Optional[str]:
+        """指定タブに記録されている元URLを返す。"""
+        clean_tid = (tab_id or "").strip()
+        if not clean_tid:
+            return None
+        with self._lock:
+            return self._tab_source_urls.get(clean_tid)
+
+    def resolve_tab_new_chat_url(
+        self,
+        tab_id: str = "",
+        *,
+        source_site: Optional[Union[HandoffSite, str]] = None,
+        source_url: Optional[str] = None,
+        new_chat_url: Optional[str] = None,
+    ) -> str:
+        """指定タブの記録済みサイト情報と入力値から開くべき新タブURLを解決する。"""
+        with self._lock:
+            _, _, resolved_new_chat_url = self._resolve_tab_site_and_urls_locked(
+                tab_id,
+                source_site=source_site,
+                source_url=source_url,
+                new_chat_url=new_chat_url,
+            )
+            return resolved_new_chat_url

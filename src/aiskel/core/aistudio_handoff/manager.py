@@ -16,6 +16,7 @@ from .types import (
     MAX_PENDING_HANDOFFS,
     MAX_TRACKED_AUTO_TABS,
     HandoffKind,
+    HandoffSite,
     TabHandoffPayload,
 )
 
@@ -40,6 +41,8 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin, _PatchHandoffDiscoveryMixi
         self._tab_config_infer_targets: "OrderedDict[str, str]" = OrderedDict()
         self._tab_modes: "OrderedDict[str, str]" = OrderedDict()
         self._tab_handoff_contexts: "OrderedDict[str, str]" = OrderedDict()
+        self._tab_sites: "OrderedDict[str, str]" = OrderedDict()
+        self._tab_source_urls: "OrderedDict[str, str]" = OrderedDict()
         self._discovery_queue: Optional[Any] = None
         self._pending_external_task_handoff: Optional[Dict[str, object]] = None
         self._discovery_execution_active: bool = False
@@ -219,6 +222,8 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin, _PatchHandoffDiscoveryMixi
         allow_rename: Optional[bool] = None,
         config_infer_target: Optional[str] = None,
         organize_options: Optional[Union[OrganizeOptions, Dict[str, bool]]] = None,
+        source_site: Optional[Union[HandoffSite, str]] = None,
+        source_url: Optional[str] = None,
     ) -> TabHandoffPayload:
         """新規引き継ぎレコードを生成して登録する。"""
         normalized_opts: Optional[Dict[str, bool]] = None
@@ -250,27 +255,42 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin, _PatchHandoffDiscoveryMixi
             if isinstance(handoff_kind, HandoffKind)
             else (str(handoff_kind or "").strip() or HandoffKind.PATCH_REVIEW.value)
         )
-        item = TabHandoffPayload(
-            handoff_id=handoff_id,
-            source_tab_id=source_tab_id,
-            new_chat_url=new_chat_url,
-            response_text=response_text,
-            summary_text=summary_text,
-            combined_text=combined,
-            created_at=now,
-            remaining_auto_tabs=max(0, int(remaining_auto_tabs)),
-            handoff_kind=kind_val,
-            target_file=target_file,
-            source_command_notice=str(source_command_notice or ""),
-            source_command_is_error=bool(source_command_is_error),
-            allow_rename=allow_rename,
-            config_infer_target=(config_infer_target.strip() if isinstance(config_infer_target, str) and config_infer_target.strip() else None),
-            organize_options=normalized_opts,
-        )
+        clean_source_tid = (source_tab_id or "").strip()
         with self._lock:
+            resolved_site, effective_source_url, resolved_new_chat_url = self._resolve_tab_site_and_urls_locked(
+                clean_source_tid,
+                source_site=source_site,
+                source_url=source_url,
+                new_chat_url=new_chat_url,
+            )
+            item = TabHandoffPayload(
+                handoff_id=handoff_id,
+                source_tab_id=source_tab_id,
+                new_chat_url=resolved_new_chat_url,
+                response_text=response_text,
+                summary_text=summary_text,
+                combined_text=combined,
+                created_at=now,
+                remaining_auto_tabs=max(0, int(remaining_auto_tabs)),
+                handoff_kind=kind_val,
+                target_file=target_file,
+                source_command_notice=str(source_command_notice or ""),
+                source_command_is_error=bool(source_command_is_error),
+                allow_rename=allow_rename,
+                config_infer_target=(config_infer_target.strip() if isinstance(config_infer_target, str) and config_infer_target.strip() else None),
+                organize_options=normalized_opts,
+                source_site=resolved_site,
+                source_url=effective_source_url,
+            )
             self._prune_expired_locked(now)
             self._entries[handoff_id] = item
             self._entry_balances[handoff_id] = item.remaining_auto_tabs
+            if clean_source_tid:
+                self._set_tab_site_locked(
+                    clean_source_tid,
+                    resolved_site,
+                    source_url=effective_source_url or None,
+                )
         return item
 
     def _record_claimed_tab_metadata_locked(self, tab_id: str, item: TabHandoffPayload) -> None:
@@ -326,6 +346,8 @@ class PatchHandoffManager(_PatchHandoffTabStateMixin, _PatchHandoffDiscoveryMixi
             self._tab_config_infer_targets.move_to_end(clean_tid)
             while len(self._tab_config_infer_targets) > MAX_TRACKED_AUTO_TABS:
                 self._tab_config_infer_targets.popitem(last=False)
+        if clean_tid := (tab_id or "").strip():
+            self._set_tab_site_locked(clean_tid, item.source_site)
 
     def assign_tab(self, handoff_id: str, tab_id: str) -> Optional[TabHandoffPayload]:
         """指定引き継ぎIDに新規生成タブのtab_idを関連付ける。"""
