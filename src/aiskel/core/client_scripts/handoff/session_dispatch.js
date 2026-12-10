@@ -213,7 +213,7 @@
     }
     const dispatchTurnSnapshot = createDispatchThreadSnapshot(ctx);
     const expectedUrl = opts.expectedUrl || dispatchTurnSnapshot.url;
-    const dispatchSiteMeta = buildDispatchSiteMetadata(dispatchTurnSnapshot.url, expectedUrl);
+    const dispatchSiteMeta = buildDispatchSiteMetadata(dispatchTurnSnapshot.url, expectedUrl, opts);
     const activeOrganize = typeof getActiveAutoSplitStateForCurrentProject === 'function'
       ? getActiveAutoSplitStateForCurrentProject()
       : null;

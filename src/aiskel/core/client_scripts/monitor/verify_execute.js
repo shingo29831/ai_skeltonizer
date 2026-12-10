@@ -17,8 +17,44 @@
       notifyResult({ ok: false, status: 'aborted', reason: 'monitoring_inactive', message: msg });
       return;
     }
+    const normalizeExecutionSite = (rawSite) => {
+      if (typeof rawSite !== 'string') return '';
+      const cleaned = rawSite.trim().toLowerCase();
+      if (cleaned === 'gemini') return 'gemini';
+      if (cleaned === 'aistudio' || cleaned === 'ai_studio' || cleaned === 'ai-studio' || cleaned === 'google_ai_studio') {
+        return 'aistudio';
+      }
+      return '';
+    };
+    const inferExecutionSiteFromUrl = (urlStr) => {
+      if (typeof urlStr !== 'string') return '';
+      const trimmed = urlStr.trim();
+      if (!trimmed) return '';
+      try {
+        const u = new URL(trimmed);
+        if (u.protocol === 'https:' && u.hostname === 'gemini.google.com') return 'gemini';
+        if (u.protocol === 'https:' && u.hostname === 'aistudio.google.com') return 'aistudio';
+      } catch (_e) {
+        if (/^https:\/\/gemini\.google\.com(?:[\/?#]|$)/i.test(trimmed)) return 'gemini';
+        if (/^https:\/\/aistudio\.google\.com(?:[\/?#]|$)/i.test(trimmed)) return 'aistudio';
+      }
+      return '';
+    };
     const initialUrl = window.location.href;
+    const currentHost = typeof window !== 'undefined' && window.location && typeof window.location.hostname === 'string'
+      ? window.location.hostname.trim().toLowerCase()
+      : '';
+    const hostSite = currentHost === 'gemini.google.com'
+      ? 'gemini'
+      : (currentHost === 'aistudio.google.com' ? 'aistudio' : '');
     const verificationExpectedUrl = opts.expectedUrl || initialUrl;
+    const explicitSite = normalizeExecutionSite(opts.sourceSite || opts.source_site);
+    const verificationSite = (
+      inferExecutionSiteFromUrl(verificationExpectedUrl) ||
+      inferExecutionSiteFromUrl(initialUrl) ||
+      hostSite ||
+      explicitSite
+    );
     const initialInvalidRoute = (
       (typeof isAuthRedirectLocation === 'function' && isAuthRedirectLocation(initialUrl)) ||
       (typeof isKnownPromptHost === 'function' &&
@@ -78,6 +114,7 @@
           userPromptText,
           forceReverify,
           expectedUrl: verificationExpectedUrl,
+          sourceSite: verificationSite || undefined,
           onDone: notifyResult,
         });
         return;
@@ -91,6 +128,7 @@
             hasApplyCommandMention,
             forceReverify,
             expectedUrl: verificationExpectedUrl,
+            sourceSite: verificationSite || undefined,
             onDone: notifyResult,
           });
         } else {
@@ -117,6 +155,7 @@
             hasApplyCommandMention,
             forceReverify,
             expectedUrl: verificationExpectedUrl,
+            sourceSite: verificationSite || undefined,
             onDone: notifyResult,
           });
         } else if (!autoRunEnabledNow && hasHandoffTransport) {
@@ -156,6 +195,7 @@
         userPromptText,
         forceReverify,
         expectedUrl: verificationExpectedUrl,
+        sourceSite: verificationSite || undefined,
         onDone: notifyResult,
       });
       return;
@@ -165,6 +205,7 @@
       triggerPatchHandoff(ctx, finishedRunSeq, stopHandoffRequested, {
         forceReverify,
         expectedUrl: verificationExpectedUrl,
+        sourceSite: verificationSite || undefined,
         onDone: notifyResult,
       });
       return;
@@ -200,6 +241,7 @@
           hasApplyCommandMention,
           forceReverify,
           expectedUrl: verificationExpectedUrl,
+          sourceSite: verificationSite || undefined,
           onDone: notifyResult,
         });
       } else if (
@@ -316,11 +358,14 @@
       commandOk: false,
     };
     inFlightKeys.add(dedupKey);
+    const dispatchSite = inferExecutionSiteFromUrl(dispatchCtx.url) || verificationSite;
     dispatchCommands(
       {
         turn_id: turnId,
         commands,
+        source_site: dispatchSite || undefined,
         source_url: dispatchCtx.url,
+        tab_url: dispatchCtx.url,
         tab_title: document.title || '',
         page_focused: document.hasFocus() && document.visibilityState === 'visible',
         force: forceReverify,
