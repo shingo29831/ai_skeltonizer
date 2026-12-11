@@ -20,6 +20,7 @@ from .aistudio_prompt_loader import (
     apply_prompt_constraints,
     strip_injected_prompt_constraints,
 )
+from .aistudio_prompt_rules import REORGANIZE_POLICY_CONSTRAINTS_HEADER
 
 def _resolve_prompt_constraints_texts(
     project_root: Optional[Path],
@@ -58,12 +59,10 @@ def _resolve_prompt_constraints_texts(
                 if allow_reorganize is not None
                 else organize_options.allows_reorganize
             )
-            policy_block = format_reorganize_policy_prompt(
+            resolved_rp = format_reorganize_policy_prompt(
                 effective_reorg,
                 organize_options=organize_options,
             )
-            options_block = format_organize_options_prompt(organize_options)
-            resolved_rp = f"{policy_block}\n\n{options_block}" if options_block else policy_block
         elif allow_reorganize is not None:
             resolved_rp = format_reorganize_policy_prompt(allow_reorganize)
 
@@ -489,10 +488,13 @@ def build_auto_organize_prompt(
             enabled_labels.append("ファイル名変更")
         if resolved_options.allow_move:
             enabled_labels.append("ファイル階層変更")
-        # なぜ必要か: 制約セクション側で既にAuto Organize Optionsが注入される場合の重複出力を防ぐため
+        # なぜ必要か: 制約セクション側で既に統合済みの整理ポリシーが注入される場合の重複出力を防ぐため
         options_section = (
             ""
-            if AUTO_ORGANIZE_OPTIONS_HEADER in rp_text
+            if (
+                REORGANIZE_POLICY_CONSTRAINTS_HEADER in rp_text
+                or AUTO_ORGANIZE_OPTIONS_HEADER in rp_text
+            )
             else f"\n\n{format_organize_options_prompt(resolved_options)}"
         )
         header = (

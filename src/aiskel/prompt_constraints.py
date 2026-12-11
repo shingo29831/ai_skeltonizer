@@ -379,7 +379,7 @@ def format_reorganize_policy_prompt(
         eff_rename = resolved.allow_rename
         eff_move = resolved.allow_move
 
-    if eff_rename and eff_move and not eff_split:
+    if not has_granular and eff_rename and eff_move and not eff_split:
         return "\n".join(
             [
                 REORGANIZE_POLICY_CONSTRAINTS_HEADER,
@@ -412,33 +412,46 @@ def format_reorganize_policy_prompt(
     else:
         mode_line = "- Reorganize mode: RESTRICTED (既存ファイルの階層移動・ファイル名変更を禁止)"
 
-    lines: List[str] = [REORGANIZE_POLICY_CONSTRAINTS_HEADER, mode_line]
-    if eff_move:
+    lines: List[str] = [
+        REORGANIZE_POLICY_CONSTRAINTS_HEADER,
+        mode_line,
+        (
+            f"- Active options: コード分割={eff_split} / "
+            f"ファイル名変更={eff_rename} / ファイル階層変更={eff_move}"
+        ),
+    ]
+    if eff_split:
         lines.append(
-            "- 修正中・新規作成ファイルの責務やレイヤーに応じたサブディレクトリ／サブパッケージ化と"
-            "既存ファイルの移動（`移動: old -> new`）、および新規サブパッケージ直下への `__init__.py`（公開ファサード・`@role`）配置を許可する。"
+            "- 【コード分割（許可）】: 肥大化ファイルや責務混在ファイルを凝集モジュールへ分割し、"
+            "公開ファサード互換（再エクスポートまたは参照元 `import` 更新）を同一パッチ内で維持すること。"
         )
     else:
         lines.append(
-            "- 【厳守】既存ファイルのディレクトリ階層からの移動（別ディレクトリへの `移動:`）は禁止する。"
+            "- 【コード分割（対象外）】: 不要なファイル分割は行わないこと。"
         )
 
     if eff_rename:
         lines.append(
-            "- 責務や命名規則に沿った既存ファイル名の変更（`名前変更: old -> new`）を許可する。"
+            "- 【ファイル名変更（許可）】: 責務や命名規則に沿った既存ファイル名変更（`名前変更: old -> new`）を許可する。"
         )
     else:
         lines.append(
-            "- 【厳守】既存ファイルのファイル名（basename）変更（`名前変更:` や削除＋新規作成による実質的なリネーム）は禁止する。"
+            "- 【ファイル名変更（禁止）】: 既存ファイルのファイル名（basename）変更（`名前変更:` や削除＋新規作成による実質的なリネーム）は禁止する。"
+        )
+
+    if eff_move:
+        lines.append(
+            "- 【ファイル階層変更（許可）】: 責務・レイヤーに応じたサブディレクトリ／サブパッケージ化、"
+            "既存ファイル移動（`移動: old -> new`）、および新規サブパッケージ直下への `__init__.py`（`@role`）配置を許可する。"
+        )
+    else:
+        lines.append(
+            "- 【ファイル階層変更（禁止）】: 既存ファイルのディレクトリ階層からの移動（別ディレクトリへの `移動:`）は禁止する。"
         )
 
     if eff_move or eff_rename:
         lines.append(
             "- 移動・リネームに伴う全ての `import`・再エクスポート・テスト参照を同一パッチ内で整合更新すること（書き込み禁止対象は変更不可）。"
-        )
-    if eff_split:
-        lines.append(
-            "- コード分割オプション有効: 肥大化ファイルや責務混在ファイルは公開ファサード互換（元ファイルでの再エクスポートまたは参照元 `import` 更新）を保った凝集モジュールへ分割すること。"
         )
     return "\n".join(lines)
 
@@ -519,9 +532,6 @@ def load_prompt_constraints_from_meta(
                     organize_options=effective_options,
                 )
             )
-            options_text = format_organize_options_prompt(effective_options)
-            if options_text:
-                sections.append(options_text)
     elif allow_reorganize is not None:
         sections.append(format_reorganize_policy_prompt(allow_reorganize))
 
