@@ -364,27 +364,3 @@ class TabBindingManager(_TabBindingTrackersMixin):
         if not req_tab_id or req_tab_id != current.tab_id:
             return "別のタブがVSCodeと紐づけられているため実行をスキップしました"
         return None
-
-@contextlib.contextmanager
-def bridge_command_scope(
-    bridge: Any,
-    *,
-    kind: str,
-    command: str,
-    tab_id: str = "",
-) -> Iterator[Optional[str]]:
-    """コマンド実行中状態をスコープ開始時に登録し、終了時に必ず解除するコンテキストマネージャ。"""
-    begin_fn = getattr(bridge, "begin_command", None)
-    end_fn = getattr(bridge, "end_command", None)
-    if not callable(begin_fn) or not callable(end_fn):
-        binding_manager = getattr(bridge, "_binding_manager", None)
-        begin_fn = getattr(binding_manager, "begin_command", None)
-        end_fn = getattr(binding_manager, "end_command", None)
-    execution_id: Optional[str] = None
-    if callable(begin_fn):
-        execution_id = begin_fn(kind=kind, command=command, tab_id=tab_id)
-    try:
-        yield execution_id
-    finally:
-        if execution_id is not None and callable(end_fn):
-            end_fn(execution_id)
