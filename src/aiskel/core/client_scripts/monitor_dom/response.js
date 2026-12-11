@@ -135,12 +135,13 @@
     return normalizeKatexArtifacts(parts.join(''));
   }
 
-  function extractFallbackModelTurnText(turn) {
+  function extractFallbackModelTurnText(turn, options) {
     if (!turn) return '';
     const modelRoot = findFirstModelContentRoot(turn) || turn;
     if (typeof serializeResponseNode === 'function') {
-      return serializeResponseNode(modelRoot).replace(/\n{3,}/g, '\n\n').trim();
+      return serializeResponseNode(modelRoot, options).replace(/\n{3,}/g, '\n\n').trim();
     }
+    if (options && options.excludeCodeBlocks) return '';
     return normalizeKatexArtifacts(modelRoot.innerText || modelRoot.textContent || '').trim();
   }
 
@@ -317,12 +318,13 @@
     return fence + pad + text + pad + fence;
   }
 
-  function serializeResponseNode(node) {
+  function serializeResponseNode(node, options) {
     if (!node) return '';
     if (node.nodeType === 3) {
       return node.nodeValue || '';
     }
     if (node.nodeType !== 1) return '';
+    const excludeCodeBlocks = Boolean(options && options.excludeCodeBlocks);
     if (
       node.matches(
         'ms-thought-chunk, model-thoughts, .thoughts-container, ms-chat-loading-indicator, .thinking-progress-icon, [data-aiskel-ui="true"], ' +
@@ -336,7 +338,7 @@
       return '';
     }
     if (node.matches('ms-code-block, code-block')) {
-      return formatCodeBlockMarkdown(node);
+      return excludeCodeBlocks ? '' : formatCodeBlockMarkdown(node);
     }
     if (node.matches('.katex, [data-math]')) {
       return extractKatexElementText(node);
@@ -345,6 +347,7 @@
     if (tag === 'BR') return '\n';
     if (tag === 'HR') return '\n---\n';
     if (tag === 'PRE') {
+      if (excludeCodeBlocks) return '';
       if (!node.closest('ms-code-block, code-block') && node.querySelector('code[class*="language-"]')) {
         return formatCodeBlockMarkdown(node);
       }
@@ -361,16 +364,17 @@
         if (child.nodeType !== 1) continue;
         const cTag = (child.tagName || '').toUpperCase();
         if (cTag === 'TD' || cTag === 'TH') {
-          cells.push(serializeResponseNode(child).replace(/\s+/g, ' ').trim());
+          cells.push(serializeResponseNode(child, options).replace(/\s+/g, ' ').trim());
         }
       }
       if (cells.length) {
+        if (excludeCodeBlocks && !cells.some(Boolean)) return '';
         return '\n| ' + cells.join(' | ') + ' |\n';
       }
     }
     const parts = [];
     for (let child = node.firstChild; child; child = child.nextSibling) {
-      parts.push(serializeResponseNode(child));
+      parts.push(serializeResponseNode(child, options));
     }
     const inner = parts.join('');
     if (tag === ('COM' + 'MIT')) {
@@ -423,10 +427,12 @@
     return inner;
   }
 
-  function extractFullResponseText(turns) {
+  function extractResponseTextFromTurns(turns, options) {
     if (!Array.isArray(turns) || !turns.length) return '';
+    const excludeCodeBlocks = Boolean(options && options.excludeCodeBlocks);
     const turnOutputs = [];
     for (const turn of turns) {
+      if (!turn || typeof turn.querySelectorAll !== 'function') continue;
       const candidates = Array.from(turn.querySelectorAll('ms-text-chunk, ms-code-block'));
       const topChunks = candidates.filter((el) => {
         if (isInsideThoughtChunk(el)) return false;
@@ -439,33 +445,54 @@
         }
         return true;
       });
-      const chunkTexts = [];
-      for (const chunk of topChunks) {
-        const rendered = chunk.matches('ms-code-block')
-          ? formatCodeBlockMarkdown(chunk)
-          : serializeResponseNode(chunk);
-        const cleaned = rendered.replace(/\n{3,}/g, '\n\n').trim();
-        if (cleaned) chunkTexts.push(cleaned);
+      if (topChunks.length) {
+        const chunkTexts = [];
+        for (const chunk of topChunks) {
+          if (chunk.matches('ms-code-block')) {
+            if (excludeCodeBlocks) continue;
+            const rendered = formatCodeBlockMarkdown(chunk).replace(/\n{3,}/g, '\n\n').trim();
+            if (rendered) chunkTexts.push(rendered);
+            continue;
+          }
+          const cleaned = serializeResponseNode(chunk, options).replace(/\n{3,}/g, '\n\n').trim();
+          if (cleaned) chunkTexts.push(cleaned);
+        }
+        if (chunkTexts.length) {
+          turnOutputs.push(chunkTexts.join('\n\n'));
+          continue;
+        }
+        // コードブロックのみのターンでフォールバック走査へ落ちないようここで打ち切る
+        if (excludeCodeBlocks) continue;
       }
-      if (chunkTexts.length) {
-        turnOutputs.push(chunkTexts.join('\n\n'));
-      } else {
-        const geminiChunks = getGeminiTopResponseChunks(turn);
+      const geminiChunks = getGeminiTopResponseChunks(turn);
+      if (geminiChunks.length) {
         const geminiTexts = [];
         for (const chunk of geminiChunks) {
-          const rendered = chunk.matches('code-block')
-            ? formatCodeBlockMarkdown(chunk)
-            : serializeResponseNode(chunk);
-          const cleaned = rendered.replace(/\n{3,}/g, '\n\n').trim();
+          if (chunk.matches('code-block')) {
+            if (excludeCodeBlocks) continue;
+            const rendered = formatCodeBlockMarkdown(chunk).replace(/\n{3,}/g, '\n\n').trim();
+            if (rendered) geminiTexts.push(rendered);
+            continue;
+          }
+          const cleaned = serializeResponseNode(chunk, options).replace(/\n{3,}/g, '\n\n').trim();
           if (cleaned) geminiTexts.push(cleaned);
         }
         if (geminiTexts.length) {
           turnOutputs.push(geminiTexts.join('\n\n'));
-        } else {
-          const fallbackTxt = extractFallbackModelTurnText(turn);
-          if (fallbackTxt) turnOutputs.push(fallbackTxt);
+          continue;
         }
+        if (excludeCodeBlocks) continue;
       }
+      const fallbackTxt = extractFallbackModelTurnText(turn, options);
+      if (fallbackTxt) turnOutputs.push(fallbackTxt);
     }
     return turnOutputs.join('\n\n').trim();
+  }
+
+  function extractFullResponseText(turns) {
+    return extractResponseTextFromTurns(turns);
+  }
+
+  function extractNonCodeResponseText(turns) {
+    return extractResponseTextFromTurns(turns, { excludeCodeBlocks: true });
   }
