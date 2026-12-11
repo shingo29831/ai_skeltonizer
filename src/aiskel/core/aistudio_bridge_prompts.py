@@ -50,6 +50,11 @@ from .aistudio_handoff import (
     HandoffKind,
     load_project_summary_text,
 )
+from .aistudio_prompt_rules import (
+    SHELL_COMMAND_EXPLANATION_PREFIX,
+    SHELL_COMMAND_RULES_HEADER,
+    extract_shell_command_and_explanation,
+)
 from .aistudio_recovery_prompts import (
     CodeBlockStopAnalysis,
     analyze_code_block_stop_response,
@@ -61,7 +66,10 @@ from .aistudio_recovery_prompts import (
 __all__ = [
     "CodeBlockStopAnalysis",
     "DEFAULT_NEW_CHAT_URL",
+    "SHELL_COMMAND_EXPLANATION_PREFIX",
+    "SHELL_COMMAND_RULES_HEADER",
     "analyze_code_block_stop_response",
+    "extract_shell_command_and_explanation",
     "build_continuation_prompt",
     "build_execute_recovery_prompt",
     "build_no_patch_recovery_prompt",

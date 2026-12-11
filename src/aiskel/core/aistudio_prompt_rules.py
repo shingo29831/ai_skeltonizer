@@ -14,6 +14,9 @@ PATCH_HANDOFF_STOP_SIGNAL = "[AISKEL-NO-DEFECTS]"
 NO_OUTPUT_STOP_SIGNAL = "[AISKEL-DONE]"
 STOP_SIGNALS: Tuple[str, ...] = (PATCH_HANDOFF_STOP_SIGNAL, NO_OUTPUT_STOP_SIGNAL)
 TASK_HANDOFF_TAG = "task_handoff"
+SHELL_COMMAND_EXPLANATION_PREFIX = "# 説明:"
+SHELL_COMMAND_RULES_HEADER = "【汎用コマンド実行ルール（テスト・ビルド・環境操作）】"
+_SHELL_EXPLANATION_LINE_RE = re.compile(r"^#\s*説明\s*[:：]\s*(.*)$")
 PROJECT_CONSTRAINTS_SECTION_TITLE = "=== プロジェクト固有制約（書き込みパス・分割対象） ==="
 WRITE_POLICY_CONSTRAINTS_HEADER = "### Write Path Policy Constraints"
 SPLIT_TARGETS_CONSTRAINTS_HEADER = "### Split Target Files & Bloat Thresholds"
@@ -119,12 +122,26 @@ _DEFAULT_OUTPUT_RULES = f"""2. コード修正・出力フロー（トークン�
       - 適用済みスキップを無視して強制置換したい場合は `aiskel a -f` を案内せよ。
       - パッチ適用後のテスト検証および失敗時ロールバックを行いたい場合は `aiskel a -T`（併用時: `aiskel a -f -T`）を案内せよ。
     - コミットタグ: コードブロック内最末尾に必ず `{_COMMIT_OPEN}Conventional Commits形式(50字以内){_COMMIT_CLOSE}` を配置。
+- {SHELL_COMMAND_RULES_HEADER}:
+  - テスト実行・ビルド・依存パッケージ導入・環境確認などの汎用シェルコマンドを実行する場合は、パッチや `aiskel` 探索コマンドとは別の `bash` コードブロックで出力せよ（既存の `aiskel c` / `deps` / `find` / `refs` / `outline` は従来通り1行ワンライナーで出力する）。
+  - 必ず1行目に `{SHELL_COMMAND_EXPLANATION_PREFIX} <非エンジニアでも判断できる平易な日本語で、何のために何をするか1行で説明>`、2行目に `<実行するコマンド1行>` の形式で記述せよ（専門用語を避け、影響範囲が伝わる表現にすること）。
+  - 破壊的操作を避け、安全確認が必要なコマンド（パッケージ追加・ファイル生成・マイグレーション等の Tier 2）はユーザー承認後に実行される前提で分かりやすい説明を添えよ。
+  - `[コマンド実行結果]` が返却された場合の対応:
+    - 失敗・タイムアウト時: 出力されたエラーログから根本原因を分析し、修正パッチを出力した上で必要に応じて再検証コマンドを実行せよ。
+    - `ステータス: ブロック (Tier 3)` 時: 安全ポリシーにより実行禁止されたため、より安全な代替コマンドまたは段階的な手順を提示せよ。
+    - `ステータス: スキップ` 時: ユーザーが実行を見送ったため未実行の前提で、より安全な代替案やコマンド不要の進め方を提示するか、次の作業へ進めよ。
 
 【探索・コード要求時の出力フォーマット例（必ずコードブロック内の1行ワンライナー）】
 ```bash
 aiskel c -d path/a.py:funcA path/b.py:ClassB
 ```
 ※ 探索・行範囲抽出も同様にコードブロック内1行で出力する（例: `aiskel refs <symbol>`, `aiskel find -p <dir> <query>`, `aiskel deps -r <path>`, `aiskel outline <path>`, `aiskel c path/a.py:10-50`）。
+
+【汎用コマンド実行時の出力フォーマット例（1行目: 平易な日本語説明、2行目: コマンド1行）】
+```bash
+{SHELL_COMMAND_EXPLANATION_PREFIX} 変更したコードが正しく動くか自動テストを実行して確認します
+pytest -q
+```
 
 【パッチ提示時の出力フォーマット例】
 ````typescript
@@ -239,3 +256,32 @@ def _replace_sections_for_review(
         )
         return updated.strip(), True
     return updated.strip(), False
+
+def extract_shell_command_and_explanation(code_text: str) -> Tuple[str, str]:
+    """汎用コマンド用コードブロックから (command, explanation) を抽出する。"""
+    explanation = ""
+    command_parts = []
+    continuation = False
+    for raw_line in (code_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = _SHELL_EXPLANATION_LINE_RE.match(line)
+        if match is not None:
+            if not explanation:
+                explanation = match.group(1).strip()
+            continue
+        if line.startswith("#"):
+            continue
+        # 行継続(\)や既存の演算子終端での二重結合を防ぎ構文破壊を回避する
+        ends_with_continuation = line.endswith("\\") and not line.endswith("\\\\")
+        segment = line[:-1].rstrip() if ends_with_continuation else line
+        if continuation and command_parts:
+            command_parts[-1] = f"{command_parts[-1]} {segment}".strip()
+        elif command_parts and command_parts[-1].endswith(("&&", "||", ";", "|")):
+            command_parts[-1] = f"{command_parts[-1]} {segment}".strip()
+        elif segment:
+            command_parts.append(segment)
+        continuation = ends_with_continuation
+    command = " && ".join(command_parts) if len(command_parts) > 1 else (command_parts[0] if command_parts else "")
+    return command, explanation
