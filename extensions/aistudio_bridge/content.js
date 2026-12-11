@@ -362,6 +362,695 @@
     }
   }
 
+  const MAX_INTENT_PAYLOAD_REASON_CHARS = 8000;
+  const MAX_INTENT_PAYLOAD_TARGET_FILES = 200;
+  const MAX_INTENT_PAYLOAD_COMMIT_CHARS = 500;
+  const MAX_INTENT_PAYLOAD_TITLE_CHARS = 200;
+
+  function clampIntentText(value, maxChars) {
+    const text = String(value || '').trim();
+    if (!text) return '';
+    if (typeof maxChars === 'number' && maxChars > 3 && text.length > maxChars) {
+      return text.slice(0, maxChars - 3).trimEnd() + '...';
+    }
+    return text;
+  }
+
+  function normalizeFallbackTargetFileEntry(item) {
+    if (typeof item === 'string') {
+      return item.trim();
+    }
+    if (!item || typeof item !== 'object') {
+      return '';
+    }
+    const fromPath = String(item.from || item.old_path || item.oldPath || item.source || '').trim();
+    const toPath = String(item.to || item.new_path || item.newPath || item.target || item.dest || '').trim();
+    if (fromPath && toPath) {
+      return fromPath + ' -> ' + toPath;
+    }
+    const p = String(item.path || item.file || item.rel_path || '').trim();
+    if (!p) return '';
+    const act = String(item.action || '').trim().toLowerCase();
+    if (act === 'delete' || act === 'deleted' || act === 'remove' || act === 'removed') {
+      return /\(\s*(?:削除|delete|deleted|remove|removed)\s*\)$/i.test(p) ? p : (p + ' (削除)');
+    }
+    if (act === 'create' || act === 'created' || act === 'new' || act === 'add' || act === 'added') {
+      return /\(\s*(?:新規作成|新規|create|created|new|added)\s*\)$/i.test(p) ? p : (p + ' (新規)');
+    }
+    return p;
+  }
+
+  function normalizeFallbackUpdatedAt(rawVal) {
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 0) {
+      return Math.trunc(rawVal);
+    }
+    if (rawVal instanceof Date && Number.isFinite(rawVal.getTime()) && rawVal.getTime() > 0) {
+      return Math.trunc(rawVal.getTime());
+    }
+    if (typeof rawVal === 'string' && rawVal.trim()) {
+      const parsed = Date.parse(rawVal);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return Math.trunc(parsed);
+      }
+    }
+    return Date.now();
+  }
+
+  function normalizeExecutionIntentSummaryObject(rawSummary, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const merged = Object.assign({}, rawSummary && typeof rawSummary === 'object' ? rawSummary : {});
+    if (opts.title !== undefined && String(opts.title || '').trim()) {
+      merged.title = opts.title;
+    }
+    if (opts.statusLabel !== undefined) {
+      merged.statusLabel = opts.statusLabel;
+      // 空文字指定時に旧status_labelへフォールバックしないよう明示除去する
+      delete merged.status_label;
+    } else if (opts.status_label !== undefined && merged.statusLabel === undefined && merged.status_label === undefined) {
+      merged.statusLabel = opts.status_label;
+    }
+    const optUpdatedAt = opts.updatedAt !== undefined ? opts.updatedAt : opts.updated_at;
+    if (optUpdatedAt !== undefined && merged.updatedAt === undefined && merged.updated_at === undefined) {
+      merged.updatedAt = optUpdatedAt;
+    }
+    if (typeof normalizeAiIntentSummary === 'function') {
+      const normalized = normalizeAiIntentSummary(merged);
+      const safeFiles = Array.isArray(normalized.targetFiles) ? normalized.targetFiles.slice() : [];
+      const updatedAt = typeof normalized.updatedAt === 'number' && Number.isFinite(normalized.updatedAt) && normalized.updatedAt > 0
+        ? Math.trunc(normalized.updatedAt)
+        : Date.now();
+      return {
+        reasonText: normalized.reasonText,
+        targetFiles: safeFiles,
+        commitMessage: normalized.commitMessage,
+        title: normalized.title,
+        statusLabel: normalized.statusLabel,
+        updatedAt,
+        hasContent: Boolean(normalized.hasContent),
+        hasTargetFiles: safeFiles.length > 0,
+        hasReason: Boolean(normalized.reasonText),
+      };
+    }
+    const rawReason = typeof merged.reasonText === 'string'
+      ? merged.reasonText
+      : (typeof merged.reason_text === 'string' ? merged.reason_text : (typeof merged.reason === 'string' ? merged.reason : ''));
+    const reasonText = typeof extractReasonTextFromResponse === 'function'
+      ? extractReasonTextFromResponse(rawReason)
+      : String(rawReason || '').trim();
+    const rawFiles = Array.isArray(merged.targetFiles)
+      ? merged.targetFiles
+      : (Array.isArray(merged.target_files) ? merged.target_files : (Array.isArray(merged.files) ? merged.files : []));
+    const seen = new Set();
+    const targetFiles = [];
+    for (let i = 0; i < rawFiles.length; i += 1) {
+      const entry = normalizeFallbackTargetFileEntry(rawFiles[i]);
+      if (!entry || seen.has(entry)) continue;
+      seen.add(entry);
+      targetFiles.push(entry);
+    }
+    const rawCommit = typeof merged.commitMessage === 'string'
+      ? merged.commitMessage
+      : (typeof merged.commit_message === 'string' ? merged.commit_message : '');
+    const commitMessage = String(rawCommit || '').trim();
+    const title = String(merged.title || '').trim() || 'AIの実行内容';
+    const statusLabel = merged.statusLabel !== undefined
+      ? String(merged.statusLabel || '').trim()
+      : String(merged.status_label || '').trim();
+    const updatedAt = normalizeFallbackUpdatedAt(merged.updatedAt !== undefined ? merged.updatedAt : merged.updated_at);
+    const hasContent = Boolean(reasonText || targetFiles.length > 0 || commitMessage);
+    return {
+      reasonText,
+      targetFiles,
+      commitMessage,
+      title,
+      statusLabel,
+      updatedAt,
+      hasContent,
+      hasTargetFiles: targetFiles.length > 0,
+      hasReason: Boolean(reasonText),
+    };
+  }
+
+  function extractExecutionIntentSummary(ctxOrTurns, responseText, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const explicit = (opts.intentSummary && typeof opts.intentSummary === 'object')
+      ? opts.intentSummary
+      : ((opts.intent_summary && typeof opts.intent_summary === 'object') ? opts.intent_summary : null);
+    if (explicit) {
+      return normalizeExecutionIntentSummaryObject(explicit, opts);
+    }
+    const turns = Array.isArray(ctxOrTurns)
+      ? ctxOrTurns
+      : (ctxOrTurns && Array.isArray(ctxOrTurns.modelTurns) ? ctxOrTurns.modelTurns : []);
+    let extracted = { reasonText: '', targetFiles: [], commitMessage: '' };
+    let extractedFromTurns = false;
+    if (turns.length > 0 && typeof extractAiActionSummaryFromTurns === 'function') {
+      try {
+        const fromTurns = extractAiActionSummaryFromTurns(turns);
+        if (fromTurns && typeof fromTurns === 'object') {
+          extracted = {
+            reasonText: typeof fromTurns.reasonText === 'string' ? fromTurns.reasonText : '',
+            targetFiles: Array.isArray(fromTurns.targetFiles) ? fromTurns.targetFiles.slice() : [],
+            commitMessage: typeof fromTurns.commitMessage === 'string' ? fromTurns.commitMessage : '',
+          };
+          extractedFromTurns = true;
+        }
+      } catch (_e) {}
+    }
+    const rawText = typeof responseText === 'string' ? responseText : '';
+    const needTextFallback = Boolean(
+      rawText &&
+      typeof extractAiActionSummaryFromText === 'function' &&
+      (!extractedFromTurns || !extracted.targetFiles.length || !extracted.commitMessage)
+    );
+    if (needTextFallback) {
+      try {
+        const fromText = extractAiActionSummaryFromText(rawText);
+        if (fromText && typeof fromText === 'object') {
+          // DOMコード除外済みで空のreasonTextへfullTextのreasonを混入させないよう未成功時のみ補完
+          if (!extractedFromTurns) {
+            extracted.reasonText = typeof fromText.reasonText === 'string' ? fromText.reasonText : '';
+          }
+          if (!extracted.targetFiles.length && Array.isArray(fromText.targetFiles)) {
+            extracted.targetFiles = fromText.targetFiles.slice();
+          }
+          if (!extracted.commitMessage && typeof fromText.commitMessage === 'string' && fromText.commitMessage) {
+            extracted.commitMessage = fromText.commitMessage;
+          }
+        }
+      } catch (_e) {}
+    }
+    return normalizeExecutionIntentSummaryObject(extracted, opts);
+  }
+
+  function shouldPresentExecutionIntentSummary(summary, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    if (!summary || typeof summary !== 'object') return false;
+    const targetFiles = Array.isArray(summary.targetFiles)
+      ? summary.targetFiles
+      : (Array.isArray(summary.target_files) ? summary.target_files : []);
+    const reasonText = typeof summary.reasonText === 'string'
+      ? summary.reasonText.trim()
+      : (typeof summary.reason_text === 'string' ? summary.reason_text.trim() : '');
+    const commitMessage = typeof summary.commitMessage === 'string'
+      ? summary.commitMessage.trim()
+      : (typeof summary.commit_message === 'string' ? summary.commit_message.trim() : '');
+    const hasContent = Boolean(reasonText || targetFiles.length > 0 || commitMessage);
+    if (!hasContent) return false;
+    if (targetFiles.length > 0) {
+      return true;
+    }
+    if (opts.hasPatchBlock === true || opts.allowReasonOnly === true) {
+      return Boolean(reasonText || commitMessage);
+    }
+    return false;
+  }
+
+  function toBridgeIntentSummaryPayload(summary, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const normalized = normalizeExecutionIntentSummaryObject(summary, opts);
+    if (!shouldPresentExecutionIntentSummary(normalized, opts)) {
+      return null;
+    }
+    const targetFiles = normalized.targetFiles
+      .slice(0, MAX_INTENT_PAYLOAD_TARGET_FILES)
+      .map((item) => clampIntentText(item, 500))
+      .filter(Boolean);
+    const payload = {
+      reason_text: clampIntentText(normalized.reasonText, MAX_INTENT_PAYLOAD_REASON_CHARS),
+      target_files: targetFiles,
+      commit_message: clampIntentText(normalized.commitMessage, MAX_INTENT_PAYLOAD_COMMIT_CHARS),
+      status_label: clampIntentText(normalized.statusLabel, 120),
+      updated_at: Math.trunc(normalized.updatedAt || Date.now()),
+    };
+    const customTitle = clampIntentText(normalized.title, MAX_INTENT_PAYLOAD_TITLE_CHARS);
+    if (customTitle && customTitle !== 'AIの実行内容') {
+      payload.title = customTitle;
+    }
+    return payload;
+  }
+
+  function presentAiExecutionIntent(summary, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const normalized = normalizeExecutionIntentSummaryObject(summary, opts);
+    if (!shouldPresentExecutionIntentSummary(normalized, opts)) {
+      return false;
+    }
+    const popupSummary = {
+      reasonText: normalized.reasonText,
+      targetFiles: normalized.targetFiles.slice(),
+      commitMessage: normalized.commitMessage,
+      title: normalized.title || 'AIの実行内容',
+      statusLabel: normalized.statusLabel,
+      updatedAt: normalized.updatedAt || Date.now(),
+    };
+    const showOpts = {
+      skipIfEmpty: true,
+      backdropDismiss: opts.backdropDismiss !== false,
+      preserveScroll: opts.preserveScroll === true,
+    };
+    if (typeof showAiIntentPopup === 'function') {
+      return Boolean(showAiIntentPopup(popupSummary, showOpts));
+    }
+    if (typeof window !== 'undefined' && window.__aiskelIntentPopup && typeof window.__aiskelIntentPopup.show === 'function') {
+      return Boolean(window.__aiskelIntentPopup.show(popupSummary, showOpts));
+    }
+    return false;
+  }
+
+  function updateAiExecutionIntentStatus(summary, statusLabel, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const normalized = normalizeExecutionIntentSummaryObject(summary, {
+      title: opts.title,
+      statusLabel: String(statusLabel || '').trim(),
+      updatedAt: Date.now(),
+    });
+    if (!normalized.hasContent) return null;
+    const nextSummary = {
+      reasonText: normalized.reasonText,
+      targetFiles: normalized.targetFiles.slice(),
+      commitMessage: normalized.commitMessage,
+      title: normalized.title || 'AIの実行内容',
+      statusLabel: normalized.statusLabel,
+      updatedAt: Date.now(),
+    };
+    const updateOpts = {
+      open: opts.open === true,
+      skipIfEmpty: true,
+      backdropDismiss: opts.backdropDismiss !== false,
+      preserveScroll: true,
+    };
+    if (typeof updateAiIntentPopup === 'function') {
+      return updateAiIntentPopup(nextSummary, updateOpts);
+    }
+    if (typeof window !== 'undefined' && window.__aiskelIntentPopup && typeof window.__aiskelIntentPopup.update === 'function') {
+      return window.__aiskelIntentPopup.update(nextSummary, updateOpts);
+    }
+    return null;
+  }
+
+  function presentPatchIntentFromTurns(ctx, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const summary = extractExecutionIntentSummary(ctx, opts.responseText || '', opts);
+    return presentAiExecutionIntent(summary, {
+      hasPatchBlock: opts.hasPatchBlock !== false,
+      statusLabel: opts.statusLabel || 'パッチ検知',
+      backdropDismiss: opts.backdropDismiss !== false,
+    });
+  }
+
+  const COMMAND_APPROVAL_OVERLAY_ID = 'aiskel-command-approval-overlay';
+  const SHELL_EXPLANATION_LINE_RE = /^#\s*説明\s*[:：]\s*(.+)$/;
+  const pendingCommandApprovals = new Map();
+
+  function parseShellCommandBlock(codeText) {
+    let explanation = '';
+    const commandParts = [];
+    let continuation = false;
+    const lines = String(codeText || '').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      const match = SHELL_EXPLANATION_LINE_RE.exec(line);
+      if (match) {
+        if (!explanation) explanation = match[1].trim();
+        continue;
+      }
+      if (line.startsWith('#')) continue;
+      const endsWithContinuation = line.endsWith('\\') && !line.endsWith('\\\\');
+      const segment = endsWithContinuation ? line.slice(0, -1).trimEnd() : line;
+      if (continuation && commandParts.length) {
+        commandParts[commandParts.length - 1] = `${commandParts[commandParts.length - 1]} ${segment}`.trim();
+      } else if (commandParts.length && /(?:&&|\|\||;|\|)$/.test(commandParts[commandParts.length - 1])) {
+        commandParts[commandParts.length - 1] = `${commandParts[commandParts.length - 1]} ${segment}`.trim();
+      } else if (segment) {
+        commandParts.push(segment);
+      }
+      continuation = endsWithContinuation;
+    }
+    const command = commandParts.length > 1 ? commandParts.join(' && ') : (commandParts[0] || '');
+    return { command, explanation, hasExplanation: Boolean(explanation) };
+  }
+
+  function sendCommandBridgeMessage(message) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (value) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      const hasChromeRuntime = typeof chrome !== 'undefined' && chrome && chrome.runtime && typeof chrome.runtime.sendMessage === 'function';
+      const hasBrowserRuntime = typeof browser !== 'undefined' && browser && browser.runtime && typeof browser.runtime.sendMessage === 'function';
+      if (!hasChromeRuntime && !hasBrowserRuntime) {
+        done({ reachable: false, connected: false, status: 0, data: {}, error: 'Extension runtime unavailable' });
+        return;
+      }
+      try {
+        // Firefoxのbrowser.runtimeは第2引数をoptionsと解釈するためPromise経路を分離
+        if (!hasChromeRuntime && hasBrowserRuntime) {
+          Promise.resolve(browser.runtime.sendMessage(message))
+            .then((res) => done(res || { reachable: false, connected: false, status: 0, data: {} }))
+            .catch((err) => done({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
+          return;
+        }
+        const maybePromise = chrome.runtime.sendMessage(message, (res) => {
+          const lastErr = chrome.runtime.lastError;
+          if (lastErr) {
+            done({ reachable: false, connected: false, status: 0, data: {}, error: String(lastErr.message || lastErr) });
+            return;
+          }
+          done(res || { reachable: false, connected: false, status: 0, data: {} });
+        });
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise
+            .then((res) => done(res || { reachable: false, connected: false, status: 0, data: {} }))
+            .catch((err) => done({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
+        }
+      } catch (err) {
+        done({ reachable: false, connected: false, status: 0, data: {}, error: String(err) });
+      }
+    });
+  }
+
+  function isCommandApprovalRequiredResponse(res) {
+    if (!res || typeof res !== 'object') return false;
+    const data = res.data && typeof res.data === 'object' ? res.data : res;
+    return Boolean(res.status === 202 || data.requires_approval === true);
+  }
+
+  function normalizeCommandApprovalPayload(res, fallbackOptions) {
+    const opts = fallbackOptions || {};
+    const data = (res && res.data && typeof res.data === 'object') ? res.data : (res || {});
+    const pending = data.pending_approval && typeof data.pending_approval === 'object' ? data.pending_approval : {};
+    const approvalId = String(data.approval_id || pending.approval_id || pending.id || '').trim();
+    const command = String(pending.command || data.command || opts.command || '').trim();
+    const explanation = String(pending.explanation || data.explanation || opts.explanation || '').trim();
+    const reason = String(pending.tier_reason || data.tier_reason || pending.reason || data.reason || '').trim();
+    const actions = Array.isArray(data.approval_actions) && data.approval_actions.length
+      ? data.approval_actions.map((a) => String(a))
+      : ['approve_once', 'approve_session', 'skip'];
+    const tabId = String(data.tab_id || pending.tab_id || opts.tab_id || '').trim();
+    const intentSummary = (pending.intent_summary && typeof pending.intent_summary === 'object')
+      ? pending.intent_summary
+      : ((data.intent_summary && typeof data.intent_summary === 'object')
+        ? data.intent_summary
+        : ((opts.intent_summary && typeof opts.intent_summary === 'object') ? opts.intent_summary : null));
+    return { approvalId, command, explanation, reason, actions, tabId, intentSummary };
+  }
+
+  function dismissCommandApprovalPrompt(approvalId) {
+    const dismissedResult = { reachable: true, connected: true, status: 0, data: { ok: false, dismissed: true }, error: 'Approval prompt dismissed' };
+    if (approvalId) {
+      const entry = pendingCommandApprovals.get(approvalId);
+      pendingCommandApprovals.delete(approvalId);
+      if (entry && typeof entry.resolve === 'function') {
+        entry.resolve(dismissedResult);
+      }
+    } else {
+      for (const entry of pendingCommandApprovals.values()) {
+        if (entry && typeof entry.resolve === 'function') {
+          entry.resolve(dismissedResult);
+        }
+      }
+      pendingCommandApprovals.clear();
+    }
+    const existing = typeof document !== 'undefined' ? document.getElementById(COMMAND_APPROVAL_OVERLAY_ID) : null;
+    if (existing && (!approvalId || existing.dataset.approvalId === approvalId)) {
+      existing.remove();
+    }
+  }
+
+  function syncCommandIntentStatus(intentSummary, res, fallbackLabel) {
+    if (!intentSummary || typeof updateAiExecutionIntentStatus !== 'function') return;
+    if (fallbackLabel) {
+      updateAiExecutionIntentStatus(intentSummary, fallbackLabel, { open: false });
+      return;
+    }
+    const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+    const nextLabel = (res && res.connected && data.ok !== false && !data.error)
+      ? 'コマンド実行完了'
+      : 'コマンド実行エラー';
+    updateAiExecutionIntentStatus(intentSummary, nextLabel, { open: false });
+  }
+
+  function submitCommandApprovalDecision(approvalId, action, meta) {
+    const info = meta || {};
+    const normalizedAction = String(action || 'skip');
+    const trackId = normalizedAction !== 'skip'
+      ? beginTrackedCommand({
+        kind: 'command_approve',
+        label: 'コマンド承認実行中',
+        detail: info.command || '',
+      })
+      : 0;
+    const payload = {
+      approval_id: approvalId,
+      action: normalizedAction,
+      command: info.command || '',
+      tab_id: info.tabId || '',
+      auto_feedback: true,
+    };
+    if (info.intentSummary && typeof info.intentSummary === 'object') {
+      payload.intent_summary = info.intentSummary;
+      if (normalizedAction !== 'skip') {
+        syncCommandIntentStatus(info.intentSummary, null, 'コマンド承認実行中');
+      }
+    }
+    return sendCommandBridgeMessage({
+      type: 'AISKEL_APPROVE_COMMAND',
+      payload,
+    }).then((res) => {
+      if (trackId) endTrackedCommand(trackId);
+      if (info.intentSummary && typeof info.intentSummary === 'object') {
+        syncCommandIntentStatus(
+          info.intentSummary,
+          res,
+          normalizedAction === 'skip' ? 'スキップ' : ''
+        );
+      }
+      if (typeof refreshBindingStatus === 'function') {
+        refreshBindingStatus();
+      }
+      return res;
+    }).catch((err) => {
+      if (trackId) endTrackedCommand(trackId);
+      if (info.intentSummary && typeof info.intentSummary === 'object') {
+        syncCommandIntentStatus(info.intentSummary, null, 'コマンド実行エラー');
+      }
+      return { reachable: false, connected: false, status: 0, data: {}, error: String(err) };
+    });
+  }
+
+  function showCommandApprovalPrompt(approvalInfo) {
+    if (!approvalInfo || !approvalInfo.approvalId || typeof document === 'undefined' || !document.body) {
+      return Promise.resolve({ reachable: false, connected: false, status: 0, data: {}, error: 'Invalid approval payload' });
+    }
+    if (pendingCommandApprovals.has(approvalInfo.approvalId)) {
+      return pendingCommandApprovals.get(approvalInfo.approvalId).promise;
+    }
+    dismissCommandApprovalPrompt();
+    let resolvePrompt = null;
+    const promise = new Promise((resolve) => {
+      resolvePrompt = resolve;
+      const overlay = document.createElement('div');
+      overlay.id = COMMAND_APPROVAL_OVERLAY_ID;
+      overlay.dataset.approvalId = approvalInfo.approvalId;
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-label', 'コマンド実行の確認');
+      overlay.style.cssText = [
+        'position:fixed',
+        'right:20px',
+        'bottom:20px',
+        // 中央インテントポップアップ(2147483646)より前面に保ち承認ボタン操作を保証する
+        'z-index:2147483647',
+        'width:min(440px,calc(100vw - 32px))',
+        'background:#1e1f22',
+        'color:#f2f3f5',
+        'border:1px solid #3f4147',
+        'border-radius:12px',
+        'box-shadow:0 12px 32px rgba(0,0,0,0.45)',
+        'padding:16px',
+        'font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
+        'font-size:13px',
+        'line-height:1.5',
+      ].join(';');
+
+      const header = document.createElement('div');
+      header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;';
+      const title = document.createElement('strong');
+      title.textContent = 'コマンド実行の確認';
+      title.style.cssText = 'font-size:14px;color:#ffffff;';
+      const badge = document.createElement('span');
+      badge.textContent = '確認が必要 (Tier 2)';
+      badge.style.cssText = 'font-size:11px;padding:2px 8px;border-radius:999px;background:#4e3a16;color:#ffd27d;font-weight:600;';
+      header.appendChild(title);
+      header.appendChild(badge);
+      overlay.appendChild(header);
+
+      const desc = document.createElement('div');
+      desc.textContent = approvalInfo.explanation || approvalInfo.reason || 'このコマンドを実行して開発を継続しますか？';
+      desc.style.cssText = 'margin-bottom:10px;color:#e3e5e8;';
+      overlay.appendChild(desc);
+
+      if (approvalInfo.command) {
+        const codeEl = document.createElement('pre');
+        codeEl.textContent = approvalInfo.command;
+        codeEl.style.cssText = [
+          'margin:0 0 12px 0',
+          'padding:8px 10px',
+          'background:#111214',
+          'border:1px solid #2b2d31',
+          'border-radius:8px',
+          'color:#a6e3a1',
+          'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
+          'font-size:12px',
+          'white-space:pre-wrap',
+          'word-break:break-all',
+          'max-height:120px',
+          'overflow:auto',
+        ].join(';');
+        overlay.appendChild(codeEl);
+      }
+
+      const statusEl = document.createElement('div');
+      statusEl.style.cssText = 'font-size:12px;color:#b5bac1;margin-bottom:10px;display:none;';
+      overlay.appendChild(statusEl);
+
+      const actionsRow = document.createElement('div');
+      actionsRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;';
+
+      const buttonSpecs = [
+        { action: 'approve_once', label: '実行する', bg: '#248046', color: '#ffffff' },
+        { action: 'approve_session', label: 'このセッション中は以降許可', bg: '#4752c4', color: '#ffffff' },
+        { action: 'skip', label: 'スキップ', bg: '#3f4147', color: '#f2f3f5' },
+      ];
+      const buttons = [];
+      let submitted = false;
+
+      const handleDecision = (action) => {
+        if (submitted) return;
+        submitted = true;
+        buttons.forEach((btn) => {
+          btn.disabled = true;
+          btn.style.opacity = '0.6';
+          btn.style.cursor = 'wait';
+        });
+        statusEl.textContent = action === 'skip' ? 'スキップを送信中...' : 'コマンドを実行中...';
+        statusEl.style.display = 'block';
+        submitCommandApprovalDecision(approvalInfo.approvalId, action, approvalInfo).then((res) => {
+          pendingCommandApprovals.delete(approvalInfo.approvalId);
+          const existing = document.getElementById(COMMAND_APPROVAL_OVERLAY_ID);
+          if (existing && existing.dataset.approvalId === approvalInfo.approvalId) {
+            existing.remove();
+          }
+          resolve(res);
+        });
+      };
+
+      buttonSpecs.forEach((spec) => {
+        if (!approvalInfo.actions.includes(spec.action)) return;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = spec.label;
+        btn.dataset.approvalAction = spec.action;
+        btn.style.cssText = [
+          `background:${spec.bg}`, `color:${spec.color}`,
+          'border:none',
+          'border-radius:6px',
+          'padding:7px 12px',
+          'font-size:12px',
+          'font-weight:600',
+          'cursor:pointer',
+        ].join(';');
+        btn.addEventListener('click', () => handleDecision(spec.action));
+        buttons.push(btn);
+        actionsRow.appendChild(btn);
+      });
+
+      overlay.appendChild(actionsRow);
+      document.body.appendChild(overlay);
+    });
+    pendingCommandApprovals.set(approvalInfo.approvalId, { promise, resolve: resolvePrompt });
+    return promise;
+  }
+
+  function handleRunCommandResponse(res, options) {
+    if (!isCommandApprovalRequiredResponse(res)) {
+      return Promise.resolve(res);
+    }
+    const approvalInfo = normalizeCommandApprovalPayload(res, options);
+    if (!approvalInfo.approvalId) {
+      return Promise.resolve(res);
+    }
+    if (approvalInfo.intentSummary) {
+      syncCommandIntentStatus(approvalInfo.intentSummary, null, '承認待ち');
+    }
+    return showCommandApprovalPrompt(approvalInfo);
+  }
+
+  function runShellCommandWithApproval(command, explanation, options) {
+    const opts = Object.assign({}, options || {});
+    const payload = {
+      command: String(command || '').trim(),
+      explanation: String(explanation || '').trim(),
+      auto_feedback: typeof opts.auto_feedback === 'boolean' ? opts.auto_feedback : true,
+    };
+    if (opts.tab_id) payload.tab_id = opts.tab_id;
+    const hasExplicitIntent = Boolean(opts.intent_summary || opts.intentSummary);
+    let extractedIntent = null;
+    let bridgeIntentSummary = null;
+    if (typeof extractExecutionIntentSummary === 'function' && typeof toBridgeIntentSummaryPayload === 'function') {
+      if (hasExplicitIntent || opts.ctx || opts.turns || opts.responseText) {
+        extractedIntent = extractExecutionIntentSummary(
+          opts.ctx || opts.turns || null,
+          opts.responseText || '',
+          {
+            intentSummary: opts.intentSummary || opts.intent_summary,
+            statusLabel: opts.statusLabel || 'コマンド実行中',
+          }
+        );
+        bridgeIntentSummary = toBridgeIntentSummaryPayload(extractedIntent, {
+          allowReasonOnly: hasExplicitIntent,
+          statusLabel: opts.statusLabel || 'コマンド実行中',
+        });
+        if (bridgeIntentSummary) {
+          payload.intent_summary = bridgeIntentSummary;
+          if (
+            typeof presentAiExecutionIntent === 'function' &&
+            (opts.showIntentPopup === true || bridgeIntentSummary.target_files.length > 0)
+          ) {
+            presentAiExecutionIntent(extractedIntent, {
+              allowReasonOnly: hasExplicitIntent,
+              statusLabel: opts.statusLabel || 'コマンド実行中',
+            });
+          }
+        }
+      }
+    }
+    const trackId = beginTrackedCommand({
+      kind: 'run_command',
+      label: 'コマンド実行中',
+      detail: payload.command,
+    });
+    return sendCommandBridgeMessage({
+      type: 'AISKEL_RUN_COMMAND',
+      payload,
+    }).then((res) => {
+      endTrackedCommand(trackId);
+      if (extractedIntent && bridgeIntentSummary && !isCommandApprovalRequiredResponse(res)) {
+        syncCommandIntentStatus(extractedIntent, res, '');
+      }
+      return handleRunCommandResponse(res, payload);
+    }).catch((err) => {
+      endTrackedCommand(trackId);
+      if (extractedIntent && bridgeIntentSummary) {
+        syncCommandIntentStatus(extractedIntent, null, 'コマンド実行エラー');
+      }
+      return { reachable: false, connected: false, status: 0, data: {}, error: String(err) };
+    });
+  }
+
   function sendBindingRuntimeMessage(message, cb) {
     const done = typeof cb === 'function' ? cb : null;
     try {
@@ -692,6 +1381,36 @@
         });
       } catch (_err) {}
     },
+    getLatestIntent: (cb, options) => {
+      const opts = options && typeof options === 'object' ? options : {};
+      sendBindingRuntimeMessage({
+        type: 'AISKEL_GET_LATEST_INTENT',
+        refresh: opts.refresh !== false,
+      }, cb);
+    },
+    onIntentUpdate: (handler) => {
+      if (typeof handler !== 'function') return;
+      try {
+        chrome.runtime.onMessage.addListener((msg) => {
+          if (msg && msg.type === 'AISKEL_INTENT_UPDATED') {
+            const summary = msg.latest_intent || msg.intent_summary || null;
+            handler({
+              reachable: msg.reachable !== false,
+              connected: msg.connected !== false,
+              has_latest_intent: Boolean(msg.has_latest_intent && summary),
+              latest_intent: summary,
+              is_new_intent: Boolean(msg.is_new_intent),
+              requires_approval: Boolean(msg.requires_approval),
+              open_popup: Boolean(msg.open_popup),
+              tab_id: msg.tab_id || '',
+            });
+          }
+        });
+      } catch (_err) {}
+    },
+    onShowIntentPopup: (handler) => registerBindingAsyncListener('AISKEL_SHOW_INTENT_POPUP', handler),
+    onToggleIntentPopup: (handler) => registerBindingAsyncListener('AISKEL_TOGGLE_INTENT_POPUP', handler),
+    onHideIntentPopup: (handler) => registerBindingAsyncListener('AISKEL_HIDE_INTENT_POPUP', handler),
     onInsertSummaryPrompt: (handler) => registerBindingAsyncListener('AISKEL_INSERT_SUMMARY_PROMPT', handler),
     onStartAutoOrganize: (handler) => registerBindingAsyncListener('AISKEL_START_AUTO_ORGANIZE', handler),
     onInsertAutoOrganizePrompt: (handler) => registerBindingAsyncListener('AISKEL_INSERT_AUTO_ORGANIZE_PROMPT', handler),
@@ -700,6 +1419,7 @@
   };
 
   function resolveBridgePasteInputElement() {
+    let fallbackEditable = null;
     const directFinders = [
       typeof findAutoRunPromptInputElement === 'function' ? findAutoRunPromptInputElement : null,
       typeof findPromptInputElement === 'function' ? findPromptInputElement : null,
@@ -712,8 +1432,13 @@
         const resolved = typeof resolvePromptEditableTarget === 'function'
           ? resolvePromptEditableTarget(found)
           : found;
-        if (resolved && resolved.isConnected && (typeof isElementVisible !== 'function' || isElementVisible(resolved))) {
+        if (!resolved || !resolved.isConnected) continue;
+        if (typeof isElementVisible !== 'function' || isElementVisible(resolved)) {
           return resolved;
+        }
+        // 非フォーカス・バックグラウンドタブ時のレイアウト未計算に備え接続済み要素を保持
+        if (!fallbackEditable) {
+          fallbackEditable = resolved;
         }
       } catch (_e) {}
     }
@@ -735,17 +1460,20 @@
           if (node.closest && (node.closest('.ql-clipboard') || node.closest(excludedSelector))) continue;
           if (node.disabled || node.readOnly) continue;
           if (node.getAttribute && (node.getAttribute('aria-disabled') === 'true' || node.getAttribute('aria-readonly') === 'true')) continue;
-          if (typeof isElementVisible === 'function' && !isElementVisible(node)) continue;
           const resolved = typeof resolvePromptEditableTarget === 'function'
             ? resolvePromptEditableTarget(node)
             : node;
-          if (resolved && resolved.isConnected && (typeof isElementVisible !== 'function' || isElementVisible(resolved))) {
+          if (!resolved || !resolved.isConnected) continue;
+          if (typeof isElementVisible !== 'function' || isElementVisible(resolved)) {
             return resolved;
+          }
+          if (!fallbackEditable) {
+            fallbackEditable = resolved;
           }
         }
       } catch (_e) {}
     }
-    return null;
+    return fallbackEditable;
   }
 
   registerBindingAsyncListener('AISKEL_BRIDGE_PASTE', (msg, reply) => {
@@ -1071,6 +1799,8 @@
     commandDetail: '',
     commandStartedAt: 0,
     commandCount: 0,
+    hasLatestIntent: false,
+    latestIntent: null,
   };
   let bindingUi = null;
   let summaryPromptInsertInFlight = false;
@@ -1335,6 +2065,480 @@
     if (codeTexts.length > 0) return true;
     const fullText = extractFullResponseText(turns);
     return /^[ \t]*(?:`{3,}|~{3,})/m.test(fullText);
+  }
+
+  const PATCH_COMMIT_TAG_RE = new RegExp(
+    '<' + 'commit(?:\\s[^>]*)?>([\\s\\S]*?)</' + 'commit>',
+    'gi'
+  );
+  const PATCH_COMMIT_OPEN_LINE_RE = new RegExp('^[ \\t]*<' + 'commit(?:\\s[^>]*)?>', 'i');
+  const PATCH_COMMIT_CLOSE_RE = new RegExp('</' + 'commit>', 'i');
+  const UNCLOSED_HANDOFF_OPEN_LINE_RE = /^[ \t]*<(?:task_handoff|aiskel_handoff)(?:\s[^>]*)?>/i;
+  const UNCLOSED_HANDOFF_CLOSE_RE = /<\/(?:task_handoff|aiskel_handoff)>/i;
+  const INVISIBLE_DELIMITER_CHARS_RE = /[\ufeff\u200b\u200c\u200d]/g;
+  const PATCH_MOVE_DIRECTIVE_RE = /^[ \t]*(?:移動|名前変更|リネーム|ファイル移動|move|mv|rename|ファイルパス|ファイル|File(?:[ \t]+path)?|Path)[ \t]*[:：][ \t]*(.+?)[ \t]*(?:->|=>)[ \t]*(.+?)[ \t]*$/i;
+  const PATCH_DELETE_DIRECTIVE_RE = /^[ \t]*(?:削除|delete|remove)[ \t]*[:：][ \t]*(.+?)[ \t]*$/i;
+  const PATCH_FILE_DIRECTIVE_RE = /^[ \t]*(?:ファイルパス|ファイル|File(?:[ \t]+path)?|Path)[ \t]*[:：][ \t]*(.+?)[ \t]*$/i;
+  const PATCH_DELETE_SUFFIX_RE = /(?:[ \t]*[\(\[（【][ \t]*(?:delete|remove|削除)[ \t]*[\)\]）】]|[ \t]+(?:delete|remove|削除))[ \t]*$/i;
+  const PATCH_CREATE_SUFFIX_RE = /[ \t]*[\(\[（【][ \t]*(?:新規作成|新規|作成|new|create|created)[ \t]*[\)\]）】][ \t]*$/i;
+  const PATCH_TARGET_NODE_PAREN_SUFFIX_RE = /[ \t]*\([A-Za-z_][A-Za-z0-9_.]*\)[ \t]*$/;
+  const PATCH_TARGET_NODE_COLON_SUFFIX_RE = /(\.[A-Za-z0-9_+-]{1,16}):[A-Za-z_][A-Za-z0-9_.]*$/;
+  const KNOWN_EXTENSIONLESS_FILENAMES = new Set([
+    'makefile', 'dockerfile', 'jenkinsfile', 'procfile', 'rakefile', 'gemfile',
+    'vagrantfile', 'justfile', 'brewfile', 'podfile', 'cartfile', 'fastfile',
+    'license', 'licence', 'readme', 'changelog', 'authors', 'notice', 'copying',
+    'codeowners', 'cname', 'build', 'workspace', 'todo', 'cmakelists',
+  ]);
+  const DISALLOWED_TARGET_LITERALS = new Set([
+    'true', 'false', 'null', 'none', 'nil', 'undefined', 'yes', 'no', 'n/a', 'na',
+    'なし', '不要', '未定', '完了',
+  ]);
+
+  function cleanPatchLineForScan(line) {
+    return line ? String(line).replace(INVISIBLE_DELIMITER_CHARS_RE, '') : '';
+  }
+
+  function findNormalizedValidPatchLineIndices(lines) {
+    const cleaned = lines.map(cleanPatchLineForScan);
+    return findValidPatchLineIndices(cleaned);
+  }
+
+  function findFencedBlockRanges(lines, skipIndices) {
+    const ranges = [];
+    let fenceChar = '';
+    let fenceLen = 0;
+    let startIdx = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (skipIndices && skipIndices.has(i)) continue;
+      const line = cleanPatchLineForScan(lines[i]);
+      if (fenceChar) {
+        const trimmed = line.trim();
+        if (trimmed.length >= fenceLen) {
+          let allSame = true;
+          for (let k = 0; k < trimmed.length; k += 1) {
+            if (trimmed[k] !== fenceChar) {
+              allSame = false;
+              break;
+            }
+          }
+          if (allSame) {
+            ranges.push({ start: startIdx, end: i, closed: true });
+            fenceChar = '';
+            fenceLen = 0;
+            startIdx = -1;
+          }
+        }
+        continue;
+      }
+      const m = HANDOFF_FENCE_OPEN_RE.exec(line);
+      if (m) {
+        const marker = m[1];
+        const info = m[2] || '';
+        if (marker[0] === '~' || !info.includes('`')) {
+          fenceChar = marker[0];
+          fenceLen = marker.length;
+          startIdx = i;
+        }
+      }
+    }
+    if (fenceChar && startIdx !== -1) {
+      ranges.push({ start: startIdx, end: lines.length - 1, closed: false });
+    }
+    return ranges;
+  }
+
+  function findPatchBodyLineIndices(lines, fencedRanges, precomputedValid) {
+    // 未閉じパッチは包含フェンス終端と<commit>前で打ち切り、後続本文の巻き込み消失を防ぐ
+    const excluded = precomputedValid ? new Set(precomputedValid) : findNormalizedValidPatchLineIndices(lines);
+    const getEnclosingFenceEnd = (lineIdx) => {
+      if (!Array.isArray(fencedRanges) || !fencedRanges.length) return lines.length;
+      for (const r of fencedRanges) {
+        if (lineIdx > r.start && lineIdx < (r.closed ? r.end : lines.length)) {
+          return r.closed ? r.end : lines.length;
+        }
+      }
+      return lines.length;
+    };
+    let inUnclosed = false;
+    let unclosedLimit = lines.length;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (excluded.has(i)) {
+        inUnclosed = false;
+        continue;
+      }
+      const cleaned = cleanPatchLineForScan(lines[i]);
+      if (inUnclosed) {
+        if (i >= unclosedLimit || PATCH_COMMIT_OPEN_LINE_RE.test(cleaned)) {
+          inUnclosed = false;
+          continue;
+        }
+        excluded.add(i);
+        if (PATCH_END_RE.test(cleaned)) {
+          inUnclosed = false;
+        }
+        continue;
+      }
+      if (PATCH_START_RE.test(cleaned)) {
+        inUnclosed = true;
+        unclosedLimit = getEnclosingFenceEnd(i);
+        excluded.add(i);
+      }
+    }
+    return excluded;
+  }
+
+  function findCommitBlockLineIndices(lines, skipIndices) {
+    const indices = new Set();
+    let inCommit = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (skipIndices && skipIndices.has(i)) continue;
+      const line = cleanPatchLineForScan(lines[i]);
+      if (inCommit) {
+        indices.add(i);
+        if (PATCH_COMMIT_CLOSE_RE.test(line)) {
+          inCommit = false;
+        }
+        continue;
+      }
+      if (PATCH_COMMIT_OPEN_LINE_RE.test(line)) {
+        indices.add(i);
+        if (!PATCH_COMMIT_CLOSE_RE.test(line)) {
+          inCommit = true;
+        }
+      }
+    }
+    return indices;
+  }
+
+  function findUnclosedHandoffLineIndices(lines, skipIndices) {
+    const indices = new Set();
+    let inHandoff = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (skipIndices && skipIndices.has(i)) continue;
+      const line = cleanPatchLineForScan(lines[i]);
+      if (inHandoff) {
+        indices.add(i);
+        if (UNCLOSED_HANDOFF_CLOSE_RE.test(line)) {
+          inHandoff = false;
+        }
+        continue;
+      }
+      if (UNCLOSED_HANDOFF_OPEN_LINE_RE.test(line)) {
+        indices.add(i);
+        if (!UNCLOSED_HANDOFF_CLOSE_RE.test(line)) {
+          inHandoff = true;
+        }
+      }
+    }
+    return indices;
+  }
+
+  function isOffsetInsideInlineBackticks(str, offset) {
+    const lineStart = offset > 0 ? (str.lastIndexOf('\n', offset - 1) + 1) : 0;
+    let openLen = 0;
+    let i = lineStart;
+    while (i < offset) {
+      if (str[i] === '`') {
+        let run = 1;
+        while (i + run < offset && str[i + run] === '`') run += 1;
+        if (openLen === 0) {
+          openLen = run;
+        } else if (run === openLen) {
+          openLen = 0;
+        }
+        i += run;
+        continue;
+      }
+      i += 1;
+    }
+    return openLen > 0;
+  }
+
+  function cleanExtractedTargetPath(rawPath, options) {
+    if (!rawPath) return '';
+    const allowTrailingSlash = Boolean(options && options.allowTrailingSlash);
+    const trimmedRaw = cleanPatchLineForScan(rawPath).trim();
+    const wasQuoted =
+      (trimmedRaw.startsWith('`') && trimmedRaw.endsWith('`')) ||
+      (trimmedRaw.startsWith('"') && trimmedRaw.endsWith('"')) ||
+      (trimmedRaw.startsWith("'") && trimmedRaw.endsWith("'"));
+    let p = trimmedRaw
+      .replace(/^`+/, '').replace(/`+$/, '').trim()
+      .replace(/^["']/, '').replace(/["']$/, '').trim();
+    if (!p || p.length > 300) return '';
+    if (/[\r\n<>|*?。、！？「」『』（）【】；]/.test(p)) return '';
+    if (p.includes('://')) return '';
+    if (DISALLOWED_TARGET_LITERALS.has(p.toLowerCase())) return '';
+    // 自然文やYAML/JSリテラルをファイルパスとして誤抽出しないようパス構造を検証する
+    if (!wasQuoted && /\s/.test(p)) {
+      if (/[\u3040-\u30ff\u4e00-\u9fff]/.test(p) && !/\.[A-Za-z0-9_+-]{1,16}$/.test(p) && !(allowTrailingSlash && /[\/\\]$/.test(p))) {
+        return '';
+      }
+      if (!/[\/\\]/.test(p) && !/\.[A-Za-z0-9_+-]{1,16}$/.test(p)) {
+        return '';
+      }
+    }
+    const normalized = p.replace(/\\/g, '/');
+    const hasSlash = normalized.includes('/');
+    const endsWithSlash = normalized.endsWith('/');
+    if (endsWithSlash && !allowTrailingSlash) return '';
+    const checkTarget = endsWithSlash ? normalized.replace(/\/+$/, '') : normalized;
+    if (!checkTarget) return '';
+    const baseName = checkTarget.split('/').pop() || '';
+    if (!baseName) return '';
+    if (!hasSlash) {
+      const isDotfile = /^\.[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(baseName);
+      const hasExt = /\.[A-Za-z0-9_+-]{1,16}$/.test(baseName) && baseName.indexOf('.') > 0;
+      const isKnown = KNOWN_EXTENSIONLESS_FILENAMES.has(baseName.toLowerCase());
+      if (!isDotfile && !hasExt && !isKnown) return '';
+    } else if (!endsWithSlash && !wasQuoted && /\s/.test(baseName) && !/\.[A-Za-z0-9_+-]{1,16}$/.test(baseName)) {
+      return '';
+    }
+    return p;
+  }
+
+  function stripTargetNodeSuffix(rawPath) {
+    if (!rawPath) return '';
+    return String(rawPath)
+      .replace(PATCH_TARGET_NODE_PAREN_SUFFIX_RE, '')
+      .replace(PATCH_TARGET_NODE_COLON_SUFFIX_RE, '$1');
+  }
+
+  function parsePatchFileDirectiveLine(line) {
+    if (!line) return null;
+    const cleanedLine = cleanPatchLineForScan(line);
+    const moveMatch = PATCH_MOVE_DIRECTIVE_RE.exec(cleanedLine);
+    if (moveMatch) {
+      const fromPath = cleanExtractedTargetPath(moveMatch[1]);
+      const toPath = cleanExtractedTargetPath(moveMatch[2], { allowTrailingSlash: true });
+      if (fromPath && toPath) {
+        return { label: fromPath + ' -> ' + toPath, isMoveOrDelete: true };
+      }
+      return null;
+    }
+    const delMatch = PATCH_DELETE_DIRECTIVE_RE.exec(cleanedLine);
+    if (delMatch) {
+      const raw = stripTargetNodeSuffix(String(delMatch[1] || '').replace(PATCH_DELETE_SUFFIX_RE, ''));
+      const delPath = cleanExtractedTargetPath(raw);
+      if (delPath) {
+        return { label: delPath + ' (削除)', isMoveOrDelete: true };
+      }
+      return null;
+    }
+    const fileMatch = PATCH_FILE_DIRECTIVE_RE.exec(cleanedLine);
+    if (fileMatch) {
+      const rawVal = String(fileMatch[1] || '');
+      const isDelete = PATCH_DELETE_SUFFIX_RE.test(rawVal);
+      const stripped = stripTargetNodeSuffix(
+        rawVal
+          .replace(PATCH_DELETE_SUFFIX_RE, '')
+          .replace(PATCH_CREATE_SUFFIX_RE, '')
+      );
+      const filePath = cleanExtractedTargetPath(stripped);
+      if (!filePath) return null;
+      return {
+        label: isDelete ? (filePath + ' (削除)') : filePath,
+        isMoveOrDelete: isDelete,
+      };
+    }
+    return null;
+  }
+
+  function extractPatchCommitMessage(text) {
+    if (!text) return '';
+    const raw = stripTaskHandoffXmlOutsidePatches(String(text));
+    const commitHintRe = new RegExp('<' + 'commit(?:\\s|>)', 'i');
+    if (!commitHintRe.test(raw)) return '';
+    const lines = raw.split(/\r?\n/);
+    const validPatchLines = findNormalizedValidPatchLineIndices(lines);
+    const ranges = findFencedBlockRanges(lines, validPatchLines);
+    const patchIndices = findPatchBodyLineIndices(lines, ranges, validPatchLines);
+    const segments = [];
+    if (patchIndices.size === 0) {
+      segments.push(raw);
+    } else {
+      let buf = [];
+      for (let i = 0; i < lines.length; i += 1) {
+        if (patchIndices.has(i)) {
+          if (buf.length) {
+            segments.push(buf.join('\n'));
+            buf = [];
+          }
+        } else {
+          buf.push(lines[i]);
+        }
+      }
+      if (buf.length) segments.push(buf.join('\n'));
+    }
+    let lastMsg = '';
+    for (const seg of segments) {
+      let m = null;
+      PATCH_COMMIT_TAG_RE.lastIndex = 0;
+      while ((m = PATCH_COMMIT_TAG_RE.exec(seg)) !== null) {
+        if (isOffsetInsideInlineBackticks(seg, m.index)) continue;
+        const body = String(m[1] || '').trim();
+        if (body) lastMsg = body;
+      }
+    }
+    return lastMsg;
+  }
+
+  function extractPatchTargetFiles(text) {
+    if (!text) return [];
+    const raw = stripTaskHandoffXmlOutsidePatches(String(text));
+    const lines = raw.split(/\r?\n/);
+    const validPatchLines = findNormalizedValidPatchLineIndices(lines);
+    const ranges = findFencedBlockRanges(lines, validPatchLines);
+    const patchBodyLines = findPatchBodyLineIndices(lines, ranges, validPatchLines);
+    const commitLines = findCommitBlockLineIndices(lines, patchBodyLines);
+    const outFiles = [];
+    const seen = new Set();
+
+    const scanLineIndices = (indices) => {
+      let hasPatchBody = false;
+      let hasCommit = false;
+      let hasMoveOrDelete = false;
+      const found = [];
+      for (const idx of indices) {
+        if (patchBodyLines.has(idx)) {
+          hasPatchBody = true;
+          continue;
+        }
+        if (commitLines.has(idx)) {
+          hasCommit = true;
+          continue;
+        }
+        const directive = parsePatchFileDirectiveLine(lines[idx]);
+        if (directive) {
+          if (directive.isMoveOrDelete) hasMoveOrDelete = true;
+          found.push(directive.label);
+        }
+      }
+      if (hasPatchBody || hasCommit || hasMoveOrDelete) {
+        for (const label of found) {
+          if (!seen.has(label)) {
+            seen.add(label);
+            outFiles.push(label);
+          }
+        }
+      }
+    };
+
+    if (ranges.length > 0) {
+      const fencedSet = new Set();
+      for (const r of ranges) {
+        for (let i = r.start; i <= r.end; i += 1) fencedSet.add(i);
+        const innerStart = r.start + 1;
+        const innerEnd = r.closed ? (r.end - 1) : r.end;
+        const innerIndices = [];
+        for (let i = innerStart; i <= innerEnd; i += 1) innerIndices.push(i);
+        scanLineIndices(innerIndices);
+      }
+      const outsideIndices = [];
+      let hasOutsideEvidence = false;
+      for (let i = 0; i < lines.length; i += 1) {
+        if (fencedSet.has(i)) continue;
+        outsideIndices.push(i);
+        if (patchBodyLines.has(i) || commitLines.has(i)) hasOutsideEvidence = true;
+      }
+      if (hasOutsideEvidence) {
+        scanLineIndices(outsideIndices);
+      }
+    } else {
+      const allIndices = [];
+      for (let i = 0; i < lines.length; i += 1) allIndices.push(i);
+      scanLineIndices(allIndices);
+    }
+    return outFiles;
+  }
+
+  function extractReasonTextFromResponse(text) {
+    if (!text) return '';
+    const raw = stripTaskHandoffXmlOutsidePatches(String(text));
+    const lines = raw.split(/\r?\n/);
+    const validPatchLines = findNormalizedValidPatchLineIndices(lines);
+    const ranges = findFencedBlockRanges(lines, validPatchLines);
+    const patchBodyLines = findPatchBodyLineIndices(lines, ranges, validPatchLines);
+    const commitLines = findCommitBlockLineIndices(lines, patchBodyLines);
+    const fencedLines = new Set();
+    for (const r of ranges) {
+      for (let i = r.start; i <= r.end; i += 1) fencedLines.add(i);
+    }
+    const skipForUnclosedHandoff = new Set([...patchBodyLines, ...fencedLines]);
+    const unclosedHandoffLines = findUnclosedHandoffLineIndices(lines, skipForUnclosedHandoff);
+    const kept = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      if (patchBodyLines.has(i) || commitLines.has(i) || fencedLines.has(i) || unclosedHandoffLines.has(i)) {
+        continue;
+      }
+      const line = lines[i];
+      if (HANDOFF_STOP_SIGNAL_LINE_RE.test(cleanPatchLineForScan(line))) continue;
+      if (parsePatchFileDirectiveLine(line)) continue;
+      kept.push(line);
+    }
+    const joined = kept.join('\n');
+    const withoutInlineCommit = joined.replace(PATCH_COMMIT_TAG_RE, (match, _body, offset) => (
+      isOffsetInsideInlineBackticks(joined, offset) ? match : ''
+    ));
+    return withoutInlineCommit
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  function extractAiActionSummaryFromText(text) {
+    if (!text) {
+      return { reasonText: '', targetFiles: [], commitMessage: '' };
+    }
+    const raw = String(text);
+    return {
+      reasonText: extractReasonTextFromResponse(raw),
+      targetFiles: extractPatchTargetFiles(raw),
+      commitMessage: extractPatchCommitMessage(raw),
+    };
+  }
+
+  function extractAiActionSummaryFromTurns(turns) {
+    if (!Array.isArray(turns) || !turns.length) {
+      return { reasonText: '', targetFiles: [], commitMessage: '' };
+    }
+    const hasNonCodeExtractor = typeof extractNonCodeResponseText === 'function';
+    const nonCodeText = hasNonCodeExtractor ? extractNonCodeResponseText(turns) : '';
+    let reasonText = extractReasonTextFromResponse(nonCodeText);
+    const { codeTexts } = collectResponseTexts(turns);
+    const targetFiles = [];
+    const seenFiles = new Set();
+    let commitMessage = '';
+    for (const src of codeTexts) {
+      const files = extractPatchTargetFiles(src);
+      for (const fileLabel of files) {
+        if (!seenFiles.has(fileLabel)) {
+          seenFiles.add(fileLabel);
+          targetFiles.push(fileLabel);
+        }
+      }
+      const msg = extractPatchCommitMessage(src);
+      if (msg) commitMessage = msg;
+    }
+    // DOMコード除外済みで空の応答をfullTextへフォールバックすると裸<pre>のコードが漏洩するため抑止する
+    const needReasonFallback = !hasNonCodeExtractor && !reasonText;
+    if (needReasonFallback || !targetFiles.length || !commitMessage) {
+      const fullText = extractFullResponseText(turns);
+      if (needReasonFallback) {
+        reasonText = extractReasonTextFromResponse(fullText);
+      }
+      if (!targetFiles.length) {
+        for (const fileLabel of extractPatchTargetFiles(fullText)) {
+          if (!seenFiles.has(fileLabel)) {
+            seenFiles.add(fileLabel);
+            targetFiles.push(fileLabel);
+          }
+        }
+      }
+      if (!commitMessage) {
+        commitMessage = extractPatchCommitMessage(fullText);
+      }
+    }
+    return { reasonText, targetFiles, commitMessage };
   }
 
   const MONITOR_COPY_SUBCOMMANDS = ["c", "copy", "cp", "-c", "--copy"];
@@ -4575,12 +5779,13 @@
     return normalizeKatexArtifacts(parts.join(''));
   }
 
-  function extractFallbackModelTurnText(turn) {
+  function extractFallbackModelTurnText(turn, options) {
     if (!turn) return '';
     const modelRoot = findFirstModelContentRoot(turn) || turn;
     if (typeof serializeResponseNode === 'function') {
-      return serializeResponseNode(modelRoot).replace(/\n{3,}/g, '\n\n').trim();
+      return serializeResponseNode(modelRoot, options).replace(/\n{3,}/g, '\n\n').trim();
     }
+    if (options && options.excludeCodeBlocks) return '';
     return normalizeKatexArtifacts(modelRoot.innerText || modelRoot.textContent || '').trim();
   }
 
@@ -4757,12 +5962,13 @@
     return fence + pad + text + pad + fence;
   }
 
-  function serializeResponseNode(node) {
+  function serializeResponseNode(node, options) {
     if (!node) return '';
     if (node.nodeType === 3) {
       return node.nodeValue || '';
     }
     if (node.nodeType !== 1) return '';
+    const excludeCodeBlocks = Boolean(options && options.excludeCodeBlocks);
     if (
       node.matches(
         'ms-thought-chunk, model-thoughts, .thoughts-container, ms-chat-loading-indicator, .thinking-progress-icon, [data-aiskel-ui="true"], ' +
@@ -4776,7 +5982,7 @@
       return '';
     }
     if (node.matches('ms-code-block, code-block')) {
-      return formatCodeBlockMarkdown(node);
+      return excludeCodeBlocks ? '' : formatCodeBlockMarkdown(node);
     }
     if (node.matches('.katex, [data-math]')) {
       return extractKatexElementText(node);
@@ -4785,6 +5991,7 @@
     if (tag === 'BR') return '\n';
     if (tag === 'HR') return '\n---\n';
     if (tag === 'PRE') {
+      if (excludeCodeBlocks) return '';
       if (!node.closest('ms-code-block, code-block') && node.querySelector('code[class*="language-"]')) {
         return formatCodeBlockMarkdown(node);
       }
@@ -4801,16 +6008,17 @@
         if (child.nodeType !== 1) continue;
         const cTag = (child.tagName || '').toUpperCase();
         if (cTag === 'TD' || cTag === 'TH') {
-          cells.push(serializeResponseNode(child).replace(/\s+/g, ' ').trim());
+          cells.push(serializeResponseNode(child, options).replace(/\s+/g, ' ').trim());
         }
       }
       if (cells.length) {
+        if (excludeCodeBlocks && !cells.some(Boolean)) return '';
         return '\n| ' + cells.join(' | ') + ' |\n';
       }
     }
     const parts = [];
     for (let child = node.firstChild; child; child = child.nextSibling) {
-      parts.push(serializeResponseNode(child));
+      parts.push(serializeResponseNode(child, options));
     }
     const inner = parts.join('');
     if (tag === ('COM' + 'MIT')) {
@@ -4863,10 +6071,12 @@
     return inner;
   }
 
-  function extractFullResponseText(turns) {
+  function extractResponseTextFromTurns(turns, options) {
     if (!Array.isArray(turns) || !turns.length) return '';
+    const excludeCodeBlocks = Boolean(options && options.excludeCodeBlocks);
     const turnOutputs = [];
     for (const turn of turns) {
+      if (!turn || typeof turn.querySelectorAll !== 'function') continue;
       const candidates = Array.from(turn.querySelectorAll('ms-text-chunk, ms-code-block'));
       const topChunks = candidates.filter((el) => {
         if (isInsideThoughtChunk(el)) return false;
@@ -4879,35 +6089,56 @@
         }
         return true;
       });
-      const chunkTexts = [];
-      for (const chunk of topChunks) {
-        const rendered = chunk.matches('ms-code-block')
-          ? formatCodeBlockMarkdown(chunk)
-          : serializeResponseNode(chunk);
-        const cleaned = rendered.replace(/\n{3,}/g, '\n\n').trim();
-        if (cleaned) chunkTexts.push(cleaned);
+      if (topChunks.length) {
+        const chunkTexts = [];
+        for (const chunk of topChunks) {
+          if (chunk.matches('ms-code-block')) {
+            if (excludeCodeBlocks) continue;
+            const rendered = formatCodeBlockMarkdown(chunk).replace(/\n{3,}/g, '\n\n').trim();
+            if (rendered) chunkTexts.push(rendered);
+            continue;
+          }
+          const cleaned = serializeResponseNode(chunk, options).replace(/\n{3,}/g, '\n\n').trim();
+          if (cleaned) chunkTexts.push(cleaned);
+        }
+        if (chunkTexts.length) {
+          turnOutputs.push(chunkTexts.join('\n\n'));
+          continue;
+        }
+        // コードブロックのみのターンでフォールバック走査へ落ちないようここで打ち切る
+        if (excludeCodeBlocks) continue;
       }
-      if (chunkTexts.length) {
-        turnOutputs.push(chunkTexts.join('\n\n'));
-      } else {
-        const geminiChunks = getGeminiTopResponseChunks(turn);
+      const geminiChunks = getGeminiTopResponseChunks(turn);
+      if (geminiChunks.length) {
         const geminiTexts = [];
         for (const chunk of geminiChunks) {
-          const rendered = chunk.matches('code-block')
-            ? formatCodeBlockMarkdown(chunk)
-            : serializeResponseNode(chunk);
-          const cleaned = rendered.replace(/\n{3,}/g, '\n\n').trim();
+          if (chunk.matches('code-block')) {
+            if (excludeCodeBlocks) continue;
+            const rendered = formatCodeBlockMarkdown(chunk).replace(/\n{3,}/g, '\n\n').trim();
+            if (rendered) geminiTexts.push(rendered);
+            continue;
+          }
+          const cleaned = serializeResponseNode(chunk, options).replace(/\n{3,}/g, '\n\n').trim();
           if (cleaned) geminiTexts.push(cleaned);
         }
         if (geminiTexts.length) {
           turnOutputs.push(geminiTexts.join('\n\n'));
-        } else {
-          const fallbackTxt = extractFallbackModelTurnText(turn);
-          if (fallbackTxt) turnOutputs.push(fallbackTxt);
+          continue;
         }
+        if (excludeCodeBlocks) continue;
       }
+      const fallbackTxt = extractFallbackModelTurnText(turn, options);
+      if (fallbackTxt) turnOutputs.push(fallbackTxt);
     }
     return turnOutputs.join('\n\n').trim();
+  }
+
+  function extractFullResponseText(turns) {
+    return extractResponseTextFromTurns(turns);
+  }
+
+  function extractNonCodeResponseText(turns) {
+    return extractResponseTextFromTurns(turns, { excludeCodeBlocks: true });
   }
 
   const TURN_COPY_RESPONSE_ATTR = 'data-aiskel-copy-response';
@@ -7206,6 +8437,38 @@
       ? getActiveConfigInferStateForCurrentProject()
       : null;
     const isConfigInferActive = Boolean(activeConfigInfer && activeConfigInfer.active);
+    const hasPatchForIntent = !isDiscoveryMode && (
+      typeof opts.hasPatchBlock === 'boolean'
+        ? opts.hasPatchBlock
+        : (typeof hasPatchBlockInTurns === 'function' && hasPatchBlockInTurns(ctx.modelTurns))
+    );
+    const intentStatusLabel = isOrganizeActive
+      ? '階層整理パッチ適用中'
+      : (isConfigInferActive
+        ? '設定推論パッチ適用中'
+        : (isStopRequested ? 'パッチ適用中' : 'パッチ検証・適用中'));
+    let executionIntentSummary = null;
+    let bridgeIntentSummary = null;
+    if (hasPatchForIntent && typeof extractExecutionIntentSummary === 'function' && typeof toBridgeIntentSummaryPayload === 'function') {
+      executionIntentSummary = extractExecutionIntentSummary(ctx, responseText, {
+        statusLabel: intentStatusLabel,
+      });
+      bridgeIntentSummary = toBridgeIntentSummaryPayload(executionIntentSummary, {
+        hasPatchBlock: true,
+        statusLabel: intentStatusLabel,
+      });
+      if (bridgeIntentSummary && typeof presentAiExecutionIntent === 'function') {
+        presentAiExecutionIntent(executionIntentSummary, {
+          hasPatchBlock: true,
+          statusLabel: intentStatusLabel,
+        });
+      }
+    }
+    const syncHandoffIntentStatus = (label) => {
+      if (label && executionIntentSummary && bridgeIntentSummary && typeof updateAiExecutionIntentStatus === 'function') {
+        updateAiExecutionIntentStatus(executionIntentSummary, label, { open: false });
+      }
+    };
     inFlightKeys.add(dedupKey);
     const trackLabel = isDiscoveryMode
       ? 'aiskel -g スコープ探索中'
@@ -7242,6 +8505,9 @@
       config_infer_mode: isConfigInferActive,
       config_infer_target: isConfigInferActive ? String(activeConfigInfer.targetFile || 'ai_meta/config.json') : undefined,
     };
+    if (bridgeIntentSummary) {
+      handoffPayload.intent_summary = bridgeIntentSummary;
+    }
     try {
       handoffTransport.createHandoff(
         handoffPayload,
@@ -7251,6 +8517,7 @@
           try {
             const abortedRes = checkDispatchCallbackAborted(dispatchTurnSnapshot, actionName, forceReverify);
             if (abortedRes) {
+              syncHandoffIntentStatus('処理中断');
               if (onDone) onDone(abortedRes);
               return;
             }
@@ -7258,6 +8525,7 @@
             if (res && res.connected && data.ok) {
               markExecuted(dedupKey);
               if (data.duplicate_skipped) {
+                syncHandoffIntentStatus('処理済み');
                 const dupMsg = String(data.message || 'この応答は既に処理済みです');
                 if (forceReverify) {
                   showToast('aiskel 再検証: ' + dupMsg, false);
@@ -7335,6 +8603,17 @@
               }
               const applyFailed = Boolean((data.apply_attempted && !data.applied) || data.next_task_error);
               const skippedOther = Boolean(data.skipped && !data.apply_attempted && !data.stop_signal_detected && !data.limit_reached && !data.next_task_handoff && !data.all_tasks_completed && !data.next_task_error && !data.discovery_stopped);
+              if (applyFailed) {
+                syncHandoffIntentStatus('パッチ適用エラー');
+              } else if (data.apply_attempted && data.applied) {
+                syncHandoffIntentStatus(data.test_failed ? 'パッチ適用完了（テスト失敗）' : 'パッチ適用完了');
+              } else if (data.check_attempted && !data.check_passed) {
+                syncHandoffIntentStatus('事前検証エラー（修正引き継ぎ）');
+              } else if (skippedOther || data.skipped) {
+                syncHandoffIntentStatus('スキップ');
+              } else {
+                syncHandoffIntentStatus('引き継ぎ中');
+              }
               if (forceReverify && skippedOther) {
                 showToast('aiskel 再検証: ' + String(data.apply_message || data.message || '引き継ぎ対象をスキップしました'), false);
               }
@@ -7351,12 +8630,14 @@
               return;
             }
             if (res && res.status === 409) {
+              syncHandoffIntentStatus('未紐づけのためスキップ');
               if (typeof refreshBindingStatus === 'function') refreshBindingStatus();
               const msg = data.message || 'タブがVSCodeと紐づけられていません';
               showToast('aiskel スキップ: ' + msg, true);
               if (onDone) onDone({ ok: false, status: 'error', reason: 'not_bound', httpStatus: 409, action: actionName, data, message: msg });
               return;
             }
+            syncHandoffIntentStatus('実行エラー');
             if (!res || !res.reachable) {
               showToast('aiskel 新規タブ引き継ぎエラー: ローカルブリッジに接続できません', true);
               if (onDone) onDone({ ok: false, status: 'error', reason: 'unreachable', action: actionName, message: 'ローカルブリッジに接続できません' });
@@ -7366,6 +8647,7 @@
             showToast('aiskel 新規タブ引き継ぎエラー: ' + errMsg, true);
             if (onDone) onDone({ ok: false, status: 'error', reason: 'http_error', httpStatus: res.status || 0, action: actionName, data, message: String(errMsg) });
           } catch (err) {
+            syncHandoffIntentStatus('実行エラー');
             const errText = err && err.message ? err.message : String(err || '内部エラー');
             notifySessionDispatchError('aiskel 引き継ぎ処理例外', errText, errText);
             if (onDone) onDone({ ok: false, status: 'error', reason: 'exception', action: actionName, message: errText });
@@ -7375,6 +8657,7 @@
     } catch (err) {
       if (trackId && typeof endTrackedCommand === 'function') endTrackedCommand(trackId);
       inFlightKeys.delete(dedupKey);
+      syncHandoffIntentStatus('実行エラー');
       const errText = err && err.message ? err.message : String(err || '送信開始エラー');
       notifySessionDispatchError('aiskel 引き継ぎ開始エラー', errText, errText);
       if (onDone) onDone({ ok: false, status: 'error', reason: 'dispatch_exception', action: actionName, message: errText });
@@ -7836,6 +9119,852 @@
     parent.appendChild(host);
     activeErrorHost = host;
   }
+
+  const INTENT_INVISIBLE_CHARS_RE = /[\ufeff\u200b\u200c\u200d]/g;
+  const INTENT_STOP_SIGNAL_RE = /^[ \t]*\[AISKEL-(?:NO-DEFECTS|DONE)\][ \t]*$/i;
+  // パッチ適用時のコミットタグ誤抽出を防ぐため開始/終了タグ文字列を分割構築する
+  const INTENT_COMMIT_OPEN_RE = new RegExp('^[ \\t]*<' + 'commit(?:\\s[^>]*)?>', 'i');
+  const INTENT_INLINE_COMMIT_RE = new RegExp('<' + 'commit(?:\\s[^>]*)?>[\\s\\S]*?</' + 'commit>', 'gi');
+  const INTENT_META_TAG_OPEN_RE = new RegExp('^[ \\t]*<(task_handoff|aiskel_handoff|' + 'commit)(?:\\s[^>]*)?>', 'i');
+  const INTENT_DELETE_SUFFIX_RE = /\s*[\(（]\s*(?:削除|delete|deleted|remove|removed)\s*[\)）]\s*$/i;
+  const INTENT_CREATE_SUFFIX_RE = /\s*[\(（]\s*(?:新規作成|新規|create|created|new|added)\s*[\)）]\s*$/i;
+  const INTENT_MOVE_SEP_RE = /\s+(?:->|=>)\s+/;
+
+  function isIntentOffsetInsideBackticks(str, offset) {
+    const lineStart = offset > 0 ? (str.lastIndexOf('\n', offset - 1) + 1) : 0;
+    let openLen = 0;
+    let i = lineStart;
+    while (i < offset) {
+      if (str[i] === '`') {
+        let run = 1;
+        while (i + run < offset && str[i + run] === '`') run += 1;
+        if (openLen === 0) {
+          openLen = run;
+        } else if (run === openLen) {
+          openLen = 0;
+        }
+        i += run;
+        continue;
+      }
+      i += 1;
+    }
+    return openLen > 0;
+  }
+
+  function isIntentClosingFenceLine(trimmed, fenceChar, fenceLen) {
+    if (trimmed.length < fenceLen) return false;
+    for (let i = 0; i < trimmed.length; i += 1) {
+      if (trimmed[i] !== fenceChar) return false;
+    }
+    return true;
+  }
+
+  function sanitizeIntentReasonText(rawText) {
+    const src = String(rawText || '').replace(/\r\n?/g, '\n');
+    if (!src.trim()) return '';
+    if (typeof extractReasonTextFromResponse === 'function') {
+      return extractReasonTextFromResponse(src);
+    }
+    const lines = src.split('\n');
+    const kept = [];
+    let fenceChar = '';
+    let fenceLen = 0;
+    let inPatchBlock = false;
+    let inMetaTag = '';
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const cleaned = line.replace(INTENT_INVISIBLE_CHARS_RE, '');
+      const trimmed = cleaned.trim();
+
+      if (inMetaTag) {
+        if (trimmed.toLowerCase().includes('</' + inMetaTag + '>')) {
+          inMetaTag = '';
+        }
+        continue;
+      }
+
+      if (fenceChar) {
+        if (isIntentClosingFenceLine(trimmed, fenceChar, fenceLen)) {
+          fenceChar = '';
+          fenceLen = 0;
+        }
+        continue;
+      }
+
+      const fenceMatch = cleaned.match(/^[ \t]*([`~]{3,})(.*)$/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const info = fenceMatch[2] || '';
+        // CommonMark準拠: バッククォートフェンスのinfo部に`を含むインライン記法を誤認しない
+        if (marker[0] === '~' || !info.includes('`')) {
+          fenceChar = marker[0];
+          fenceLen = marker.length;
+          continue;
+        }
+      }
+
+      if (inPatchBlock) {
+        if (/^[ \t]*>{4,}\s*$/.test(cleaned)) {
+          inPatchBlock = false;
+          continue;
+        }
+        if (!INTENT_COMMIT_OPEN_RE.test(cleaned)) {
+          continue;
+        }
+        inPatchBlock = false;
+      }
+
+      if (/^[ \t]*<{4,}\s*$/.test(cleaned)) {
+        inPatchBlock = true;
+        continue;
+      }
+
+      const metaMatch = INTENT_META_TAG_OPEN_RE.exec(cleaned);
+      if (metaMatch) {
+        const tag = metaMatch[1].toLowerCase();
+        if (!trimmed.toLowerCase().includes('</' + tag + '>')) {
+          inMetaTag = tag;
+        }
+        continue;
+      }
+
+      if (INTENT_STOP_SIGNAL_RE.test(cleaned)) {
+        continue;
+      }
+
+      kept.push(line);
+    }
+
+    const joined = kept.join('\n');
+    const withoutInlineCommit = joined.replace(INTENT_INLINE_COMMIT_RE, (match, offset) => (
+      isIntentOffsetInsideBackticks(joined, offset) ? match : ''
+    ));
+    return withoutInlineCommit.replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function normalizeIntentTargetFiles(rawFiles) {
+    const list = Array.isArray(rawFiles) ? rawFiles : [];
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i];
+      let text = '';
+      if (typeof item === 'string') {
+        text = item.trim();
+      } else if (item && typeof item === 'object') {
+        const fromPath = String(item.from || item.old_path || item.oldPath || item.source || '').trim();
+        const toPath = String(item.to || item.new_path || item.newPath || item.target || item.dest || '').trim();
+        const act = String(item.action || '').trim().toLowerCase();
+        if (fromPath && toPath) {
+          text = fromPath + ' -> ' + toPath;
+        } else {
+          const p = String(item.path || item.file || item.rel_path || '').trim();
+          if (p) {
+            if ((act === 'delete' || act === 'deleted' || act === 'remove' || act === 'removed') && !INTENT_DELETE_SUFFIX_RE.test(p)) {
+              text = p + ' (削除)';
+            } else if ((act === 'create' || act === 'created' || act === 'new' || act === 'add' || act === 'added') && !INTENT_CREATE_SUFFIX_RE.test(p)) {
+              text = p + ' (新規)';
+            } else {
+              text = p;
+            }
+          }
+        }
+      }
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      out.push(text);
+    }
+    return out;
+  }
+
+  function parseTargetFileEntry(entry) {
+    const raw = String(entry || '').trim();
+    if (INTENT_DELETE_SUFFIX_RE.test(raw)) {
+      return {
+        action: 'delete',
+        badge: '削除',
+        label: raw.replace(INTENT_DELETE_SUFFIX_RE, '').trim() || raw,
+        raw,
+      };
+    }
+    if (INTENT_CREATE_SUFFIX_RE.test(raw)) {
+      return {
+        action: 'create',
+        badge: '新規',
+        label: raw.replace(INTENT_CREATE_SUFFIX_RE, '').trim() || raw,
+        raw,
+      };
+    }
+    const moveMatch = INTENT_MOVE_SEP_RE.exec(raw);
+    if (moveMatch && moveMatch.index > 0 && raw.slice(moveMatch.index + moveMatch[0].length).trim()) {
+      return {
+        action: 'move',
+        badge: '移動',
+        label: raw,
+        raw,
+      };
+    }
+    return {
+      action: 'modify',
+      badge: '変更',
+      label: raw,
+      raw,
+    };
+  }
+
+  function normalizeAiIntentSummary(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const rawReason = typeof src.reasonText === 'string'
+      ? src.reasonText
+      : (typeof src.reason_text === 'string'
+        ? src.reason_text
+        : (typeof src.reason === 'string' ? src.reason : ''));
+    const reasonText = sanitizeIntentReasonText(rawReason);
+    const rawFiles = Array.isArray(src.targetFiles)
+      ? src.targetFiles
+      : (Array.isArray(src.target_files)
+        ? src.target_files
+        : (Array.isArray(src.files) ? src.files : []));
+    const targetFiles = normalizeIntentTargetFiles(rawFiles);
+    const rawCommit = typeof src.commitMessage === 'string'
+      ? src.commitMessage
+      : (typeof src.commit_message === 'string' ? src.commit_message : '');
+    const commitMessage = String(rawCommit || '').trim();
+    const title = String(src.title || '').trim() || 'AIの実行内容';
+    const statusLabel = String(src.statusLabel || src.status_label || '').trim();
+    const updatedAtRaw = src.updatedAt !== undefined ? src.updatedAt : src.updated_at;
+    let updatedAt = 0;
+    if (typeof updatedAtRaw === 'number' && Number.isFinite(updatedAtRaw) && updatedAtRaw > 0) {
+      updatedAt = updatedAtRaw;
+    } else if (updatedAtRaw instanceof Date && Number.isFinite(updatedAtRaw.getTime()) && updatedAtRaw.getTime() > 0) {
+      updatedAt = updatedAtRaw.getTime();
+    } else if (typeof updatedAtRaw === 'string' && updatedAtRaw.trim()) {
+      const parsed = Date.parse(updatedAtRaw);
+      if (Number.isFinite(parsed) && parsed > 0) updatedAt = parsed;
+    }
+    const hasContent = Boolean(reasonText || targetFiles.length > 0 || commitMessage);
+    return {
+      reasonText,
+      targetFiles,
+      commitMessage,
+      title,
+      statusLabel,
+      updatedAt,
+      hasContent,
+    };
+  }
+
+  function formatIntentTimestamp(epochMs) {
+    if (!epochMs || !Number.isFinite(epochMs)) return '';
+    try {
+      const d = new Date(epochMs);
+      if (Number.isNaN(d.getTime())) return '';
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      const ss = String(d.getSeconds()).padStart(2, '0');
+      return hh + ':' + mm + ':' + ss;
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function appendInlineCodeTokens(parent, text) {
+    const value = String(text || '');
+    const codeRe = /`[^`\n]+`/g;
+    let cursor = 0;
+    let match = codeRe.exec(value);
+    while (match) {
+      if (match.index > cursor) {
+        parent.appendChild(document.createTextNode(value.slice(cursor, match.index)));
+      }
+      const token = match[0];
+      const codeEl = document.createElement('code');
+      codeEl.className = 'inline-code';
+      codeEl.textContent = token.slice(1, -1);
+      parent.appendChild(codeEl);
+      cursor = match.index + token.length;
+      match = codeRe.exec(value);
+    }
+    if (cursor < value.length) {
+      parent.appendChild(document.createTextNode(value.slice(cursor)));
+    }
+  }
+
+  function appendFormattedInlineText(parent, text) {
+    const value = String(text || '');
+    const tokenRe = /(`[^`\n]+`|\*\*(?:[^*\n]|\*(?!\*))+\*\*)/g;
+    let cursor = 0;
+    let match = tokenRe.exec(value);
+    while (match) {
+      if (match.index > cursor) {
+        parent.appendChild(document.createTextNode(value.slice(cursor, match.index)));
+      }
+      const token = match[0];
+      if (token.startsWith('`') && token.endsWith('`') && token.length >= 3) {
+        const codeEl = document.createElement('code');
+        codeEl.className = 'inline-code';
+        codeEl.textContent = token.slice(1, -1);
+        parent.appendChild(codeEl);
+      } else if (token.startsWith('**') && token.endsWith('**') && token.length >= 5) {
+        const strongEl = document.createElement('strong');
+        strongEl.className = 'inline-strong';
+        appendInlineCodeTokens(strongEl, token.slice(2, -2));
+        parent.appendChild(strongEl);
+      } else {
+        parent.appendChild(document.createTextNode(token));
+      }
+      cursor = match.index + token.length;
+      match = tokenRe.exec(value);
+    }
+    if (cursor < value.length) {
+      parent.appendChild(document.createTextNode(value.slice(cursor)));
+    }
+  }
+
+  function renderIntentReasonBody(container, reasonText) {
+    while (container.firstChild) {
+      container.removeChild(container.firstChild);
+    }
+    if (!reasonText) {
+      const emptyEl = document.createElement('div');
+      emptyEl.className = 'empty-note';
+      emptyEl.textContent = '修正理由の記載はありません。';
+      container.appendChild(emptyEl);
+      return;
+    }
+
+    const lines = reasonText.split('\n');
+    let currentList = null;
+    let currentListTag = '';
+
+    const flushList = () => {
+      currentList = null;
+      currentListTag = '';
+    };
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) {
+        flushList();
+        continue;
+      }
+
+      const bulletMatch = trimmed.match(/^(?:[-*•]\s+|・\s*)(.+)$/);
+      if (bulletMatch) {
+        if (currentListTag !== 'ul') {
+          currentList = document.createElement('ul');
+          currentList.className = 'reason-list';
+          container.appendChild(currentList);
+          currentListTag = 'ul';
+        }
+        const li = document.createElement('li');
+        li.className = 'reason-item';
+        appendFormattedInlineText(li, bulletMatch[1]);
+        currentList.appendChild(li);
+        continue;
+      }
+
+      const orderedMatch = trimmed.match(/^(\d+)[.)]\s+(.*)$/);
+      if (orderedMatch) {
+        const itemNum = parseInt(orderedMatch[1], 10);
+        if (currentListTag !== 'ol') {
+          currentList = document.createElement('ol');
+          currentList.className = 'reason-list reason-ol';
+          if (Number.isFinite(itemNum) && itemNum > 0) {
+            currentList.start = itemNum;
+          }
+          container.appendChild(currentList);
+          currentListTag = 'ol';
+        }
+        const li = document.createElement('li');
+        li.className = 'reason-item';
+        if (Number.isFinite(itemNum) && itemNum > 0) {
+          li.value = itemNum;
+        }
+        appendFormattedInlineText(li, orderedMatch[2]);
+        currentList.appendChild(li);
+        continue;
+      }
+
+      flushList();
+      const headingMatch = trimmed.match(/^#{1,6}\s+(.*)$/);
+      if (headingMatch) {
+        const h = document.createElement('div');
+        h.className = 'reason-heading';
+        appendFormattedInlineText(h, headingMatch[1]);
+        container.appendChild(h);
+        continue;
+      }
+
+      const para = document.createElement('p');
+      para.className = 'reason-para';
+      appendFormattedInlineText(para, trimmed);
+      container.appendChild(para);
+    }
+  }
+
+  function renderIntentTargetFiles(container, countEl, targetFiles) {
+    while (container.firstChild) {
+      container.removeChild(container.firstChild);
+    }
+    const files = Array.isArray(targetFiles) ? targetFiles : [];
+    countEl.textContent = files.length + '件';
+    if (files.length === 0) {
+      const emptyEl = document.createElement('div');
+      emptyEl.className = 'empty-note';
+      emptyEl.textContent = '修正対象ファイルは検出されていません。';
+      container.appendChild(emptyEl);
+      return;
+    }
+
+    const ul = document.createElement('ul');
+    ul.className = 'file-list';
+    for (let i = 0; i < files.length; i += 1) {
+      const parsed = parseTargetFileEntry(files[i]);
+      const li = document.createElement('li');
+      li.className = 'file-item';
+
+      const badge = document.createElement('span');
+      badge.className = 'file-badge file-badge-' + parsed.action;
+      badge.textContent = parsed.badge;
+
+      const pathEl = document.createElement('span');
+      pathEl.className = 'file-path';
+      pathEl.textContent = parsed.label;
+
+      li.appendChild(badge);
+      li.appendChild(pathEl);
+      ul.appendChild(li);
+    }
+    container.appendChild(ul);
+  }
+
+  function buildIntentCopyPlainText(summary) {
+    const parts = [];
+    if (summary.reasonText) {
+      parts.push('[修正理由・内容]\n' + summary.reasonText);
+    }
+    if (summary.targetFiles.length > 0) {
+      parts.push(
+        '[修正対象ファイル (' + summary.targetFiles.length + '件)]\n'
+        + summary.targetFiles.map((f) => '- ' + f).join('\n')
+      );
+    }
+    if (summary.commitMessage) {
+      parts.push('[コミット概要]\n' + summary.commitMessage);
+    }
+    return parts.join('\n\n').trim();
+  }
+
+  const INTENT_POPUP_CSS = ":host {\n  all: initial !important;\n  position: fixed !important;\n  inset: 0 !important;\n  z-index: 2147483646 !important;\n  display: block !important;\n  visibility: visible !important;\n  opacity: 1 !important;\n  margin: 0 !important;\n  padding: 0 !important;\n  border: 0 !important;\n  background: transparent !important;\n  pointer-events: auto !important;\n  font-family: system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif !important;\n}\n* { box-sizing: border-box; }\n.backdrop {\n  position: fixed;\n  inset: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 20px;\n  background: rgba(2, 6, 23, 0.48);\n  backdrop-filter: blur(2px);\n  animation: aiskelIntentFade 120ms ease-out;\n}\n@keyframes aiskelIntentFade {\n  from { opacity: 0; }\n  to { opacity: 1; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .backdrop { animation: none; }\n}\n.dialog {\n  width: min(660px, calc(100vw - 32px));\n  max-height: min(82vh, 740px);\n  display: flex;\n  flex-direction: column;\n  border-radius: 14px;\n  background: rgba(15, 23, 42, 0.97);\n  color: #f8fafc;\n  border: 1px solid rgba(148, 163, 184, 0.34);\n  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.58);\n  overflow: hidden;\n}\n.header {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 12px 16px;\n  background: linear-gradient(135deg, rgba(30, 41, 59, 0.98), rgba(15, 23, 42, 0.98));\n  border-bottom: 1px solid rgba(148, 163, 184, 0.22);\n  flex-shrink: 0;\n}\n.title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }\n.title { font-size: 14px; font-weight: 700; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.status-pill {\n  display: inline-flex;\n  align-items: center;\n  padding: 2px 8px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  background: rgba(56, 189, 248, 0.18);\n  color: #bae6fd;\n  border: 1px solid rgba(56, 189, 248, 0.38);\n  white-space: nowrap;\n  flex-shrink: 0;\n}\n.time-pill { font-size: 11px; color: #94a3b8; white-space: nowrap; flex-shrink: 0; }\n.header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }\n.btn {\n  border: 1px solid rgba(148, 163, 184, 0.3);\n  border-radius: 6px;\n  padding: 5px 10px;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  background: rgba(51, 65, 85, 0.75);\n  color: #f1f5f9;\n  line-height: 1.2;\n}\n.btn:hover:not(:disabled) { background: rgba(71, 85, 105, 0.92); }\n.btn:disabled { opacity: 0.45; cursor: not-allowed; }\n.btn-close { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; }\n.body {\n  flex: 1 1 auto;\n  min-height: 0;\n  overflow-y: auto;\n  overscroll-behavior: contain;\n  padding: 14px 16px;\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  user-select: text;\n  -webkit-user-select: text;\n}\n.section { border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 10px; background: rgba(30, 41, 59, 0.58); overflow: hidden; }\n.section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 8px 12px;\n  background: rgba(15, 23, 42, 0.55);\n  border-bottom: 1px solid rgba(148, 163, 184, 0.16);\n  font-size: 12px;\n  font-weight: 700;\n  color: #cbd5e1;\n}\n.count-badge {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 8px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 700;\n  background: rgba(99, 102, 241, 0.24);\n  color: #c7d2fe;\n  border: 1px solid rgba(129, 140, 248, 0.4);\n}\n.section-body { padding: 11px 13px; font-size: 13px; line-height: 1.6; color: #e2e8f0; word-break: break-word; }\n.reason-para { margin: 0 0 8px 0; }\n.reason-para:last-child { margin-bottom: 0; }\n.reason-heading { margin: 6px 0; font-size: 13px; font-weight: 700; color: #f8fafc; }\n.reason-list { margin: 0 0 8px 0; padding-left: 20px; }\n.reason-list:last-child { margin-bottom: 0; }\n.reason-item { margin: 3px 0; }\n.inline-code {\n  padding: 1px 5px;\n  border-radius: 4px;\n  background: rgba(15, 23, 42, 0.85);\n  border: 1px solid rgba(148, 163, 184, 0.25);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  font-size: 12px;\n  color: #93c5fd;\n}\n.inline-strong { font-weight: 700; color: #ffffff; }\n.commit-row {\n  display: flex;\n  align-items: baseline;\n  gap: 8px;\n  margin-top: 10px;\n  padding-top: 9px;\n  border-top: 1px dashed rgba(148, 163, 184, 0.24);\n  font-size: 12px;\n  color: #cbd5e1;\n}\n.commit-label { font-weight: 700; color: #94a3b8; flex-shrink: 0; }\n.commit-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #fde68a; word-break: break-word; }\n.file-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }\n.file-item {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  padding: 6px 8px;\n  border-radius: 7px;\n  background: rgba(15, 23, 42, 0.62);\n  border: 1px solid rgba(148, 163, 184, 0.16);\n}\n.file-badge {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-width: 34px;\n  padding: 1px 6px;\n  border-radius: 4px;\n  font-size: 10px;\n  font-weight: 700;\n  flex-shrink: 0;\n  margin-top: 1px;\n}\n.file-badge-modify { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }\n.file-badge-create { background: rgba(52, 211, 153, 0.2); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.4); }\n.file-badge-delete { background: rgba(248, 113, 113, 0.2); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.4); }\n.file-badge-move { background: rgba(251, 191, 36, 0.2); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.4); }\n.file-path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45; color: #f1f5f9; word-break: break-all; }\n.empty-note { font-size: 12px; color: #94a3b8; font-style: italic; }\n.footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 9px 16px;\n  background: rgba(15, 23, 42, 0.88);\n  border-top: 1px solid rgba(148, 163, 184, 0.18);\n  flex-shrink: 0;\n}\n.hint { font-size: 11px; color: #94a3b8; }\n.hidden { display: none !important; }\n";
+  const INTENT_HINT_BACKDROP = 'Esc または背景クリックで閉じる（自動実行は継続します）';
+  const INTENT_HINT_NO_BACKDROP = 'Esc または閉じるボタンで閉じる（自動実行は継続します）';
+
+  let activeIntentHost = null;
+  let activeIntentRefs = null;
+  let activeIntentOptions = { backdropDismiss: true };
+  let lastAiIntentSummary = null;
+  let lastShownAiIntentSummary = null;
+  let intentKeydownBound = false;
+  let intentCopyFeedbackTimer = null;
+
+  function applyIntentPopupShadowCss(shadow, cssText) {
+    if (typeof applyShadowCss === 'function') {
+      applyShadowCss(shadow, cssText);
+      return;
+    }
+    const styleEl = document.createElement('style');
+    styleEl.textContent = cssText;
+    shadow.appendChild(styleEl);
+  }
+
+  function clearIntentCopyFeedbackTimer() {
+    if (intentCopyFeedbackTimer !== null) {
+      window.clearTimeout(intentCopyFeedbackTimer);
+      intentCopyFeedbackTimer = null;
+    }
+  }
+
+  function copyIntentSummaryText(text) {
+    if (typeof copyTextToClipboard === 'function') {
+      return Promise.resolve(copyTextToClipboard(text)).catch(() => false);
+    }
+    const value = String(text || '');
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(value).then(() => true).catch(() => false);
+    }
+    return Promise.resolve(false);
+  }
+
+  function onIntentPopupKeyDown(event) {
+    if (!activeIntentHost || !activeIntentHost.isConnected) {
+      detachIntentKeydownListener();
+      return;
+    }
+    // フォーカス非奪取設計のためIME変換中のEscapeを奪わない
+    if (!event || event.isComposing || event.keyCode === 229 || event.which === 229 || event.key === 'Process') {
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (typeof event.stopImmediatePropagation === 'function') {
+        event.stopImmediatePropagation();
+      }
+      hideAiIntentPopup();
+    }
+  }
+
+  function attachIntentKeydownListener() {
+    if (intentKeydownBound) return;
+    window.addEventListener('keydown', onIntentPopupKeyDown, true);
+    intentKeydownBound = true;
+  }
+
+  function detachIntentKeydownListener() {
+    if (!intentKeydownBound) return;
+    window.removeEventListener('keydown', onIntentPopupKeyDown, true);
+    intentKeydownBound = false;
+  }
+
+  function ensureIntentPopupHost() {
+    const parent = document.body || document.documentElement;
+    if (!parent) return null;
+    if (activeIntentHost && activeIntentHost.parentElement === parent && activeIntentHost.isConnected && activeIntentRefs) {
+      return activeIntentRefs;
+    }
+    if (activeIntentHost && activeIntentHost.parentElement) {
+      activeIntentHost.remove();
+    }
+
+    const host = document.createElement('div');
+    host.setAttribute('data-aiskel-ui', 'true');
+    host.setAttribute('data-aiskel-intent-popup', 'true');
+    const shadow = host.attachShadow({ mode: 'open' });
+    applyIntentPopupShadowCss(shadow, INTENT_POPUP_CSS);
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'backdrop';
+
+    const dialog = document.createElement('div');
+    dialog.className = 'dialog';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'false');
+    dialog.setAttribute('aria-label', 'AIの実行内容');
+
+    const header = document.createElement('div');
+    header.className = 'header';
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'title-wrap';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'title';
+    const statusPill = document.createElement('span');
+    statusPill.className = 'status-pill hidden';
+    const timePill = document.createElement('span');
+    timePill.className = 'time-pill hidden';
+    titleWrap.appendChild(titleEl);
+    titleWrap.appendChild(statusPill);
+    titleWrap.appendChild(timePill);
+
+    const headerActions = document.createElement('div');
+    headerActions.className = 'header-actions';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn';
+    copyBtn.textContent = 'コピー';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn btn-close';
+    closeBtn.title = '閉じる (Esc)';
+    closeBtn.setAttribute('aria-label', '閉じる');
+    closeBtn.textContent = '×';
+    headerActions.appendChild(copyBtn);
+    headerActions.appendChild(closeBtn);
+    header.appendChild(titleWrap);
+    header.appendChild(headerActions);
+
+    const body = document.createElement('div');
+    body.className = 'body';
+
+    const reasonSection = document.createElement('section');
+    reasonSection.className = 'section';
+    const reasonHead = document.createElement('div');
+    reasonHead.className = 'section-head';
+    reasonHead.textContent = '修正理由・内容';
+    const reasonBody = document.createElement('div');
+    reasonBody.className = 'section-body';
+    const reasonContent = document.createElement('div');
+    const commitRow = document.createElement('div');
+    commitRow.className = 'commit-row hidden';
+    const commitLabel = document.createElement('span');
+    commitLabel.className = 'commit-label';
+    commitLabel.textContent = 'コミット概要:';
+    const commitText = document.createElement('span');
+    commitText.className = 'commit-text';
+    commitRow.appendChild(commitLabel);
+    commitRow.appendChild(commitText);
+    reasonBody.appendChild(reasonContent);
+    reasonBody.appendChild(commitRow);
+    reasonSection.appendChild(reasonHead);
+    reasonSection.appendChild(reasonBody);
+
+    const filesSection = document.createElement('section');
+    filesSection.className = 'section';
+    const filesHead = document.createElement('div');
+    filesHead.className = 'section-head';
+    const filesTitle = document.createElement('span');
+    filesTitle.textContent = '修正対象ファイル';
+    const filesCount = document.createElement('span');
+    filesCount.className = 'count-badge';
+    filesCount.textContent = '0件';
+    filesHead.appendChild(filesTitle);
+    filesHead.appendChild(filesCount);
+    const filesBody = document.createElement('div');
+    filesBody.className = 'section-body';
+    filesSection.appendChild(filesHead);
+    filesSection.appendChild(filesBody);
+
+    body.appendChild(reasonSection);
+    body.appendChild(filesSection);
+
+    const footer = document.createElement('div');
+    footer.className = 'footer';
+    const hint = document.createElement('span');
+    hint.className = 'hint';
+    hint.textContent = INTENT_HINT_BACKDROP;
+    const footerCloseBtn = document.createElement('button');
+    footerCloseBtn.type = 'button';
+    footerCloseBtn.className = 'btn';
+    footerCloseBtn.textContent = '閉じる';
+    footer.appendChild(hint);
+    footer.appendChild(footerCloseBtn);
+
+    dialog.appendChild(header);
+    dialog.appendChild(body);
+    dialog.appendChild(footer);
+    backdrop.appendChild(dialog);
+    shadow.appendChild(backdrop);
+
+    // 本文ドラッグ選択でマウスが背景側へ抜けた際の誤閉鎖を防止する
+    let dialogMouseDown = false;
+    dialog.addEventListener('mousedown', () => {
+      dialogMouseDown = true;
+    });
+    dialog.addEventListener('click', () => {
+      dialogMouseDown = false;
+    });
+    backdrop.addEventListener('mousedown', (event) => {
+      if (event.target === backdrop) {
+        dialogMouseDown = false;
+      }
+    });
+    backdrop.addEventListener('click', (event) => {
+      if (event.target === backdrop) {
+        const startedInDialog = dialogMouseDown;
+        dialogMouseDown = false;
+        if (!startedInDialog && activeIntentOptions.backdropDismiss !== false) {
+          hideAiIntentPopup();
+        }
+      }
+    });
+    closeBtn.addEventListener('click', () => hideAiIntentPopup());
+    footerCloseBtn.addEventListener('click', () => hideAiIntentPopup());
+    copyBtn.addEventListener('click', () => {
+      const current = lastAiIntentSummary || normalizeAiIntentSummary({});
+      const plain = buildIntentCopyPlainText(current);
+      if (!plain) return;
+      copyIntentSummaryText(plain).then((ok) => {
+        if (!activeIntentRefs || activeIntentRefs.copyBtn !== copyBtn) return;
+        copyBtn.textContent = ok ? 'コピー完了 ✓' : 'コピー失敗';
+        clearIntentCopyFeedbackTimer();
+        intentCopyFeedbackTimer = window.setTimeout(() => {
+          intentCopyFeedbackTimer = null;
+          if (activeIntentRefs && activeIntentRefs.copyBtn === copyBtn) {
+            copyBtn.textContent = 'コピー';
+          }
+        }, 1600);
+      });
+    });
+
+    parent.appendChild(host);
+    activeIntentHost = host;
+    activeIntentRefs = {
+      host,
+      backdrop,
+      dialog,
+      body,
+      titleEl,
+      statusPill,
+      timePill,
+      reasonContent,
+      commitRow,
+      commitText,
+      filesCount,
+      filesBody,
+      hintEl: hint,
+      copyBtn,
+    };
+    attachIntentKeydownListener();
+    return activeIntentRefs;
+  }
+
+  function renderAiIntentPopupRefs(refs, summary) {
+    const titleText = summary.title || 'AIの実行内容';
+    refs.titleEl.textContent = titleText;
+    refs.dialog.setAttribute('aria-label', titleText);
+    if (summary.statusLabel) {
+      refs.statusPill.textContent = summary.statusLabel;
+      refs.statusPill.classList.remove('hidden');
+    } else {
+      refs.statusPill.textContent = '';
+      refs.statusPill.classList.add('hidden');
+    }
+
+    const formattedTime = formatIntentTimestamp(summary.updatedAt);
+    if (formattedTime) {
+      refs.timePill.textContent = formattedTime;
+      refs.timePill.classList.remove('hidden');
+    } else {
+      refs.timePill.textContent = '';
+      refs.timePill.classList.add('hidden');
+    }
+
+    renderIntentReasonBody(refs.reasonContent, summary.reasonText);
+    if (summary.commitMessage) {
+      refs.commitText.textContent = summary.commitMessage;
+      refs.commitRow.classList.remove('hidden');
+    } else {
+      refs.commitText.textContent = '';
+      refs.commitRow.classList.add('hidden');
+    }
+
+    renderIntentTargetFiles(refs.filesBody, refs.filesCount, summary.targetFiles);
+    refs.hintEl.textContent = activeIntentOptions.backdropDismiss !== false
+      ? INTENT_HINT_BACKDROP
+      : INTENT_HINT_NO_BACKDROP;
+    refs.copyBtn.disabled = !summary.hasContent;
+  }
+
+  function isAiIntentPopupOpen() {
+    return Boolean(activeIntentHost && activeIntentHost.isConnected);
+  }
+
+  function cloneIntentSummaryForState(item) {
+    if (!item) return null;
+    return {
+      reasonText: item.reasonText,
+      targetFiles: item.targetFiles.slice(),
+      commitMessage: item.commitMessage,
+      title: item.title,
+      statusLabel: item.statusLabel,
+      updatedAt: item.updatedAt,
+      hasContent: item.hasContent,
+    };
+  }
+
+  function getLastAiIntentSummary() {
+    return cloneIntentSummaryForState(lastAiIntentSummary);
+  }
+
+  function getLastShownAiIntentSummary() {
+    return cloneIntentSummaryForState(lastShownAiIntentSummary);
+  }
+
+  function hideAiIntentPopup() {
+    const wasOpen = isAiIntentPopupOpen();
+    clearIntentCopyFeedbackTimer();
+    detachIntentKeydownListener();
+    if (activeIntentHost && activeIntentHost.parentElement) {
+      activeIntentHost.remove();
+    }
+    activeIntentHost = null;
+    activeIntentRefs = null;
+    return wasOpen;
+  }
+
+  function updateAiIntentPopup(summary, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const normalized = normalizeAiIntentSummary(summary);
+    if (!normalized.updatedAt && normalized.hasContent) {
+      normalized.updatedAt = Date.now();
+    }
+    lastAiIntentSummary = normalized;
+    if (opts.open === true) {
+      const opened = showAiIntentPopup(normalized, opts);
+      if (!opened && isAiIntentPopupOpen() && activeIntentRefs) {
+        renderAiIntentPopupRefs(activeIntentRefs, normalized);
+      }
+      return getLastAiIntentSummary();
+    }
+    if (isAiIntentPopupOpen() && activeIntentRefs) {
+      renderAiIntentPopupRefs(activeIntentRefs, normalized);
+      if (normalized.hasContent) {
+        lastShownAiIntentSummary = cloneIntentSummaryForState(normalized);
+      }
+    }
+    return getLastAiIntentSummary();
+  }
+
+  function showAiIntentPopup(summary, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const hasExplicitSummary = summary !== undefined && summary !== null;
+    let target = hasExplicitSummary ? normalizeAiIntentSummary(summary) : lastAiIntentSummary;
+    if (hasExplicitSummary && !target.updatedAt && target.hasContent) {
+      target.updatedAt = Date.now();
+    }
+    if (!target) {
+      target = normalizeAiIntentSummary({});
+    }
+    if (opts.skipIfEmpty && !target.hasContent) {
+      return false;
+    }
+    if (hasExplicitSummary) {
+      lastAiIntentSummary = target;
+    }
+    activeIntentOptions = {
+      backdropDismiss: opts.backdropDismiss !== false,
+    };
+    const refs = ensureIntentPopupHost();
+    if (!refs) return false;
+    renderAiIntentPopupRefs(refs, target);
+    if (target.hasContent) {
+      lastShownAiIntentSummary = cloneIntentSummaryForState(target);
+    }
+    // 自動実行や入力欄のフォーカスを奪わないため意図的にfocus()は移動しない
+    if (refs.body && opts.preserveScroll !== true) {
+      refs.body.scrollTop = 0;
+    }
+    return true;
+  }
+
+  function toggleAiIntentPopup(summary, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    if (isAiIntentPopupOpen() && (summary === undefined || summary === null || opts.forceClose === true)) {
+      hideAiIntentPopup();
+      return false;
+    }
+    return showAiIntentPopup(summary, opts);
+  }
+
+  function clearAiIntentPopup() {
+    hideAiIntentPopup();
+    lastAiIntentSummary = null;
+    lastShownAiIntentSummary = null;
+  }
+
+  window.__aiskelIntentPopup = {
+    show: showAiIntentPopup,
+    hide: hideAiIntentPopup,
+    update: updateAiIntentPopup,
+    toggle: toggleAiIntentPopup,
+    clear: clearAiIntentPopup,
+    isOpen: isAiIntentPopupOpen,
+    getState: getLastAiIntentSummary,
+    getLastSummary: getLastAiIntentSummary,
+    getLastShownSummary: getLastShownAiIntentSummary,
+    normalize: normalizeAiIntentSummary,
+  };
 
   function reportBridgeError(title, detail, copyText) {
     if (!isMonitoringActive()) return;
@@ -13768,12 +15897,25 @@
     // 自動送信ON時または手動再検証時は置換コード・終了合図検知で引き継ぎ/適用を起動
     if ((autoRunEnabledNow || forceReverify) && hasHandoffTransport && (hasPatchBlock || stopHandoffRequested)) {
       triggerPatchHandoff(ctx, finishedRunSeq, stopHandoffRequested, {
+        hasPatchBlock,
         forceReverify,
         expectedUrl: verificationExpectedUrl,
         sourceSite: verificationSite || undefined,
         onDone: notifyResult,
       });
       return;
+    }
+    if (hasPatchBlock && typeof presentPatchIntentFromTurns === 'function') {
+      const intentDedupKey = currentSig + '::m' + manualActionEpoch + '::PATCH_INTENT';
+      if (forceReverify || !executedKeys.has(intentDedupKey)) {
+        const shown = presentPatchIntentFromTurns(ctx, {
+          hasPatchBlock: true,
+          statusLabel: stopHandoffRequested ? 'パッチ検知（完了合図あり）' : 'パッチ検知（確認待ち）',
+        });
+        if (shown) {
+          markExecuted(intentDedupKey);
+        }
+      }
     }
     if (stopHandoffRequested) {
       const stopDedupKey = currentSig + '::m' + manualActionEpoch + '::HANDOFF_STOP';
@@ -17798,7 +19940,35 @@ function handleOrganizeOptionChange(ev) {
         (data.discovery_tasks && data.discovery_tasks.has_resumable_tasks)
       ),
       recoveryStopped: Boolean(data.recovery_stopped || (data.recovery && data.recovery.stopped)),
+      hasLatestIntent: Boolean(
+        connected && (
+          data.has_latest_intent ||
+          (data.latest_intent && typeof data.latest_intent === 'object') ||
+          (data.pending_approval && data.pending_approval.intent_summary && typeof data.pending_approval.intent_summary === 'object')
+        )
+      ),
+      latestIntent: connected
+        ? (
+          (data.latest_intent && typeof data.latest_intent === 'object')
+            ? data.latest_intent
+            : ((data.pending_approval && data.pending_approval.intent_summary && typeof data.pending_approval.intent_summary === 'object')
+              ? data.pending_approval.intent_summary
+              : null)
+        )
+        : (bindingState && bindingState.latestIntent ? bindingState.latestIntent : null),
     };
+    if (connected) {
+      if (bindingState.latestIntent && typeof updateAiIntentPopup === 'function') {
+        updateAiIntentPopup(bindingState.latestIntent, { open: false, preserveScroll: true });
+      } else if (
+        !bindingState.latestIntent &&
+        typeof clearAiIntentPopup === 'function' &&
+        typeof isAiIntentPopupOpen === 'function' &&
+        !isAiIntentPopupOpen()
+      ) {
+        clearAiIntentPopup();
+      }
+    }
     const statusSentAt = options && typeof options._statusSentAt === 'number' ? options._statusSentAt : 0;
     const isStaleExecPoll = Boolean(statusSentAt && typeof lastCommandEndedAt === 'number' && statusSentAt < lastCommandEndedAt);
     if (typeof extractServerCommandExecutionState === 'function' && typeof serverCommandState !== 'undefined') {
@@ -18357,6 +20527,148 @@ function handleOrganizeOptionChange(ev) {
         refreshBindingStatus();
       }
     });
+  }
+
+  if (hasBindingTransport && typeof bindingTransport === 'object') {
+    let lastAutoOpenedIntentContentKey = '';
+    let lastAutoOpenedApprovalContentKey = '';
+
+    const buildIntentContentFingerprint = (rawSummary) => {
+      if (!rawSummary || typeof rawSummary !== 'object') return '';
+      const norm = typeof normalizeAiIntentSummary === 'function'
+        ? normalizeAiIntentSummary(rawSummary)
+        : {
+          reasonText: String(rawSummary.reasonText || rawSummary.reason_text || ''),
+          targetFiles: Array.isArray(rawSummary.targetFiles || rawSummary.target_files)
+            ? (rawSummary.targetFiles || rawSummary.target_files)
+            : [],
+          commitMessage: String(rawSummary.commitMessage || rawSummary.commit_message || ''),
+        };
+      if (!norm.reasonText && (!norm.targetFiles || norm.targetFiles.length === 0) && !norm.commitMessage) {
+        return '';
+      }
+      return JSON.stringify({
+        r: norm.reasonText || '',
+        f: Array.isArray(norm.targetFiles) ? norm.targetFiles : [],
+        c: norm.commitMessage || '',
+      });
+    };
+
+    const resolvePopupApi = () => {
+      if (typeof window !== 'undefined' && window.__aiskelIntentPopup) {
+        return window.__aiskelIntentPopup;
+      }
+      return {
+        show: typeof showAiIntentPopup === 'function' ? showAiIntentPopup : null,
+        hide: typeof hideAiIntentPopup === 'function' ? hideAiIntentPopup : null,
+        update: typeof updateAiIntentPopup === 'function' ? updateAiIntentPopup : null,
+        clear: typeof clearAiIntentPopup === 'function' ? clearAiIntentPopup : null,
+        isOpen: typeof isAiIntentPopupOpen === 'function' ? isAiIntentPopupOpen : null,
+        getLastSummary: typeof getLastAiIntentSummary === 'function' ? getLastAiIntentSummary : null,
+        getLastShownSummary: typeof getLastShownAiIntentSummary === 'function' ? getLastShownAiIntentSummary : null,
+      };
+    };
+
+    const handleIntentPopupCommand = (mode, msg, reply) => {
+      const api = resolvePopupApi();
+      const isOpenNow = Boolean(typeof api.isOpen === 'function' && api.isOpen());
+      if (mode === 'hide') {
+        if (typeof api.hide !== 'function') {
+          reply({ ok: false, closed: false, is_open: isOpenNow, error: 'AI実行内容ポップアップUIが利用できません' });
+          return;
+        }
+        const closed = Boolean(api.hide());
+        reply({ ok: true, closed, is_open: Boolean(typeof api.isOpen === 'function' && api.isOpen()) });
+        return;
+      }
+      if (mode === 'toggle' && isOpenNow) {
+        if (typeof api.hide === 'function') {
+          api.hide();
+        }
+        reply({ ok: true, shown: false, is_open: Boolean(typeof api.isOpen === 'function' && api.isOpen()) });
+        return;
+      }
+      if (typeof api.show !== 'function') {
+        reply({ ok: false, shown: false, is_open: isOpenNow, error: 'AI実行内容ポップアップUIが利用できません' });
+        return;
+      }
+      const explicitSummary = msg && (msg.intent_summary || msg.latest_intent || msg.summary) || null;
+      const fallbackSummary = typeof api.getLastSummary === 'function' ? api.getLastSummary() : null;
+      const targetSummary = explicitSummary || fallbackSummary;
+      const fingerprint = buildIntentContentFingerprint(targetSummary);
+      if (!fingerprint) {
+        reply({ ok: false, shown: false, is_open: isOpenNow, error: '表示できるAIの実行内容がまだありません' });
+        return;
+      }
+      const msgOpts = msg && msg.options && typeof msg.options === 'object' ? msg.options : {};
+      const shown = Boolean(api.show(targetSummary, {
+        skipIfEmpty: true,
+        backdropDismiss: msgOpts.backdropDismiss !== false,
+      }));
+      reply({
+        ok: shown,
+        shown,
+        is_open: Boolean(typeof api.isOpen === 'function' && api.isOpen()),
+        error: shown ? '' : 'ポップアップの表示に失敗しました',
+      });
+    };
+
+    if (typeof bindingTransport.onIntentUpdate === 'function') {
+      bindingTransport.onIntentUpdate((msg) => {
+        const summary = msg && (msg.latest_intent || msg.intent_summary) || null;
+        bindingState = Object.assign({}, bindingState, {
+          hasLatestIntent: Boolean(msg && msg.has_latest_intent && summary),
+          latestIntent: summary,
+        });
+        const api = resolvePopupApi();
+        if (!summary) {
+          if (
+            msg &&
+            msg.has_latest_intent === false &&
+            typeof api.clear === 'function' &&
+            typeof api.isOpen === 'function' &&
+            !api.isOpen()
+          ) {
+            api.clear();
+          }
+          return;
+        }
+        const incomingKey = buildIntentContentFingerprint(summary);
+        if (!incomingKey) return;
+        const prevShownSummary = typeof api.getLastShownSummary === 'function' ? api.getLastShownSummary() : null;
+        const prevShownKey = buildIntentContentFingerprint(prevShownSummary);
+
+        if (typeof api.update === 'function') {
+          api.update(summary, { open: false, preserveScroll: true });
+        }
+        if (!msg.open_popup) return;
+
+        // 同一内容について既にローカル表示・閉鎖済みならポーリング等で再展開しない
+        if (msg.requires_approval) {
+          const approvalKey = incomingKey + '::approval';
+          if (approvalKey !== lastAutoOpenedApprovalContentKey && typeof api.show === 'function') {
+            lastAutoOpenedApprovalContentKey = approvalKey;
+            lastAutoOpenedIntentContentKey = incomingKey;
+            api.show(summary, { skipIfEmpty: true, backdropDismiss: true });
+          }
+          return;
+        }
+        if (incomingKey !== prevShownKey && incomingKey !== lastAutoOpenedIntentContentKey && typeof api.show === 'function') {
+          lastAutoOpenedIntentContentKey = incomingKey;
+          api.show(summary, { skipIfEmpty: true, backdropDismiss: true });
+        }
+      });
+    }
+
+    if (typeof bindingTransport.onShowIntentPopup === 'function') {
+      bindingTransport.onShowIntentPopup((msg, reply) => handleIntentPopupCommand('show', msg, reply));
+    }
+    if (typeof bindingTransport.onToggleIntentPopup === 'function') {
+      bindingTransport.onToggleIntentPopup((msg, reply) => handleIntentPopupCommand('toggle', msg, reply));
+    }
+    if (typeof bindingTransport.onHideIntentPopup === 'function') {
+      bindingTransport.onHideIntentPopup((msg, reply) => handleIntentPopupCommand('hide', msg, reply));
+    }
   }
   startDomObserver();
 })();
