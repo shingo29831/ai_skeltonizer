@@ -4,6 +4,11 @@ from typing import Any, Dict, Optional, Tuple
 
 from ..prompt_constraints import OrganizeOptions, resolve_organize_options
 from .aistudio_bridge_types import normalize_new_chat_url
+from .organize_context_summary import (
+    OrganizeContextLimits as OrganizeContextLimits,
+    build_import_relations_snippet as build_import_relations_snippet,
+    build_organize_context_summary as build_organize_context_summary,
+)
 
 def extract_source_notice(payload: Dict[str, object]) -> Tuple[str, bool]:
     """ペイロードから引き継ぎ元コマンド通知文言とエラーフラグを抽出・正規化する。"""
