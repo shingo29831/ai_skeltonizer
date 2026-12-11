@@ -65,6 +65,7 @@ __all__ = [
 ]
 
 _BINARY_SNIFF_BYTES = 8192
+_MAX_SUGGESTED_SYMBOLS = 20
 
 DEFAULT_MAX_CHARS = 1_000_000
 
@@ -313,7 +314,7 @@ def _extract_single_file_snippet(
         return f"{file_header}\n{code_block}", 1
 
     segments: List[ExtractedSegment] = []
-    seen_spans: Set[Tuple[int, int, Optional[str]]] = set()
+    covered_ranges: List[Tuple[int, int]] = []
 
     for selector in selectors:
         if selector.kind == SELECTOR_KIND_WILDCARD:
@@ -341,16 +342,29 @@ def _extract_single_file_snippet(
                 if close_matches:
                     suggestion = f"もしかして: {', '.join(repr(m) for m in close_matches)} ですか？"
                 elif available_names:
-                    suggestion = f"(利用可能なノード: {', '.join(available_names)})"
+                    shown_names = available_names[:_MAX_SUGGESTED_SYMBOLS]
+                    overflow = len(available_names) - len(shown_names)
+                    suffix = f", ...他{overflow}件" if overflow > 0 else ""
+                    suggestion = f"(利用可能なノード: {', '.join(shown_names)}{suffix})"
                 else:
                     suggestion = "(定義されている関数・クラス・定数はありません)"
                 raise KeyError(
                     f"ファイル '{rel_display_path}' 内に関数、クラス、または定数 '{node_name}' が見つかりませんでした。{suggestion}"
                 )
 
-        span_key = (seg.start_line, seg.end_line, seg.symbol)
-        if span_key not in seen_spans:
-            seen_spans.add(span_key)
+        # なぜ必要か: 指定順序に依存せず包含関係にあるセレクタの重複出力を防止
+        if not _is_covered_by_segments(seg.start_line, seg.end_line, covered_ranges):
+            segments = [
+                existing
+                for existing in segments
+                if not (seg.start_line <= existing.start_line and existing.end_line <= seg.end_line)
+            ]
+            covered_ranges = [
+                (s, e)
+                for s, e in covered_ranges
+                if not (seg.start_line <= s and e <= seg.end_line)
+            ]
+            covered_ranges.append((seg.start_line, seg.end_line))
             segments.append(seg)
 
     if with_deps:
@@ -386,6 +400,7 @@ def extract_and_format_snippets(
     scanner_spec = build_scanner_ignore_spec(resolved_root)
 
     snippet_blocks: List[str] = []
+    seen_full_files: Set[Path] = set()
     accumulated_chars = 0
     total_items = 0
 
@@ -417,6 +432,10 @@ def extract_and_format_snippets(
             dir_files = _collect_directory_files(target_path, resolved_root, scanner_spec)
             extracted_dir_count = 0
             for file_path in dir_files:
+                resolved_file = file_path.resolve()
+                if resolved_file in seen_full_files:
+                    extracted_dir_count += 1
+                    continue
                 try:
                     block_text, item_count = _extract_single_file_snippet(
                         file_path,
@@ -438,6 +457,7 @@ def extract_and_format_snippets(
                         f"抽出されたコードの総文字数 ({accumulated_chars:,} 文字) が上限 ({max_chars:,} 文字) を超えています。"
                         "--max-chars オプションで上限を引き上げるか、対象を絞り込んでください。"
                     )
+                seen_full_files.add(resolved_file)
                 snippet_blocks.append(block_text)
                 total_items += item_count
                 extracted_dir_count += 1
@@ -450,6 +470,10 @@ def extract_and_format_snippets(
         if not target_path.is_file():
             raise FileNotFoundError(f"ファイルが見つかりません: {target_path}")
 
+        # なぜ必要か: 既に全文抽出済みの同一ファイル再指定による重複出力を防止
+        if not parsed.selectors and target_path in seen_full_files:
+            continue
+
         block_text, item_count = _extract_single_file_snippet(
             target_path,
             parsed.selectors,
@@ -460,6 +484,8 @@ def extract_and_format_snippets(
             scanner_spec=scanner_spec,
             with_deps=with_deps,
         )
+        if not parsed.selectors:
+            seen_full_files.add(target_path)
         sep_len = 2 if snippet_blocks else 0
         accumulated_chars += sep_len + len(block_text)
         snippet_blocks.append(block_text)
