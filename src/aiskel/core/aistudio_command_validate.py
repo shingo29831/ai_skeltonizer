@@ -10,6 +10,14 @@ from .aistudio_command_explore_validate import (
     _parse_positive_int,
     build_explore_command_argv,
 )
+from .aistudio_command_tier import (
+    DEFAULT_TIER1_PREFIXES,
+    DEFAULT_TIER2_PREFIXES,
+    DEFAULT_TIER3_PATTERNS,
+    CommandRiskTier,
+    CommandTierDecision,
+    classify_command_tier,
+)
 from .aistudio_command_tokens import (
     _FORBIDDEN_SHELL_META_RE,
     _PROMPT_PREFIX_RE,

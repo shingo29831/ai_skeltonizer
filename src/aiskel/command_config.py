@@ -2,8 +2,9 @@
 import json
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import Any, List, Optional, Tuple, Union
 
 from .write_path_policy import strip_matching_quotes as _strip_matching_quotes
 from .write_path_policy_loader import (
@@ -33,6 +34,40 @@ _STATIC_ANALYSIS_TXT_FILES = (
     "lint_cmd.txt",
     "syntax_check_command.txt",
 )
+_COMMAND_TIER_SECTION_KEYS = (
+    "command_tiers",
+    "shell_tiers",
+    "command_policy",
+    "commandTiers",
+)
+_TIER1_ALLOW_KEYS = (
+    "tier1_allow_commands",
+    "tier1_allow",
+    "tier1_add",
+    "tier1_commands",
+    "shell_tier1_allow",
+    "tier1Allow",
+)
+_TIER1_OVERRIDE_KEYS = (
+    "tier1_override_commands",
+    "tier1_override",
+    "shell_tier1_override",
+    "tier1Override",
+)
+_TIER3_DENY_KEYS = (
+    "tier3_deny_commands",
+    "tier3_deny",
+    "shell_tier3_deny",
+    "tier3Deny",
+)
+
+@dataclass(frozen=True)
+class CommandTierConfig:
+    """プロジェクト設定から読み込んだコマンドTier分類の追加・上書きルールを保持する。"""
+
+    tier1_allow: Tuple[str, ...] = ()
+    tier1_override: Optional[Tuple[str, ...]] = None
+    tier3_deny: Tuple[str, ...] = ()
 
 def _extract_commands_from_val(val: Union[str, list]) -> List[str]:
     cmds: List[str] = []
@@ -141,7 +176,9 @@ def _extract_commands_from_mapping(data: dict) -> Optional[List[str]]:
                     return cmds
     return None
 
-def _extract_commands_from_structured_text(content: str, keys: Tuple[str, ...]) -> Optional[List[str]]:
+def _extract_commands_from_structured_text(
+    content: str, keys: Tuple[str, ...], *, allow_empty_list: bool = False
+) -> Optional[List[str]]:
     lines = content.splitlines()
     empty_literals = {"[]", "()", "null", "none", "~", '""', "''"}
     for idx, raw_line in enumerate(lines):
@@ -153,6 +190,9 @@ def _extract_commands_from_structured_text(content: str, keys: Tuple[str, ...]) 
             if not m:
                 continue
             rhs = _strip_unquoted_comment(m.group(1))
+            # tier1_override: [] のような明示的空リスト上書きを未指定(None)と区別するため
+            if allow_empty_list and rhs in ("[]", "()"):
+                return []
             if rhs.lower() in empty_literals:
                 continue
             if rhs.startswith("["):
@@ -208,6 +248,118 @@ def _extract_commands_from_structured_text(content: str, keys: Tuple[str, ...]) 
             if unquoted and unquoted.lower() not in empty_literals:
                 return [unquoted]
     return None
+
+def _dedupe_preserving_order(items: List[str]) -> Tuple[str, ...]:
+    seen = set()
+    result: List[str] = []
+    for item in items:
+        cleaned = item.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            result.append(cleaned)
+    return tuple(result)
+
+def _extract_tier_config_from_mapping(data: dict) -> Optional[CommandTierConfig]:
+    section: Optional[dict] = None
+    for sec_key in _COMMAND_TIER_SECTION_KEYS:
+        candidate = data.get(sec_key)
+        if isinstance(candidate, dict):
+            section = candidate
+            break
+
+    tier1_allow_raw: List[str] = []
+    tier1_override_raw: Optional[List[str]] = None
+    tier3_deny_raw: List[str] = []
+
+    sources: List[dict] = [data]
+    if section is not None:
+        sources.insert(0, section)
+
+    found_any = False
+    for src in sources:
+        for k in _TIER1_ALLOW_KEYS + (("allow",) if src is section else ()):
+            if k in src:
+                val: Any = src[k]
+                if isinstance(val, (str, list)):
+                    tier1_allow_raw.extend(_extract_commands_from_val(val))
+                    found_any = True
+        for k in _TIER1_OVERRIDE_KEYS + (("override",) if src is section else ()):
+            if k in src and tier1_override_raw is None:
+                val = src[k]
+                if isinstance(val, (str, list)):
+                    tier1_override_raw = _extract_commands_from_val(val)
+                    found_any = True
+        for k in _TIER3_DENY_KEYS + (("deny", "block") if src is section else ()):
+            if k in src:
+                val = src[k]
+                if isinstance(val, (str, list)):
+                    tier3_deny_raw.extend(_extract_commands_from_val(val))
+                    found_any = True
+
+    if not found_any:
+        return None
+    return CommandTierConfig(
+        tier1_allow=_dedupe_preserving_order(tier1_allow_raw),
+        tier1_override=(
+            _dedupe_preserving_order(tier1_override_raw)
+            if tier1_override_raw is not None
+            else None
+        ),
+        tier3_deny=_dedupe_preserving_order(tier3_deny_raw),
+    )
+
+def load_command_tier_config_from_meta(
+    project_root: Path, output_dir: Optional[Path] = None
+) -> CommandTierConfig:
+    """ai_meta等の設定ファイルから汎用コマンドのTier許可・上書き・拒否ルールを取得する。"""
+    for target in _iter_meta_config_files(project_root, output_dir):
+        try:
+            content = target.read_text(encoding="utf-8").strip()
+        except Exception:
+            continue
+        if not content:
+            continue
+
+        if target.suffix.lower() == ".json" or content.startswith("{"):
+            try:
+                data = json.loads(content)
+                if isinstance(data, dict):
+                    cfg = _extract_tier_config_from_mapping(data)
+                    if cfg is not None:
+                        return cfg
+                continue
+            except Exception:
+                if target.suffix.lower() == ".json":
+                    continue
+
+        if target.suffix.lower() == ".toml" and _tomllib is not None:
+            try:
+                data = _tomllib.loads(content)
+                if isinstance(data, dict):
+                    cfg = _extract_tier_config_from_mapping(data)
+                    if cfg is not None:
+                        return cfg
+                continue
+            except Exception:
+                continue
+
+        allow_cmds = _extract_commands_from_structured_text(content, _TIER1_ALLOW_KEYS)
+        override_cmds = _extract_commands_from_structured_text(
+            content, _TIER1_OVERRIDE_KEYS, allow_empty_list=True
+        )
+        deny_cmds = _extract_commands_from_structured_text(content, _TIER3_DENY_KEYS)
+        if allow_cmds is not None or override_cmds is not None or deny_cmds is not None:
+            return CommandTierConfig(
+                tier1_allow=_dedupe_preserving_order(allow_cmds or []),
+                tier1_override=(
+                    _dedupe_preserving_order(override_cmds)
+                    if override_cmds is not None
+                    else None
+                ),
+                tier3_deny=_dedupe_preserving_order(deny_cmds or []),
+            )
+
+    return CommandTierConfig()
 
 def load_static_analysis_command_from_meta(
     project_root: Path, output_dir: Optional[Path] = None
