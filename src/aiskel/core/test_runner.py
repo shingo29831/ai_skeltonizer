@@ -3,9 +3,10 @@ import os
 import sys
 import subprocess
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import Iterable, List, Optional, Tuple, Union
 
-from ..config import load_test_command_from_meta
+from ..config import load_preflight_command_from_meta, load_test_command_from_meta
+from .preflight_check import run_local_modified_files_preflight
 
 
 def try_handle_cd_command(
@@ -186,6 +187,50 @@ def _execute_command_sequence(
             return False, f"{label}コマンドの起動に失敗しました: {cmd} ({e})"
 
     return True, "\n".join(output_logs)
+
+def run_preflight_validation(
+    project_root: Path,
+    preflight_command: Optional[Union[str, List[str]]] = None,
+    *,
+    modified_files: Optional[Iterable[Path]] = None,
+    timeout_sec: int = 60,
+    verbose: bool = False,
+) -> Tuple[bool, str]:
+    """変更ファイルのローカル事前検証および設定・推論済みの事前検証コマンドを実行する。"""
+    logs: List[str] = []
+
+    local_ok, local_log = run_local_modified_files_preflight(
+        project_root,
+        modified_files,
+        timeout_sec=min(timeout_sec, 30),
+    )
+    if local_log:
+        logs.append(local_log)
+    if not local_ok:
+        return False, "\n".join(logs)
+
+    commands: List[str] = []
+    if not preflight_command or preflight_command == "auto":
+        meta_cmds = load_preflight_command_from_meta(project_root)
+        if meta_cmds:
+            commands = meta_cmds
+    else:
+        commands = _normalize_command_list(preflight_command)
+
+    if not commands:
+        return True, "\n".join(logs)
+
+    cmd_ok, cmd_log = _execute_command_sequence(
+        project_root,
+        commands,
+        label="事前エラー検証",
+        icon="🔎",
+        timeout_sec=timeout_sec,
+        verbose=verbose,
+    )
+    if cmd_log:
+        logs.append(cmd_log)
+    return cmd_ok, "\n".join(logs)
 
 def run_static_analysis(
     project_root: Path,

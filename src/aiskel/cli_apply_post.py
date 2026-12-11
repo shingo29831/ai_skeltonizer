@@ -19,7 +19,11 @@ from .cli_interaction import (
     rollback_modified_files,
 )
 from .core.clipboard import set_clipboard_text
-from .core.test_runner import run_static_analysis, run_validation_test
+from .core.test_runner import (
+    run_preflight_validation,
+    run_static_analysis,
+    run_validation_test,
+)
 
 
 def try_revert_last_commit(
@@ -105,9 +109,42 @@ def handle_partial_success(
 
 def run_post_apply_validation(
     project_root: Path,
-    test_option: Union[str, List[str]],
+    test_option: Optional[Union[str, List[str]]],
     test_runner: Optional[Callable[..., Tuple[bool, str]]] = None,
+    *,
+    modified_files: Optional[Set[Path]] = None,
+    preflight_option: Optional[Union[str, List[str]]] = None,
+    preflight_runner: Optional[Callable[..., Tuple[bool, str]]] = None,
+    run_preflight: bool = True,
 ) -> bool:
+    # テスト用モック注入時の後方互換を維持しつつ本番経路で事前検証を必ず実行する
+    is_default_test_runner = test_runner is None or test_runner is run_validation_test
+    should_run_preflight = run_preflight and (
+        preflight_runner is not None
+        or preflight_option is not None
+        or is_default_test_runner
+    )
+    if should_run_preflight:
+        pf_runner = preflight_runner or run_preflight_validation
+        if preflight_runner is not None:
+            pf_ok, pf_output = pf_runner(project_root, preflight_option)
+        else:
+            pf_ok, pf_output = pf_runner(
+                project_root,
+                preflight_option,
+                modified_files=modified_files,
+            )
+        if not pf_ok:
+            print("\n❌ 事前エラー検証（構文・インポート・ビルド等）が失敗しました。", file=sys.stderr)
+            if pf_output:
+                print("\n--- 事前エラー検証ログ ---", file=sys.stderr)
+                print(pf_output, file=sys.stderr)
+                print("--------------------------\n", file=sys.stderr)
+            return True
+
+    if test_option is None:
+        return False
+
     runner = test_runner or run_validation_test
     test_ok, test_output = runner(project_root, test_option)
     if test_ok:

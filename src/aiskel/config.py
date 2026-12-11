@@ -12,6 +12,7 @@ from .command_config import (
     _extract_commands_from_val,
     _parse_command_file,
     _strip_unquoted_comment,
+    load_preflight_command_from_meta,
     load_static_analysis_command_from_meta,
     load_test_command_from_meta,
 )

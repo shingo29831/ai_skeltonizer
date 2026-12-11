@@ -260,11 +260,18 @@ def handle_apply_command(
                 return 1
 
     test_failed = False
-    if not is_revert and session.test_option is not None and total_success > 0 and last_fail == 0:
+    should_validate = (
+        not is_revert
+        and total_success > 0
+        and last_fail == 0
+        and (session.test_option is not None or not getattr(parsed_args, "no_test", False))
+    )
+    if should_validate:
         test_failed = run_post_apply_validation(
             project_root=project_root,
             test_option=session.test_option,
             test_runner=run_validation_test,
+            modified_files=total_modified_files,
         )
 
     committed_successfully = False
