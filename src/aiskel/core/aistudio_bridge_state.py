@@ -3,7 +3,7 @@ import contextlib
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional, Sequence, Tuple, Union
 
 from ..mode_config import (
     APP_MODE_LABELS,
@@ -28,7 +28,9 @@ from .aistudio_bridge_trackers import (
     _infer_stop_category,
     sanitize_console_text,
 )
-from .aistudio_bridge_approvals import CommandApprovalManager
+if TYPE_CHECKING:
+    from .aistudio_bridge_approvals import CommandApprovalManager
+
 from .aistudio_bridge_paste import (
     DEFAULT_PASTE_SOURCE,
     PendingPasteQueue,
@@ -158,6 +160,9 @@ class TabBindingManager:
         self._execution_tracker = CommandExecutionTracker()
         self._recovery_tracker = RecoveryStateTracker()
         self._paste_queue = PendingPasteQueue()
+        # aistudio_bridge_approvals -> shell -> state の循環インポートを回避するため遅延読込
+        from .aistudio_bridge_approvals import CommandApprovalManager
+
         self._approval_manager = CommandApprovalManager()
         self._target_selections: Dict[str, TargetSelectionState] = {}
         self._allow_reorganize: bool = allow_reorganize
@@ -213,7 +218,7 @@ class TabBindingManager:
         info["pending_approval_count"] = int(approval_status["pending_approval_count"])
         return info
 
-    def get_approval_manager(self) -> CommandApprovalManager:
+    def get_approval_manager(self) -> "CommandApprovalManager":
         """Tier 2コマンド承認およびセッション許可マネージャを返す。"""
         return self._approval_manager
 
