@@ -7,7 +7,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from ..parsers.base_parser import DependencyEntry, RoleEntry, generate_dependency_map_text, generate_role_map_text
 from ..parsers.language_detector import get_parser_for_file
-from .bundle_builder import _discover_policy_text
+from .bundle_builder import _compact_section_text, _discover_policy_text
 from .code_extractor import detect_language
 from .scanner import _extract_dir_role, generate_tree_text, get_target_files
 
@@ -55,7 +55,7 @@ def build_directory_index_text(
     """ルート直下ファイルと各ディレクトリの役割・直下ファイルのみを含む軽量インデックスを生成する。"""
     resolved_root = project_root.resolve()
     target_files = get_target_files(resolved_root)
-    policy_text = _discover_policy_text(resolved_root, custom_policy_path).strip()
+    policy_text = _compact_section_text(_discover_policy_text(resolved_root, custom_policy_path))
 
     root_files: List[str] = []
     dir_files: Dict[str, List[str]] = {}
@@ -96,12 +96,11 @@ def build_directory_index_text(
     if bundle_format in ("xml", "txt"):
         lines: List[str] = ["<ai_directory_index>"]
         if policy_text:
-            lines.append("  <policy>\n" + policy_text + "\n  </policy>")
-        lines.append("  <project_root_files>\n    " + (", ".join(root_files) if root_files else "(none)") + "\n  </project_root_files>")
-        lines.append("  <directories>")
-        for entry in dir_entries:
-            lines.append(f"    {entry}")
-        lines.append("  </directories>")
+            lines.append("<policy>\n" + policy_text + "\n</policy>")
+        lines.append("<project_root_files>\n" + (", ".join(root_files) if root_files else "(none)") + "\n</project_root_files>")
+        lines.append("<directories>")
+        lines.extend(dir_entries)
+        lines.append("</directories>")
         lines.append("</ai_directory_index>")
         return "\n".join(lines)
 
@@ -393,34 +392,43 @@ def build_scoped_bundle_text(
         all_roles.extend(roles)
         all_deps.append(dep)
 
-    policy_text = _discover_policy_text(resolved_root, custom_policy_path).strip()
+    policy_text = _compact_section_text(_discover_policy_text(resolved_root, custom_policy_path))
     role_map_text = generate_role_map_text(all_roles)
     dependency_map_text = generate_dependency_map_text(all_deps)
-    tree_text = generate_tree_text(resolved_root, resolution.all_scoped_files) if include_tree else ""
+    compact_tree = _compact_section_text(generate_tree_text(resolved_root, resolution.all_scoped_files)) if include_tree else ""
     extra_files_text = _format_extra_non_code_files(resolution.primary_files, resolved_root, extra_text_max_chars)
     scope_attr = ", ".join(resolution.resolved_specs)
 
     if bundle_format in ("xml", "txt"):
+        # XMLタグと重複する先頭見出し・空セクション・不要インデントを省きトークンを削減する
+        compact_role_map = _compact_section_text(role_map_text, redundant_headers=("# Role Map",))
+        compact_dep_map = _compact_section_text(dependency_map_text, redundant_headers=("# Dependency Graph",))
         escaped_scope = html.escape(scope_attr, quote=True)
         lines: List[str] = [f'<ai_architecture_bundle scope="{escaped_scope}">']
         if policy_text:
-            lines.append("  <policy>\n" + policy_text + "\n  </policy>")
-        if tree_text:
-            lines.append("  <project_tree>\n" + tree_text.strip() + "\n  </project_tree>")
-        lines.append("  <role_architecture_map>\n" + role_map_text.strip() + "\n  </role_architecture_map>")
-        lines.append("  <dependency_graph>\n" + dependency_map_text.strip() + "\n  </dependency_graph>")
+            lines.append("<policy>\n" + policy_text + "\n</policy>")
+        if compact_tree:
+            lines.append("<project_tree>\n" + compact_tree + "\n</project_tree>")
+        if compact_role_map:
+            lines.append("<role_architecture_map>\n" + compact_role_map + "\n</role_architecture_map>")
+        if compact_dep_map:
+            lines.append("<dependency_graph>\n" + compact_dep_map + "\n</dependency_graph>")
         if extra_files_text:
-            lines.append("  <scoped_non_code_files>\n" + extra_files_text + "\n  </scoped_non_code_files>")
+            lines.append("<scoped_non_code_files>\n" + extra_files_text + "\n</scoped_non_code_files>")
         lines.append("</ai_architecture_bundle>")
         return "\n".join(lines), resolution
 
+    compact_role_map = _compact_section_text(role_map_text)
+    compact_dep_map = _compact_section_text(dependency_map_text)
     lines = [f"# Scoped Architecture Bundle ({scope_attr})"]
     if policy_text:
         lines.append("## Policy\n" + policy_text)
-    if tree_text:
-        lines.append("## Tree\n```\n" + tree_text.strip() + "\n```")
-    lines.append(role_map_text.strip())
-    lines.append(dependency_map_text.strip())
+    if compact_tree:
+        lines.append("## Tree\n```\n" + compact_tree + "\n```")
+    if compact_role_map:
+        lines.append(compact_role_map)
+    if compact_dep_map:
+        lines.append(compact_dep_map)
     if extra_files_text:
         lines.append("## Non-Code Files\n" + extra_files_text)
     return "\n".join(lines), resolution
