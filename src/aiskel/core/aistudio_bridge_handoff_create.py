@@ -26,6 +26,11 @@ from .aistudio_bridge_handoff_site import (
     extract_handoff_site_fields,
     resolve_bridge_handoff_target,
 )
+from .aistudio_bridge_intent import (
+    extract_intent_summary_payload,
+    record_bridge_intent,
+    update_bridge_intent_status,
+)
 from .aistudio_bridge_types import BridgeStopReason, resolve_bridge_allow_reorganize
 from .aistudio_discovery_handoff import (
     capture_task_handoff_xml_from_response,
@@ -194,6 +199,34 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
 
         max_tabs = bridge.get_patch_handoff_max_tabs()
         remaining_before = bridge._handoff_manager.get_remaining_auto_tabs(req_tab_id, default_limit=max_tabs)
+        if config_infer_target:
+            default_handoff_status = "設定推論パッチ適用中" if (stop_requested or remaining_before <= 0) else "設定推論パッチ検証中"
+        elif is_organize_mode or organize_options is not None:
+            default_handoff_status = "階層整理パッチ適用中" if (stop_requested or remaining_before <= 0) else "階層整理パッチ検証中"
+        else:
+            default_handoff_status = "パッチ適用中" if (stop_requested or remaining_before <= 0) else "パッチ検証・引き継ぎ中"
+        handoff_intent_recorded = False
+        if has_patch or payload.get("intent_summary") is not None or payload.get("intentSummary") is not None:
+            incoming_handoff_intent = extract_intent_summary_payload(
+                payload,
+                fallback_response_text=response_text if has_patch else "",
+                default_status_label=default_handoff_status,
+                tab_id=req_tab_id,
+                source="handoff",
+                allow_reason_only=has_patch,
+            )
+            if incoming_handoff_intent is not None:
+                handoff_intent_recorded = (
+                    record_bridge_intent(
+                        bridge,
+                        incoming_handoff_intent,
+                        tab_id=req_tab_id,
+                        source="handoff",
+                        allow_reason_only=has_patch,
+                    )
+                    is not None
+                )
+
         if stop_requested:
             if has_patch:
                 bridge._handoff_manager.record_detected_patch(response_text, tab_id=req_tab_id)
@@ -314,6 +347,8 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
         try:
             summary_text = load_project_summary_text(bridge.project_root)
         except (OSError, ValueError, RuntimeError) as e:
+            if handoff_intent_recorded:
+                update_bridge_intent_status(bridge, "パッチ引き継ぎ失敗", tab_id=req_tab_id)
             err_msg = f"要約バンドルの取得に失敗しました: {e}"
             recovery_state = record_recovery_stop_safe(
                 bridge,
@@ -374,6 +409,8 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                     clear_pending_fn(req_tab_id, handoff_kind=HandoffKind.PATCH_REVIEW.value)
             handoff = create_handoff_with_site(bridge._handoff_manager, **create_kwargs)
         except (OSError, ValueError, RuntimeError) as e:
+            if handoff_intent_recorded:
+                update_bridge_intent_status(bridge, "パッチ引き継ぎ失敗", tab_id=req_tab_id)
             err_msg = f"新規タブ引き継ぎの生成に失敗しました: {e}"
             recovery_state = record_recovery_stop_safe(
                 bridge,
@@ -423,6 +460,10 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 f"\n[{timestamp}] 📋 パッチ出力(<<<< ==== >>>>)を検知 -> 応答をコピーし、新規タブへ要約とともに引き継ぎます (新規タブ残り回数: {next_remaining})",
                 flush=True,
             )
+        if (check_attempted or policy_violation is not None) and not check_passed:
+            update_bridge_intent_status(bridge, "事前検証エラー（レビューへ引き継ぎ）", tab_id=req_tab_id)
+        else:
+            update_bridge_intent_status(bridge, "レビュータブへ引き継ぎ済み", tab_id=req_tab_id)
         handoff_site, handoff_url = extract_handoff_site_fields(
             handoff,
             fallback_site=source_site,

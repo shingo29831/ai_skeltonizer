@@ -9,6 +9,23 @@ from ..prompt_constraints import (
     extract_organize_options_from_mapping,
     resolve_organize_options,
 )
+from .aistudio_bridge_intent import (
+    DEFAULT_INTENT_TITLE,
+    MAX_INTENT_COMMIT_CHARS,
+    MAX_INTENT_REASON_CHARS,
+    MAX_INTENT_STATUS_LABEL_CHARS,
+    MAX_INTENT_TARGET_FILES,
+    MAX_INTENT_TITLE_CHARS,
+    copy_intent_summary_dict,
+    extract_commit_message_from_patch_text,
+    extract_intent_summary_payload,
+    extract_reason_text_from_response_text,
+    extract_target_files_from_patch_text,
+    record_bridge_intent,
+    resolve_bridge_latest_intent,
+    sanitize_intent_summary,
+    update_bridge_intent_status,
+)
 from .aistudio_bridge_mode_payloads import (
     APP_MODE_PAYLOAD_KEYS,
     build_mode_switch_response,

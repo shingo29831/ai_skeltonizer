@@ -1,11 +1,12 @@
 """Module: @role: ローカルブリッジHTTPサーバーのルート定義・案内HTMLおよび実行・復旧状態取得補助を提供する。"""
 import sys
 from http import HTTPStatus
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from .aistudio_bridge_payloads import (
     resolve_bridge_auto_version_status,
     resolve_bridge_interrupted_task_status,
+    resolve_bridge_latest_intent,
     resolve_bridge_mode_status,
 )
 
@@ -69,6 +70,7 @@ def build_landing_info_payload() -> Dict[str, object]:
         "endpoints": {
             "health": "/api/health",
             "status": "/api/status",
+            "intent": "/api/intent",
             "binding": "/api/binding",
             "bind": "/api/bind",
             "unbind": "/api/unbind",
@@ -146,6 +148,14 @@ def get_bridge_recovery_status(bridge: Any) -> Dict[str, object]:
         if isinstance(status, dict):
             return status
     return {"stopped": False}
+
+def get_bridge_latest_intent(
+    bridge: Any,
+    *,
+    tab_id: Optional[str] = None,
+) -> Optional[Dict[str, object]]:
+    """ブリッジから最新のAI実行内容（修正理由＋対象ファイル一覧）を安全に取得する。"""
+    return resolve_bridge_latest_intent(bridge, tab_id=tab_id)
 
 def get_bridge_mode_status(bridge: Any) -> Dict[str, object]:
     """ブリッジから現在の動作モードおよび利用可能モード一覧を取得する。"""

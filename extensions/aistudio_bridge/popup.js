@@ -11,8 +11,17 @@ const AUTO_VERSION_PATH_STORAGE_KEY = "aiskel_auto_version_path";
 const AUTO_VERSION_DIRTY_KEY = "aiskel_auto_version_dirty";
 const DEFAULT_AUTO_VERSION_ENABLED = false;
 const DEFAULT_VERSION_FILE_PATH = ".aiskel/version.txt";
+const INTERRUPTED_TASK_STORAGE_KEY = 'aiskel_interrupted_task_state';
 const execBadge = document.getElementById('exec-badge');
 const connBadge = document.getElementById('conn-badge');
+const interruptedTaskBanner = document.getElementById('interrupted-task-banner');
+const interruptedProgressBadge = document.getElementById('interrupted-progress-badge');
+const interruptedTaskDetail = document.getElementById('interrupted-task-detail');
+const resumeInterruptedBtn = document.getElementById('resume-interrupted-btn');
+const discardInterruptedBtn = document.getElementById('discard-interrupted-btn');
+const interruptedDiscardConfirm = document.getElementById('interrupted-discard-confirm');
+const confirmDiscardInterruptedBtn = document.getElementById('confirm-discard-interrupted-btn');
+const cancelDiscardInterruptedBtn = document.getElementById('cancel-discard-interrupted-btn');
 const execBanner = document.getElementById('exec-banner');
 const execTitleEl = document.getElementById('exec-title');
 const execElapsedEl = document.getElementById('exec-elapsed');
@@ -77,6 +86,144 @@ let execPollTimer = null;
 let execDoneTimer = null;
 let execStartedAt = 0;
 let wasExecRunning = false;
+let currentExecRunning = false;
+let currentInterruptedTask = null;
+let hasInterruptedTask = false;
+let interruptedTaskBusy = false;
+let interruptedDiscardConfirming = false;
+
+function formatInterruptedPhaseLabel(rawPhase) {
+  const key = String(rawPhase || '').trim().toLowerCase();
+  if (!key) return '';
+  const map = {
+    verifying: '検証中',
+    verify: '検証中',
+    reverify: '再検証中',
+    generating: 'コード生成中',
+    generate: 'コード生成中',
+    applying: '適用中',
+    apply: '適用中',
+    planning: '計画中',
+    discovery: '調査中',
+    handoff: '引き継ぎ中',
+    interrupted: '中断',
+  };
+  return map[key] || String(rawPhase).trim();
+}
+
+function normalizeInterruptedTaskPayload(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { hasInterruptedTask: false, interruptedTask: null };
+  }
+  const candidate = (raw.interrupted_task && typeof raw.interrupted_task === 'object')
+    ? raw.interrupted_task
+    : (raw.task && typeof raw.task === 'object' ? raw.task : raw);
+  const explicitFlag = typeof raw.has_interrupted_task === 'boolean'
+    ? raw.has_interrupted_task
+    : (typeof raw.hasInterruptedTask === 'boolean' ? raw.hasInterruptedTask : null);
+  const hasTaskObj = Boolean(
+    candidate &&
+    typeof candidate === 'object' &&
+    (candidate.checkpoint_id || candidate.task_id || candidate.handoff_id || candidate.title || candidate.phase || candidate.status || typeof candidate.task_index === 'number' || typeof candidate.total_tasks === 'number')
+  );
+  if (explicitFlag === false || !hasTaskObj) {
+    return { hasInterruptedTask: false, interruptedTask: null };
+  }
+  return { hasInterruptedTask: true, interruptedTask: candidate };
+}
+
+function readStoredInterruptedTaskState() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve({ hasInterruptedTask: false, interruptedTask: null });
+        return;
+      }
+      chrome.storage.local.get([INTERRUPTED_TASK_STORAGE_KEY], (items) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve({ hasInterruptedTask: false, interruptedTask: null });
+          return;
+        }
+        resolve(normalizeInterruptedTaskPayload(items && items[INTERRUPTED_TASK_STORAGE_KEY]));
+      });
+    } catch (_err) {
+      resolve({ hasInterruptedTask: false, interruptedTask: null });
+    }
+  });
+}
+
+function formatInterruptedTaskProgress(task) {
+  const t = task && typeof task === 'object' ? task : {};
+  const rawIdx = typeof t.task_index === 'number'
+    ? t.task_index
+    : (typeof t.current_task_index === 'number' ? t.current_task_index : null);
+  const rawTotal = typeof t.total_tasks === 'number'
+    ? t.total_tasks
+    : (typeof t.task_count === 'number' ? t.task_count : null);
+  const idxText = (typeof rawIdx === 'number' && rawIdx > 0)
+    ? (typeof rawTotal === 'number' && rawTotal > 0 ? `${rawIdx}/${rawTotal}` : `${rawIdx}件目`)
+    : '';
+  const phaseLabel = formatInterruptedPhaseLabel(t.phase || t.resumed_phase || t.status);
+  return [idxText, phaseLabel].filter(Boolean).join(' ') || '中断中';
+}
+
+function formatInterruptedTaskDetail(task) {
+  const t = task && typeof task === 'object' ? task : {};
+  const title = String(t.title || t.task_title || t.summary || t.goal || t.checkpoint_id || '未完了タスク').trim();
+  const verifyCount = typeof t.verification_count === 'number'
+    ? t.verification_count
+    : (typeof t.verify_count === 'number' ? t.verify_count : (typeof t.ai_verify_count === 'number' ? t.ai_verify_count : null));
+  const metaParts = [];
+  if (typeof verifyCount === 'number' && verifyCount >= 0) {
+    metaParts.push(`AI検証 ${verifyCount}回`);
+  }
+  const cpId = t.checkpoint_id ? String(t.checkpoint_id).trim() : '';
+  if (cpId) {
+    metaParts.push(`CP: ${cpId}`);
+  }
+  return metaParts.length > 0 ? `${title}（${metaParts.join(' / ')}）` : title;
+}
+
+function renderInterruptedTaskState(nextState) {
+  if (!interruptedTaskBanner) return;
+  if (nextState && typeof nextState === 'object') {
+    const normalized = normalizeInterruptedTaskPayload(nextState);
+    hasInterruptedTask = normalized.hasInterruptedTask;
+    currentInterruptedTask = normalized.interruptedTask;
+  }
+  // タスク実行中は中断タスク通知バナーを表示しない
+  if (!hasInterruptedTask || !currentInterruptedTask || currentExecRunning) {
+    interruptedDiscardConfirming = false;
+    interruptedTaskBanner.hidden = true;
+    if (interruptedDiscardConfirm) interruptedDiscardConfirm.hidden = true;
+    return;
+  }
+  interruptedTaskBanner.hidden = false;
+  if (interruptedProgressBadge) {
+    interruptedProgressBadge.textContent = formatInterruptedTaskProgress(currentInterruptedTask);
+  }
+  if (interruptedTaskDetail) {
+    interruptedTaskDetail.textContent = formatInterruptedTaskDetail(currentInterruptedTask);
+  }
+  if (interruptedDiscardConfirm) {
+    interruptedDiscardConfirm.hidden = !interruptedDiscardConfirming;
+  }
+  const disabled = interruptedTaskBusy || currentExecRunning;
+  if (resumeInterruptedBtn) {
+    resumeInterruptedBtn.disabled = disabled;
+    resumeInterruptedBtn.textContent = interruptedTaskBusy ? '処理中...' : 'タスクを復帰';
+  }
+  if (discardInterruptedBtn) {
+    discardInterruptedBtn.disabled = disabled || interruptedDiscardConfirming;
+  }
+  if (confirmDiscardInterruptedBtn) {
+    confirmDiscardInterruptedBtn.disabled = disabled;
+    confirmDiscardInterruptedBtn.textContent = interruptedTaskBusy ? 'ロールバック中...' : '確定して元に戻す';
+  }
+  if (cancelDiscardInterruptedBtn) {
+    cancelDiscardInterruptedBtn.disabled = interruptedTaskBusy;
+  }
+}
 
 function formatElapsed(ms) {
   const totalSec = Math.max(0, ms) / 1000;
@@ -100,6 +247,8 @@ function stopExecutionTimers() {
 function renderExecutionState(execState) {
   const state = execState && typeof execState === 'object' ? execState : {};
   const running = Boolean(state.running);
+  currentExecRunning = running;
+  renderInterruptedTaskState();
   if (running) {
     if (execDoneTimer !== null) {
       window.clearTimeout(execDoneTimer);
@@ -619,6 +768,285 @@ function renderTabs(tabs, connected) {
     tabList.appendChild(card);
   }
 }
+const LATEST_INTENT_STORAGE_KEY = 'aiskel_latest_intent_state';
+const showIntentPopupBtn = document.getElementById('show-intent-popup-btn');
+const intentBtnTextEl = document.getElementById('intent-btn-text');
+const intentBtnBadgeEl = document.getElementById('intent-btn-badge');
+let currentLatestIntent = null;
+let hasLatestIntent = false;
+let intentPopupOpening = false;
+let intentPopupFeedbackTimer = null;
+let lastRenderedIntentSignature = '';
+let lastIntentPopupErrorText = '';
+
+function isIntentPopupOpening() {
+  return intentPopupOpening;
+}
+
+function clearIntentPopupFeedbackTimer() {
+  if (intentPopupFeedbackTimer !== null) {
+    window.clearTimeout(intentPopupFeedbackTimer);
+    intentPopupFeedbackTimer = null;
+  }
+}
+
+function pickIntentStringField(obj, keys) {
+  for (const key of keys) {
+    if (obj[key] !== undefined && obj[key] !== null) {
+      return String(obj[key]).trim();
+    }
+  }
+  return '';
+}
+
+function normalizeIntentTargetFilesList(rawFiles) {
+  const list = Array.isArray(rawFiles) ? rawFiles : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    let text = '';
+    if (typeof item === 'string') {
+      text = item.trim();
+    } else if (item && typeof item === 'object') {
+      const fromPath = pickIntentStringField(item, ['from', 'old_path', 'oldPath', 'source']);
+      const toPath = pickIntentStringField(item, ['to', 'new_path', 'newPath', 'target', 'dest']);
+      if (fromPath && toPath) {
+        text = fromPath + ' -> ' + toPath;
+      } else {
+        const filePath = pickIntentStringField(item, ['path', 'file', 'rel_path']);
+        if (filePath) {
+          const act = String(item.action || '').trim().toLowerCase();
+          if ((act === 'delete' || act === 'deleted' || act === 'remove' || act === 'removed') && !/\(\s*(?:削除|delete|deleted|remove|removed)\s*\)$/i.test(filePath)) {
+            text = filePath + ' (削除)';
+          } else if ((act === 'create' || act === 'created' || act === 'new' || act === 'add' || act === 'added') && !/\(\s*(?:新規作成|新規|create|created|new|added)\s*\)$/i.test(filePath)) {
+            text = filePath + ' (新規)';
+          } else {
+            text = filePath;
+          }
+        }
+      }
+    }
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+  }
+  return out;
+}
+
+function normalizeLatestIntentPayload(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { hasLatestIntent: false, latestIntent: null };
+  }
+  const explicitFlag = typeof raw.has_latest_intent === 'boolean'
+    ? raw.has_latest_intent
+    : (typeof raw.hasLatestIntent === 'boolean' ? raw.hasLatestIntent : null);
+  if (explicitFlag === false) {
+    return { hasLatestIntent: false, latestIntent: null };
+  }
+  const hasDirectIntentFields = raw.reason_text != null
+    || raw.reasonText != null
+    || raw.reason != null
+    || Array.isArray(raw.target_files)
+    || Array.isArray(raw.targetFiles)
+    || Array.isArray(raw.files)
+    || raw.commit_message != null
+    || raw.commitMessage != null;
+  const candidate = (raw.latest_intent && typeof raw.latest_intent === 'object' && !Array.isArray(raw.latest_intent))
+    ? raw.latest_intent
+    : ((raw.intent_summary && typeof raw.intent_summary === 'object' && !Array.isArray(raw.intent_summary))
+      ? raw.intent_summary
+      : (hasDirectIntentFields ? raw : null));
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return { hasLatestIntent: false, latestIntent: null };
+  }
+  const reasonText = pickIntentStringField(candidate, ['reason_text', 'reasonText', 'reason']);
+  const rawFiles = Array.isArray(candidate.target_files)
+    ? candidate.target_files
+    : (Array.isArray(candidate.targetFiles) ? candidate.targetFiles : (Array.isArray(candidate.files) ? candidate.files : []));
+  const targetFiles = normalizeIntentTargetFilesList(rawFiles);
+  const commitMessage = pickIntentStringField(candidate, ['commit_message', 'commitMessage']);
+  if (!reasonText && targetFiles.length === 0 && !commitMessage) {
+    return { hasLatestIntent: false, latestIntent: null };
+  }
+  return {
+    hasLatestIntent: true,
+    latestIntent: Object.assign({}, candidate, {
+      reason_text: reasonText,
+      target_files: targetFiles,
+      commit_message: commitMessage,
+    }),
+  };
+}
+
+function buildPopupIntentSignature(intent) {
+  if (!intent) return '';
+  return JSON.stringify({
+    t: intent.title || '',
+    r: intent.reason_text || '',
+    f: Array.isArray(intent.target_files) ? intent.target_files : [],
+    c: intent.commit_message || '',
+    s: intent.status_label || '',
+    u: intent.updated_at || 0,
+  });
+}
+
+function readStoredLatestIntentState() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve({ hasLatestIntent: false, latestIntent: null });
+        return;
+      }
+      chrome.storage.local.get([LATEST_INTENT_STORAGE_KEY], (items) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve({ hasLatestIntent: false, latestIntent: null });
+          return;
+        }
+        resolve(normalizeLatestIntentPayload(items && items[LATEST_INTENT_STORAGE_KEY]));
+      });
+    } catch (_err) {
+      resolve({ hasLatestIntent: false, latestIntent: null });
+    }
+  });
+}
+
+function renderLatestIntentState(nextState) {
+  if (!showIntentPopupBtn) return;
+  if (nextState !== undefined) {
+    const normalized = normalizeLatestIntentPayload(nextState);
+    const nextSig = normalized.hasLatestIntent ? buildPopupIntentSignature(normalized.latestIntent) : '';
+    if (nextSig !== lastRenderedIntentSignature) {
+      clearIntentPopupFeedbackTimer();
+      lastRenderedIntentSignature = nextSig;
+    }
+    hasLatestIntent = normalized.hasLatestIntent;
+    currentLatestIntent = normalized.latestIntent;
+  }
+  if (intentPopupOpening) {
+    showIntentPopupBtn.disabled = true;
+    showIntentPopupBtn.className = 'btn-intent is-ready';
+    if (intentBtnTextEl) intentBtnTextEl.textContent = '中央ポップアップを表示中...';
+    if (intentBtnBadgeEl) intentBtnBadgeEl.hidden = true;
+    return;
+  }
+  if (!hasLatestIntent || !currentLatestIntent) {
+    clearIntentPopupFeedbackTimer();
+    lastRenderedIntentSignature = '';
+    showIntentPopupBtn.disabled = true;
+    showIntentPopupBtn.className = 'btn-intent is-empty';
+    showIntentPopupBtn.title = 'AIの最新応答から変更理由・対象ファイルが取得されると有効になります';
+    if (intentBtnTextEl) intentBtnTextEl.textContent = 'AIの変更内容: 未取得';
+    if (intentBtnBadgeEl) {
+      intentBtnBadgeEl.hidden = true;
+      intentBtnBadgeEl.textContent = '';
+    }
+    return;
+  }
+  const fileCount = Array.isArray(currentLatestIntent.target_files)
+    ? currentLatestIntent.target_files.length
+    : 0;
+  const statusLabel = String(currentLatestIntent.status_label || '').trim();
+  const isApproval = /承認待ち|要承認/.test(statusLabel);
+  showIntentPopupBtn.disabled = false;
+  showIntentPopupBtn.className = isApproval ? 'btn-intent is-ready is-approval' : 'btn-intent is-ready';
+  const titleLine = String(currentLatestIntent.title || '').trim();
+  showIntentPopupBtn.title = titleLine
+    ? (titleLine + ' — クリックして対象ページの画面中央に表示')
+    : 'クリックして対象ページの画面中央にAIの変更内容を表示';
+  if (intentBtnTextEl) {
+    intentBtnTextEl.textContent = 'AIの変更内容を表示（' + fileCount + '件）';
+  }
+  if (intentBtnBadgeEl) {
+    intentBtnBadgeEl.hidden = false;
+    // クリック直後の表示済フィードバック期間中に定期再描画でバッジが上書きされるのを防ぐ
+    if (intentPopupFeedbackTimer === null) {
+      intentBtnBadgeEl.textContent = statusLabel || '詳細';
+    }
+  }
+}
+
+async function openLatestIntentPopup() {
+  if (intentPopupOpening || !hasLatestIntent || !currentLatestIntent) return;
+  clearIntentPopupFeedbackTimer();
+  intentPopupOpening = true;
+  renderLatestIntentState();
+  let res = null;
+  try {
+    const msg = {
+      type: 'AISKEL_SHOW_INTENT_POPUP',
+      refresh: popupConnected,
+      backdrop_dismiss: true,
+    };
+    // 接続中はバックグラウンドで最新同期し、未接続時のみポップアップ保持内容を渡す
+    if (!popupConnected) {
+      msg.intent_summary = currentLatestIntent;
+    }
+    res = await sendRuntimeMessage(msg);
+  } catch (err) {
+    res = { ok: false, error: String((err && err.message) || err || '表示に失敗しました') };
+  } finally {
+    intentPopupOpening = false;
+  }
+  if (res && (typeof res.has_latest_intent === 'boolean' || res.latest_intent !== undefined)) {
+    renderLatestIntentState(res);
+  } else {
+    renderLatestIntentState();
+  }
+  if (res && res.ok) {
+    const hadOwnError = Boolean(lastIntentPopupErrorText && errorBox && errorBox.textContent === lastIntentPopupErrorText);
+    lastIntentPopupErrorText = '';
+    if (popupConnected) {
+      errorBox.hidden = true;
+    } else if (hadOwnError && typeof refresh === 'function') {
+      refresh();
+    }
+    if (intentBtnBadgeEl) {
+      intentBtnBadgeEl.hidden = false;
+      intentBtnBadgeEl.textContent = '表示済 ✓';
+    }
+    intentPopupFeedbackTimer = window.setTimeout(() => {
+      intentPopupFeedbackTimer = null;
+      renderLatestIntentState();
+    }, 1500);
+    return;
+  }
+  const errMsg = String(
+    (res && (res.error || res.message)) || '対象タブにAIの変更内容ポップアップを表示できませんでした'
+  );
+  lastIntentPopupErrorText = errMsg;
+  errorBox.hidden = false;
+  errorBox.textContent = errMsg;
+}
+
+async function syncRefreshLatestIntentState(res, connected, mySeq, getLatestSeq) {
+  if (intentPopupOpening) return;
+  if (res && (typeof res.has_latest_intent === 'boolean' || res.latest_intent !== undefined)) {
+    if (!connected && !res.has_latest_intent && res.stored_latest_intent) {
+      renderLatestIntentState({ has_latest_intent: true, latest_intent: res.stored_latest_intent });
+    } else {
+      renderLatestIntentState({
+        has_latest_intent: res.has_latest_intent,
+        latest_intent: res.latest_intent,
+      });
+    }
+    return;
+  }
+  if (!connected && res && res.stored_latest_intent) {
+    renderLatestIntentState({ has_latest_intent: true, latest_intent: res.stored_latest_intent });
+    return;
+  }
+  if (connected) {
+    const intentRes = await sendRuntimeMessage({ type: 'AISKEL_GET_LATEST_INTENT', refresh: true });
+    if (mySeq !== getLatestSeq()) return;
+    const intentData = (intentRes && intentRes.data && typeof intentRes.data === 'object') ? intentRes.data : intentRes;
+    renderLatestIntentState(intentData || { has_latest_intent: false, latest_intent: null });
+    return;
+  }
+  const fallbackIntent = await readStoredLatestIntentState();
+  if (mySeq !== getLatestSeq()) return;
+  renderLatestIntentState(fallbackIntent);
+}
+
 function updateMaxTabsControls(connected, binding) {
   popupConnected = Boolean(connected);
   if (connected && typeof binding.patch_handoff_max_tabs === 'number') {
@@ -860,6 +1288,101 @@ async function submitMaxAutoTabs(rawValue) {
   await refresh({ preserveError: hadError });
 }
 
+function findPreferredTabContext() {
+  const tabs = Array.isArray(currentTabs) ? currentTabs : [];
+  const bound = tabs.find((t) => t && t.bound && typeof t.id === 'number');
+  if (bound) {
+    return { tabId: bound.id, source_url: bound.url || '' };
+  }
+  const active = tabs.find((t) => t && t.active && typeof t.id === 'number');
+  if (active) {
+    return { tabId: active.id, source_url: active.url || '' };
+  }
+  return { tabId: undefined, source_url: '' };
+}
+
+async function handleResumeInterruptedTask() {
+  if (interruptedTaskBusy || currentExecRunning || !hasInterruptedTask || !currentInterruptedTask) return;
+  interruptedTaskBusy = true;
+  interruptedDiscardConfirming = false;
+  renderInterruptedTaskState();
+  let hadError = false;
+  try {
+    const tabCtx = findPreferredTabContext();
+    const payload = {
+      type: 'AISKEL_RESUME_INTERRUPTED_TASK',
+      checkpoint_id: currentInterruptedTask.checkpoint_id || undefined,
+      tabId: tabCtx.tabId,
+      source_url: tabCtx.source_url || undefined,
+    };
+    const res = await sendRuntimeMessage(payload);
+    const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+    if (res && res.reachable && res.connected && data.ok !== false && !data.error) {
+      errorBox.hidden = true;
+    } else {
+      hadError = true;
+      errorBox.hidden = false;
+      errorBox.textContent = String(data.message || data.error || (res && res.error) || '中断タスクの復帰に失敗しました');
+    }
+  } catch (err) {
+    hadError = true;
+    errorBox.hidden = false;
+    errorBox.textContent = String((err && err.message) || err || '中断タスクの復帰に失敗しました');
+  } finally {
+    // 通信例外時も操作ロックを解除しUI状態を同期する
+    interruptedTaskBusy = false;
+  }
+  await refresh({ preserveError: hadError });
+}
+
+function requestDiscardInterruptedTask() {
+  if (interruptedTaskBusy || currentExecRunning || !hasInterruptedTask) return;
+  interruptedDiscardConfirming = true;
+  renderInterruptedTaskState();
+}
+
+function cancelDiscardInterruptedTask() {
+  if (interruptedTaskBusy) return;
+  interruptedDiscardConfirming = false;
+  renderInterruptedTaskState();
+}
+
+async function confirmDiscardInterruptedTask() {
+  if (interruptedTaskBusy || currentExecRunning || !hasInterruptedTask || !currentInterruptedTask) return;
+  interruptedTaskBusy = true;
+  renderInterruptedTaskState();
+  let hadError = false;
+  try {
+    const tabCtx = findPreferredTabContext();
+    const payload = {
+      type: 'AISKEL_DISCARD_INTERRUPTED_TASK',
+      checkpoint_id: currentInterruptedTask.checkpoint_id || undefined,
+      tabId: tabCtx.tabId,
+    };
+    const res = await sendRuntimeMessage(payload);
+    interruptedDiscardConfirming = false;
+    const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+    if (res && res.reachable && res.connected && data.ok !== false && !data.error) {
+      hasInterruptedTask = false;
+      currentInterruptedTask = null;
+      errorBox.hidden = true;
+    } else {
+      hadError = true;
+      errorBox.hidden = false;
+      errorBox.textContent = String(data.message || data.error || (res && res.error) || '中断タスクの削除・ロールバックに失敗しました');
+    }
+  } catch (err) {
+    interruptedDiscardConfirming = false;
+    hadError = true;
+    errorBox.hidden = false;
+    errorBox.textContent = String((err && err.message) || err || '中断タスクの削除・ロールバックに失敗しました');
+  } finally {
+    // 通信例外時も操作ロックを解除し確認ダイアログを閉じる
+    interruptedTaskBusy = false;
+  }
+  await refresh({ preserveError: hadError });
+}
+
 async function refresh(options) {
   const mySeq = ++refreshSeq;
   refreshBtn.disabled = true;
@@ -867,6 +1390,17 @@ async function refresh(options) {
   const initialStoredAppModeState = await readStoredAppModeState();
   const initialStoredAppMode = initialStoredAppModeState.hasStored ? initialStoredAppModeState.value : undefined;
   const initialStoredAutoVersionState = await readStoredAutoVersionState();
+  const initialStoredInterruptedState = await readStoredInterruptedTaskState();
+  const initialStoredIntentState = (typeof readStoredLatestIntentState === 'function')
+    ? await readStoredLatestIntentState()
+    : null;
+  if (mySeq !== refreshSeq) return;
+  if (!popupConnected && mySeq === refreshSeq && !interruptedTaskBusy) {
+    renderInterruptedTaskState(initialStoredInterruptedState);
+  }
+  if (!popupConnected && mySeq === refreshSeq && initialStoredIntentState && !(typeof isIntentPopupOpening === 'function' && isIntentPopupOpening()) && typeof renderLatestIntentState === 'function') {
+    renderLatestIntentState(initialStoredIntentState);
+  }
   if (!popupConnected && mySeq === refreshSeq && typeof storedAllowReorg === 'boolean' && !allowReorganizeUpdating) {
     updateAllowReorganizeControls(popupConnected, {}, storedAllowReorg);
   }
@@ -942,6 +1476,28 @@ async function refresh(options) {
   }
   updateCommandControls(connected, binding);
   updateAutoOrganizeControls(connected);
+  if (mySeq !== refreshSeq) return;
+  if (typeof syncRefreshLatestIntentState === 'function') {
+    await syncRefreshLatestIntentState(res, connected, mySeq, () => refreshSeq);
+    if (mySeq !== refreshSeq) return;
+  }
+  if (!interruptedTaskBusy) {
+    if (res && (typeof res.has_interrupted_task === 'boolean' || res.interrupted_task !== undefined)) {
+      renderInterruptedTaskState({
+        has_interrupted_task: res.has_interrupted_task,
+        interrupted_task: res.interrupted_task,
+      });
+    } else if (connected) {
+      const intrRes = await sendRuntimeMessage({ type: 'AISKEL_GET_INTERRUPTED_TASK' });
+      if (mySeq !== refreshSeq) return;
+      const intrData = (intrRes && intrRes.data && typeof intrRes.data === 'object') ? intrRes.data : intrRes;
+      renderInterruptedTaskState(intrData || { has_interrupted_task: false, interrupted_task: null });
+    } else {
+      const fallbackInterrupted = await readStoredInterruptedTaskState();
+      if (mySeq !== refreshSeq) return;
+      renderInterruptedTaskState(fallbackInterrupted);
+    }
+  }
   const preserveError = Boolean(options && options.preserveError);
   if (connected) {
     connBadge.className = binding.bound ? 'badge ok' : 'badge warn';
@@ -1515,6 +2071,21 @@ cmdInput.addEventListener('keydown', (ev) => {
     runCustomCommand();
   }
 });
+if (resumeInterruptedBtn) {
+  resumeInterruptedBtn.addEventListener('click', () => handleResumeInterruptedTask());
+}
+if (discardInterruptedBtn) {
+  discardInterruptedBtn.addEventListener('click', () => requestDiscardInterruptedTask());
+}
+if (confirmDiscardInterruptedBtn) {
+  confirmDiscardInterruptedBtn.addEventListener('click', () => confirmDiscardInterruptedTask());
+}
+if (cancelDiscardInterruptedBtn) {
+  cancelDiscardInterruptedBtn.addEventListener('click', () => cancelDiscardInterruptedTask());
+}
+if (typeof showIntentPopupBtn !== 'undefined' && showIntentPopupBtn && typeof openLatestIntentPopup === 'function') {
+  showIntentPopupBtn.addEventListener('click', () => openLatestIntentPopup());
+}
 cmdCopyBtn.addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(cmdOutputEl.textContent || '');
@@ -1543,6 +2114,16 @@ try {
       if (!autoVersionUpdating && typeof updateAutoVersionControls === 'function' && (typeof msg.binding.auto_version_enabled === 'boolean' || (msg.binding.auto_version && typeof msg.binding.auto_version === 'object'))) {
         updateAutoVersionControls(true, msg.binding);
       }
+      if (
+        typeof renderLatestIntentState === 'function' &&
+        !(typeof isIntentPopupOpening === 'function' && isIntentPopupOpening()) &&
+        (typeof msg.binding.has_latest_intent === 'boolean' || msg.binding.latest_intent !== undefined || msg.binding.intent_summary !== undefined)
+      ) {
+        renderLatestIntentState({
+          has_latest_intent: msg.binding.has_latest_intent,
+          latest_intent: msg.binding.latest_intent !== undefined ? msg.binding.latest_intent : msg.binding.intent_summary,
+        });
+      }
       if (!autoOrganizeRunning) {
         updateAutoOrganizeControls(true);
       }
@@ -1556,6 +2137,23 @@ try {
       if (updatedMode) {
         updateAppModeControls(nextConnected, Object.assign({}, modePayload, { current_mode: updatedMode }));
       }
+    } else if (msg && msg.type === 'AISKEL_INTERRUPTED_TASK_UPDATED') {
+      if (!interruptedTaskBusy) {
+        renderInterruptedTaskState({
+          has_interrupted_task: msg.has_interrupted_task,
+          interrupted_task: msg.interrupted_task,
+        });
+      }
+    } else if (msg && msg.type === 'AISKEL_INTENT_UPDATED') {
+      if (
+        typeof renderLatestIntentState === 'function' &&
+        !(typeof isIntentPopupOpening === 'function' && isIntentPopupOpening())
+      ) {
+        renderLatestIntentState({
+          has_latest_intent: msg.has_latest_intent,
+          latest_intent: msg.latest_intent !== undefined ? msg.latest_intent : msg.intent_summary,
+        });
+      }
     }
   });
 } catch (_e) {}
@@ -1563,6 +2161,17 @@ try {
   if (chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local' || !changes) return;
+      if (changes[INTERRUPTED_TASK_STORAGE_KEY] && !interruptedTaskBusy) {
+        renderInterruptedTaskState(changes[INTERRUPTED_TASK_STORAGE_KEY].newValue);
+      }
+      if (
+        typeof LATEST_INTENT_STORAGE_KEY === 'string' &&
+        changes[LATEST_INTENT_STORAGE_KEY] &&
+        typeof renderLatestIntentState === 'function' &&
+        !(typeof isIntentPopupOpening === 'function' && isIntentPopupOpening())
+      ) {
+        renderLatestIntentState(changes[LATEST_INTENT_STORAGE_KEY].newValue);
+      }
       if (changes[ALLOW_REORGANIZE_STORAGE_KEY]) {
         const nextVal = changes[ALLOW_REORGANIZE_STORAGE_KEY].newValue;
         if (typeof nextVal === 'boolean' && !allowReorganizeUpdating) {
@@ -1595,6 +2204,7 @@ window.addEventListener('unload', () => {
   stopExecutionTimers();
   if (execDoneTimer !== null) window.clearTimeout(execDoneTimer);
   clearAutoOrganizeDoneTimer();
+  if (typeof clearIntentPopupFeedbackTimer === 'function') clearIntentPopupFeedbackTimer();
 });
 const openSettingsBtn = document.getElementById('open-settings-btn');
 if (openSettingsBtn) {

@@ -1,9 +1,8 @@
 """Module: @role: ブラウザタブとローカルブリッジの紐づけ状態管理・コマンド実行中状態追跡およびタブ検証ロジックを提供する。"""
-import contextlib
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Dict, Optional, Tuple, Union
 
 from ..mode_config import (
     APP_MODE_LABELS,
@@ -31,22 +30,22 @@ from .aistudio_bridge_trackers import (
 if TYPE_CHECKING:
     from .aistudio_bridge_approvals import CommandApprovalManager
 
+from .aistudio_bridge_intent import LatestIntentTracker
 from .aistudio_bridge_paste import (
-    DEFAULT_PASTE_SOURCE,
     PendingPasteQueue,
-    claim_paste_for_binding,
     empty_paste_status,
-    enqueue_paste_for_binding,
 )
-from .aistudio_bridge_types import (
-    DEFAULT_ALLOW_REORGANIZE,
-    MAX_COMMAND_KIND_CHARS,
-    BridgeStopReason,
+from .aistudio_bridge_state_helpers import (
+    _TabBindingTrackersMixin,
+    _is_disk_queue_newer,
+    bridge_command_scope,
+    sync_latest_discovery_queue,
 )
-from .aistudio_handoff.task_queue import load_pending_task_queue
+from .aistudio_bridge_types import DEFAULT_ALLOW_REORGANIZE
 
 __all__ = [
     "CommandExecutionTracker",
+    "LatestIntentTracker",
     "MAX_TAB_ID_CHARS",
     "MAX_TAB_TITLE_CHARS",
     "MAX_TAB_URL_CHARS",
@@ -56,84 +55,13 @@ __all__ = [
     "TargetSelectionState",
     "_default_suggested_actions",
     "_infer_stop_category",
+    "_is_disk_queue_newer",
     "bridge_command_scope",
     "sanitize_console_text",
     "sync_latest_discovery_queue",
 ]
 
-def _is_disk_queue_newer(mem_queue: Any, disk_queue: Any) -> bool:
-    """メモリ上のキューより永続化キューが新しいか判定する。"""
-    if mem_queue is None:
-        return True
-    mem_updated = getattr(mem_queue, "updated_at", None)
-    disk_updated = getattr(disk_queue, "updated_at", None)
-    if (
-        isinstance(mem_updated, bool)
-        or isinstance(disk_updated, bool)
-        or not isinstance(mem_updated, (int, float))
-        or not isinstance(disk_updated, (int, float))
-    ):
-        return False
-    mem_id = str(getattr(mem_queue, "queue_id", "") or "")
-    disk_id = str(getattr(disk_queue, "queue_id", "") or "")
-    if mem_id and disk_id and mem_id != disk_id:
-        return disk_updated >= mem_updated
-    if disk_updated > mem_updated:
-        return True
-    if disk_updated == mem_updated:
-        mem_total = getattr(mem_queue, "total_tasks", None)
-        disk_total = getattr(disk_queue, "total_tasks", None)
-        mem_idx = getattr(mem_queue, "current_index", None)
-        disk_idx = getattr(disk_queue, "current_index", None)
-        mem_split = getattr(mem_queue, "split_count", 0)
-        disk_split = getattr(disk_queue, "split_count", 0)
-        if (
-            isinstance(mem_total, int)
-            and not isinstance(mem_total, bool)
-            and isinstance(disk_total, int)
-            and not isinstance(disk_total, bool)
-            and disk_total > mem_total
-        ):
-            return True
-        if (
-            isinstance(mem_idx, int)
-            and not isinstance(mem_idx, bool)
-            and isinstance(disk_idx, int)
-            and not isinstance(disk_idx, bool)
-            and disk_idx > mem_idx
-        ):
-            return True
-        if (
-            isinstance(mem_split, int)
-            and not isinstance(mem_split, bool)
-            and isinstance(disk_split, int)
-            and not isinstance(disk_split, bool)
-            and disk_split > mem_split
-        ):
-            return True
-    return False
-
-def sync_latest_discovery_queue(bridge: Any) -> Optional[Any]:
-    """メモリキャッシュと永続化タスクキューを比較し、最新状態へ同期して返す。"""
-    handoff_mgr = getattr(bridge, "_handoff_manager", None)
-    if handoff_mgr is None:
-        return None
-    mem_queue = handoff_mgr.get_discovery_queue()
-    project_root = getattr(bridge, "project_root", None)
-    output_dir = getattr(bridge, "output_dir", None)
-    disk_queue = None
-    if project_root is not None:
-        try:
-            disk_queue = load_pending_task_queue(project_root, output_dir)
-        except (OSError, ValueError, RuntimeError):
-            disk_queue = None
-    # 動的分割等でディスク側が進んでいる場合も即座に追従させる
-    if disk_queue is not None and _is_disk_queue_newer(mem_queue, disk_queue):
-        handoff_mgr.set_discovery_queue(disk_queue)
-        return disk_queue
-    return mem_queue
-
-class TabBindingManager:
+class TabBindingManager(_TabBindingTrackersMixin):
     """ブラウザタブの紐づけ・解除およびコマンド実行時のタブ一致検証をスレッドセーフに管理する。"""
 
     def __init__(
@@ -159,11 +87,12 @@ class TabBindingManager:
         self._binding: Optional[TabBindingInfo] = None
         self._execution_tracker = CommandExecutionTracker()
         self._recovery_tracker = RecoveryStateTracker()
+        self._intent_tracker = LatestIntentTracker()
         self._paste_queue = PendingPasteQueue()
         # aistudio_bridge_approvals -> shell -> state の循環インポートを回避するため遅延読込
         from .aistudio_bridge_approvals import CommandApprovalManager
 
-        self._approval_manager = CommandApprovalManager()
+        self._approval_manager: CommandApprovalManager = CommandApprovalManager()
         self._target_selections: Dict[str, TargetSelectionState] = {}
         self._allow_reorganize: bool = allow_reorganize
         self._organize_options: Optional[OrganizeOptions] = organize_options
@@ -216,111 +145,10 @@ class TabBindingManager:
         approval_status = self._approval_manager.get_status(tab_id=bound_tab_id)
         info["has_pending_approval"] = bool(approval_status["has_pending_approval"])
         info["pending_approval_count"] = int(approval_status["pending_approval_count"])
+        latest_intent = self._intent_tracker.get_latest(tab_id=bound_tab_id)
+        info["has_latest_intent"] = latest_intent is not None
+        info["latest_intent"] = latest_intent
         return info
-
-    def get_approval_manager(self) -> "CommandApprovalManager":
-        """Tier 2コマンド承認およびセッション許可マネージャを返す。"""
-        return self._approval_manager
-
-    def enqueue_paste(
-        self,
-        text: str,
-        *,
-        auto_run: bool = False,
-        source: str = DEFAULT_PASTE_SOURCE,
-    ) -> Dict[str, object]:
-        """現在の紐づけタブ宛てに貼り付けリクエストを登録する（未紐づけ時は未配信を返す）。"""
-        # タブ切替・解除時のキュークリアとの競合を防ぐため紐づけロック内で登録する
-        with self._lock:
-            return enqueue_paste_for_binding(
-                self._paste_queue,
-                self._binding,
-                text,
-                auto_run=auto_run,
-                source=source,
-            )
-
-    def claim_paste(self, tab_id: str) -> Dict[str, object]:
-        """指定タブが現在の紐づけタブと一致する場合に未消費貼り付けリクエストを1件取り出す。"""
-        normalized_id = self._normalize_tab_id(tab_id)
-        with self._lock:
-            return claim_paste_for_binding(self._paste_queue, self._binding, normalized_id)
-
-    def get_paste_status(self, tab_id: Optional[str] = None) -> Dict[str, object]:
-        """指定タブまたは現在の紐づけタブの未消費貼り付け状態を返す。"""
-        resolved_tab_id = tab_id
-        if resolved_tab_id is None:
-            with self._lock:
-                if self._binding is not None:
-                    resolved_tab_id = self._binding.tab_id
-        if not resolved_tab_id:
-            return empty_paste_status()
-        return self._paste_queue.get_status(tab_id=resolved_tab_id)
-
-    def clear_pending_pastes(self, tab_id: Optional[str] = None) -> int:
-        """未消費の貼り付けリクエストをクリアする。"""
-        return self._paste_queue.clear(tab_id=tab_id)
-
-    def begin_command(self, kind: str, command: str, tab_id: str = "") -> str:
-        """実行中コマンドの開始を登録し、実行IDを返す。"""
-        return self._execution_tracker.begin(kind=kind, command=command, tab_id=tab_id)
-
-    def end_command(self, execution_id: str) -> bool:
-        """指定された実行IDのコマンド実行中状態を解除する。"""
-        return self._execution_tracker.end(execution_id)
-
-    def get_execution_status(self) -> Dict[str, object]:
-        """現在のコマンド実行中状態を返す。"""
-        return self._execution_tracker.get_status()
-
-    def record_recovery_stop(
-        self,
-        *,
-        tab_id: str = "",
-        reason: str = BridgeStopReason.MANUAL_STOP.value,
-        message: str = "",
-        detail: str = "",
-        command: str = "",
-        response_text: str = "",
-        retry_prompt: str = "",
-        suggested_actions: Optional[Sequence[str]] = None,
-        tab_mode: str = "",
-        turn_id: str = "",
-        retry_count: int = 0,
-        max_retries: int = 0,
-        can_skip_task: bool = False,
-        has_pending_patch: bool = False,
-    ) -> Dict[str, object]:
-        """指定タブの停止状態・停止理由および復旧候補を記録する。"""
-        return self._recovery_tracker.record_stop(
-            tab_id=tab_id,
-            reason=reason,
-            message=message,
-            detail=detail,
-            command=command,
-            response_text=response_text,
-            retry_prompt=retry_prompt,
-            suggested_actions=suggested_actions,
-            tab_mode=tab_mode,
-            turn_id=turn_id,
-            retry_count=retry_count,
-            max_retries=max_retries,
-            can_skip_task=can_skip_task,
-            has_pending_patch=has_pending_patch,
-        )
-
-    def clear_recovery_stop(self, tab_id: Optional[str] = None) -> bool:
-        """指定タブ（未指定時は全タブ）の停止状態を解除する。"""
-        return self._recovery_tracker.clear_stop(tab_id=tab_id)
-
-    def get_recovery_status(self, tab_id: Optional[str] = None) -> Dict[str, object]:
-        """指定タブまたは現在の紐づけタブの復旧状態サマリーを返す。"""
-        resolved_tab_id = tab_id
-        if resolved_tab_id is None:
-            with self._lock:
-                if self._binding is not None:
-                    resolved_tab_id = self._binding.tab_id
-        return self._recovery_tracker.get_status(tab_id=resolved_tab_id)
 
     def get_allow_reorganize(self) -> bool:
         """現在の階層構造・ファイル名変更許可フラグを返す。"""
@@ -398,17 +226,15 @@ class TabBindingManager:
             info = self._build_info_locked()
         return self._with_execution_status(info)
 
-    def bind(
+    def _prepare_bind_inputs(
         self,
         tab_id: str,
-        tab_title: str = "",
-        tab_url: str = "",
-        *,
-        allow_reorganize: Optional[bool] = None,
-        current_mode: Optional[Union[AppMode, str]] = None,
-        organize_options: Optional[OrganizeOptions] = None,
-    ) -> Dict[str, object]:
-        """指定されたブラウザタブをこのブリッジへ紐づける。"""
+        tab_title: str,
+        tab_url: str,
+        allow_reorganize: Optional[bool],
+        current_mode: Optional[Union[AppMode, str]],
+        organize_options: Optional[OrganizeOptions],
+    ) -> Tuple[TabBindingInfo, Optional[str]]:
         if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
             raise ValueError("allow_reorganize を真偽値で指定してください")
         if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
@@ -421,27 +247,56 @@ class TabBindingManager:
             tab_url=sanitize_console_text(tab_url, MAX_TAB_URL_CHARS),
             bound_at=datetime.now().isoformat(timespec="seconds"),
         )
+        return info, valid_mode
+
+    def _apply_binding_options_locked(
+        self,
+        *,
+        allow_reorganize: Optional[bool],
+        valid_mode: Optional[str],
+        organize_options: Optional[OrganizeOptions],
+    ) -> None:
+        if organize_options is not None:
+            self._organize_options = organize_options
+            self._allow_reorganize = (
+                allow_reorganize if allow_reorganize is not None else organize_options.allows_reorganize
+            )
+        elif allow_reorganize is not None:
+            self._allow_reorganize = allow_reorganize
+            if self._organize_options is not None:
+                self._organize_options = OrganizeOptions(
+                    allow_split=self._organize_options.allow_split,
+                    allow_rename=allow_reorganize,
+                    allow_move=allow_reorganize,
+                )
+        if valid_mode is not None:
+            self._current_mode = valid_mode
+
+    def bind(
+        self,
+        tab_id: str,
+        tab_title: str = "",
+        tab_url: str = "",
+        *,
+        allow_reorganize: Optional[bool] = None,
+        current_mode: Optional[Union[AppMode, str]] = None,
+        organize_options: Optional[OrganizeOptions] = None,
+    ) -> Dict[str, object]:
+        """指定されたブラウザタブをこのブリッジへ紐づける。"""
+        info, valid_mode = self._prepare_bind_inputs(
+            tab_id, tab_title, tab_url, allow_reorganize, current_mode, organize_options
+        )
         with self._lock:
             # タブ切り替え時に旧タブの候補選択状態や未消費貼り付けが残留するのを防ぐ
-            if self._binding is not None and self._binding.tab_id != normalized_id:
+            if self._binding is not None and self._binding.tab_id != info.tab_id:
                 self._target_selections.clear()
                 self._paste_queue.clear()
             self._binding = info
-            if organize_options is not None:
-                self._organize_options = organize_options
-                self._allow_reorganize = (
-                    allow_reorganize if allow_reorganize is not None else organize_options.allows_reorganize
-                )
-            elif allow_reorganize is not None:
-                self._allow_reorganize = allow_reorganize
-                if self._organize_options is not None:
-                    self._organize_options = OrganizeOptions(
-                        allow_split=self._organize_options.allow_split,
-                        allow_rename=allow_reorganize,
-                        allow_move=allow_reorganize,
-                    )
-            if valid_mode is not None:
-                self._current_mode = valid_mode
+            self._apply_binding_options_locked(
+                allow_reorganize=allow_reorganize,
+                valid_mode=valid_mode,
+                organize_options=organize_options,
+            )
             built = self._build_info_locked()
         return self._with_execution_status(built)
 
@@ -456,17 +311,8 @@ class TabBindingManager:
         organize_options: Optional[OrganizeOptions] = None,
     ) -> Tuple[bool, Dict[str, object]]:
         """未紐づけの場合のみ指定タブを紐づけ、(今回新規紐づけしたか, 最新状態) を返す。"""
-        if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
-            raise ValueError("allow_reorganize を真偽値で指定してください")
-        if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
-            raise ValueError("organize_options を OrganizeOptions 型で指定してください")
-        valid_mode = validate_app_mode(current_mode) if current_mode is not None else None
-        normalized_id = self._normalize_tab_id(tab_id)
-        info = TabBindingInfo(
-            tab_id=normalized_id,
-            tab_title=sanitize_console_text(tab_title, MAX_TAB_TITLE_CHARS),
-            tab_url=sanitize_console_text(tab_url, MAX_TAB_URL_CHARS),
-            bound_at=datetime.now().isoformat(timespec="seconds"),
+        info, valid_mode = self._prepare_bind_inputs(
+            tab_id, tab_title, tab_url, allow_reorganize, current_mode, organize_options
         )
         with self._lock:
             if self._binding is not None:
@@ -474,21 +320,11 @@ class TabBindingManager:
                 changed = False
             else:
                 self._binding = info
-                if organize_options is not None:
-                    self._organize_options = organize_options
-                    self._allow_reorganize = (
-                        allow_reorganize if allow_reorganize is not None else organize_options.allows_reorganize
-                    )
-                elif allow_reorganize is not None:
-                    self._allow_reorganize = allow_reorganize
-                    if self._organize_options is not None:
-                        self._organize_options = OrganizeOptions(
-                            allow_split=self._organize_options.allow_split,
-                            allow_rename=allow_reorganize,
-                            allow_move=allow_reorganize,
-                        )
-                if valid_mode is not None:
-                    self._current_mode = valid_mode
+                self._apply_binding_options_locked(
+                    allow_reorganize=allow_reorganize,
+                    valid_mode=valid_mode,
+                    organize_options=organize_options,
+                )
                 built = self._build_info_locked()
                 changed = True
         return changed, self._with_execution_status(built)
@@ -511,43 +347,6 @@ class TabBindingManager:
                 built = self._build_info_locked()
                 changed = True
         return changed, self._with_execution_status(built)
-
-    def set_target_selection(
-        self,
-        mode: str,
-        *,
-        candidates: Optional[Sequence[str]] = None,
-        selected_files: Optional[Sequence[str]] = None,
-        selection_provided: bool = False,
-    ) -> Dict[str, object]:
-        """指定モードの候補一覧および選択対象ファイル状態を記録する。"""
-        clean_mode = sanitize_console_text(mode, MAX_COMMAND_KIND_CHARS) or "default"
-        state = TargetSelectionState(
-            mode=clean_mode,
-            candidates=tuple(str(item) for item in (candidates or ())),
-            selected_files=tuple(str(item) for item in (selected_files or ())),
-            selection_provided=bool(selection_provided),
-            updated_at=datetime.now().isoformat(timespec="seconds"),
-        )
-        with self._lock:
-            self._target_selections[clean_mode] = state
-        return state.to_dict()
-
-    def get_target_selection(self, mode: str) -> Optional[Dict[str, object]]:
-        """指定モードに保持されている選択対象ファイル状態を返す。"""
-        clean_mode = sanitize_console_text(mode, MAX_COMMAND_KIND_CHARS) or "default"
-        with self._lock:
-            state = self._target_selections.get(clean_mode)
-        return state.to_dict() if state is not None else None
-
-    def clear_target_selection(self, mode: Optional[str] = None) -> None:
-        """指定モード（未指定時は全モード）の選択対象ファイル状態をクリアする。"""
-        with self._lock:
-            if mode is None:
-                self._target_selections.clear()
-            else:
-                clean_mode = sanitize_console_text(mode, MAX_COMMAND_KIND_CHARS) or "default"
-                self._target_selections.pop(clean_mode, None)
 
     def validate_execute_payload(self, payload: Dict[str, object]) -> Optional[str]:
         """実行リクエストが紐づけ済みタブと整合するか検証し、不整合時は理由メッセージを返す。"""

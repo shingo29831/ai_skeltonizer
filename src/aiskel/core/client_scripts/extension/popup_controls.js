@@ -342,9 +342,15 @@ async function refresh(options) {
   const initialStoredAppMode = initialStoredAppModeState.hasStored ? initialStoredAppModeState.value : undefined;
   const initialStoredAutoVersionState = await readStoredAutoVersionState();
   const initialStoredInterruptedState = await readStoredInterruptedTaskState();
+  const initialStoredIntentState = (typeof readStoredLatestIntentState === 'function')
+    ? await readStoredLatestIntentState()
+    : null;
   if (mySeq !== refreshSeq) return;
   if (!popupConnected && mySeq === refreshSeq && !interruptedTaskBusy) {
     renderInterruptedTaskState(initialStoredInterruptedState);
+  }
+  if (!popupConnected && mySeq === refreshSeq && initialStoredIntentState && !(typeof isIntentPopupOpening === 'function' && isIntentPopupOpening()) && typeof renderLatestIntentState === 'function') {
+    renderLatestIntentState(initialStoredIntentState);
   }
   if (!popupConnected && mySeq === refreshSeq && typeof storedAllowReorg === 'boolean' && !allowReorganizeUpdating) {
     updateAllowReorganizeControls(popupConnected, {}, storedAllowReorg);
@@ -422,6 +428,10 @@ async function refresh(options) {
   updateCommandControls(connected, binding);
   updateAutoOrganizeControls(connected);
   if (mySeq !== refreshSeq) return;
+  if (typeof syncRefreshLatestIntentState === 'function') {
+    await syncRefreshLatestIntentState(res, connected, mySeq, () => refreshSeq);
+    if (mySeq !== refreshSeq) return;
+  }
   if (!interruptedTaskBusy) {
     if (res && (typeof res.has_interrupted_task === 'boolean' || res.interrupted_task !== undefined)) {
       renderInterruptedTaskState({

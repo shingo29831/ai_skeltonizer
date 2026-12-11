@@ -74,6 +74,9 @@ if (confirmDiscardInterruptedBtn) {
 if (cancelDiscardInterruptedBtn) {
   cancelDiscardInterruptedBtn.addEventListener('click', () => cancelDiscardInterruptedTask());
 }
+if (typeof showIntentPopupBtn !== 'undefined' && showIntentPopupBtn && typeof openLatestIntentPopup === 'function') {
+  showIntentPopupBtn.addEventListener('click', () => openLatestIntentPopup());
+}
 cmdCopyBtn.addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(cmdOutputEl.textContent || '');
@@ -102,6 +105,16 @@ try {
       if (!autoVersionUpdating && typeof updateAutoVersionControls === 'function' && (typeof msg.binding.auto_version_enabled === 'boolean' || (msg.binding.auto_version && typeof msg.binding.auto_version === 'object'))) {
         updateAutoVersionControls(true, msg.binding);
       }
+      if (
+        typeof renderLatestIntentState === 'function' &&
+        !(typeof isIntentPopupOpening === 'function' && isIntentPopupOpening()) &&
+        (typeof msg.binding.has_latest_intent === 'boolean' || msg.binding.latest_intent !== undefined || msg.binding.intent_summary !== undefined)
+      ) {
+        renderLatestIntentState({
+          has_latest_intent: msg.binding.has_latest_intent,
+          latest_intent: msg.binding.latest_intent !== undefined ? msg.binding.latest_intent : msg.binding.intent_summary,
+        });
+      }
       if (!autoOrganizeRunning) {
         updateAutoOrganizeControls(true);
       }
@@ -122,6 +135,16 @@ try {
           interrupted_task: msg.interrupted_task,
         });
       }
+    } else if (msg && msg.type === 'AISKEL_INTENT_UPDATED') {
+      if (
+        typeof renderLatestIntentState === 'function' &&
+        !(typeof isIntentPopupOpening === 'function' && isIntentPopupOpening())
+      ) {
+        renderLatestIntentState({
+          has_latest_intent: msg.has_latest_intent,
+          latest_intent: msg.latest_intent !== undefined ? msg.latest_intent : msg.intent_summary,
+        });
+      }
     }
   });
 } catch (_e) {}
@@ -131,6 +154,14 @@ try {
       if (areaName !== 'local' || !changes) return;
       if (changes[INTERRUPTED_TASK_STORAGE_KEY] && !interruptedTaskBusy) {
         renderInterruptedTaskState(changes[INTERRUPTED_TASK_STORAGE_KEY].newValue);
+      }
+      if (
+        typeof LATEST_INTENT_STORAGE_KEY === 'string' &&
+        changes[LATEST_INTENT_STORAGE_KEY] &&
+        typeof renderLatestIntentState === 'function' &&
+        !(typeof isIntentPopupOpening === 'function' && isIntentPopupOpening())
+      ) {
+        renderLatestIntentState(changes[LATEST_INTENT_STORAGE_KEY].newValue);
       }
 ====
 
@@ -168,6 +199,7 @@ window.addEventListener('unload', () => {
   stopExecutionTimers();
   if (execDoneTimer !== null) window.clearTimeout(execDoneTimer);
   clearAutoOrganizeDoneTimer();
+  if (typeof clearIntentPopupFeedbackTimer === 'function') clearIntentPopupFeedbackTimer();
 });
 const openSettingsBtn = document.getElementById('open-settings-btn');
 if (openSettingsBtn) {

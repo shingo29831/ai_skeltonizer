@@ -1,5 +1,5 @@
 """Module: @role: AiskelBridgeServerのAPIハンドラ委譲・ジョブディスパッチおよび紐づけ操作メソッド群を提供する。"""
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from .aistudio_bridge_execution import (
     handle_execute_command,
@@ -334,6 +334,47 @@ class BridgeServerDispatchMixin(BridgeServerJobDispatchMixin):
     def get_recovery_status(self, tab_id: Optional[str] = None) -> Dict[str, object]:
         """現在の停止・復旧状態サマリーを返す。"""
         return self._binding_manager.get_recovery_status(tab_id=tab_id)
+
+    def record_latest_intent(
+        self,
+        intent_summary: Optional[Mapping[str, object]] = None,
+        *,
+        tab_id: str = "",
+        source: str = "",
+        fallback_response_text: str = "",
+        fallback_explanation: str = "",
+        default_status_label: str = "",
+        allow_reason_only: bool = False,
+        refresh_timestamp: bool = False,
+    ) -> Optional[Dict[str, object]]:
+        """最新のAI実行内容（修正理由・対象ファイル一覧）を正規化して保持する。"""
+        return self._binding_manager.record_latest_intent(
+            intent_summary,
+            tab_id=tab_id,
+            source=source,
+            fallback_response_text=fallback_response_text,
+            fallback_explanation=fallback_explanation,
+            default_status_label=default_status_label,
+            allow_reason_only=allow_reason_only,
+            refresh_timestamp=refresh_timestamp,
+        )
+
+    def update_latest_intent_status(
+        self,
+        status_label: str,
+        *,
+        tab_id: Optional[str] = None,
+    ) -> Optional[Dict[str, object]]:
+        """保持中の最新AI実行内容のステータスラベルを更新する。"""
+        return self._binding_manager.update_latest_intent_status(status_label, tab_id=tab_id)
+
+    def get_latest_intent(self, tab_id: Optional[str] = None) -> Optional[Dict[str, object]]:
+        """現在の最新AI実行内容サマリーを返す（未保持時はNone）。"""
+        return self._binding_manager.get_latest_intent(tab_id=tab_id)
+
+    def clear_latest_intent(self, tab_id: Optional[str] = None) -> bool:
+        """保持中のAI実行内容をクリアする。"""
+        return self._binding_manager.clear_latest_intent(tab_id=tab_id)
 
     def get_binding_info(self) -> Dict[str, object]:
         """現在のブラウザタブ紐づけ状態を返す。"""

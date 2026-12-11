@@ -24,9 +24,11 @@ from .aistudio_bridge_payloads import (
     build_auto_version_status,
     build_auto_version_summary_fields,
     build_mode_switch_response,
+    copy_intent_summary_dict,
     extract_allow_reorganize_option,
     extract_app_mode_option,
     extract_auto_version_update_payload,
+    extract_intent_summary_payload,
     extract_mode_cycle_step,
     extract_optional_bool_option,
     extract_organize_options_payload,
@@ -38,12 +40,16 @@ from .aistudio_bridge_payloads import (
     parse_optional_app_mode_query_param,
     parse_optional_bool_query_param,
     parse_optional_organize_options_query_params,
+    record_bridge_intent,
     resolve_bridge_allow_reorganize,
     resolve_bridge_auto_version_status,
+    resolve_bridge_latest_intent,
     resolve_bridge_mode,
     resolve_bridge_mode_status,
     resolve_bridge_organize_options,
     resolve_target_title_keywords,
+    sanitize_intent_summary,
+    update_bridge_intent_status,
     validate_optional_tab_id,
 )
 
@@ -216,6 +222,7 @@ class BridgeExecutionResult:
     retry_prompt: str = ""
     paste_suppressed: bool = False
     recovery: Optional[Dict[str, object]] = None
+    intent_summary: Optional[Dict[str, object]] = None
 
     def to_dict(self) -> Dict[str, object]:
         payload: Dict[str, object] = {
@@ -239,6 +246,9 @@ class BridgeExecutionResult:
             payload["paste_suppressed"] = True
         if self.recovery is not None:
             payload["recovery"] = self.recovery
+        copied_intent = copy_intent_summary_dict(self.intent_summary)
+        if copied_intent is not None:
+            payload["intent_summary"] = copied_intent
         return payload
 
 @dataclass

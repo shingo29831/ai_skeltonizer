@@ -40,6 +40,11 @@ from .aistudio_bridge_execution_guards import (
     resolve_copy_full_file_limit,
     validate_execute_selection_and_options,
 )
+from .aistudio_bridge_intent import (
+    extract_intent_summary_payload,
+    record_bridge_intent,
+    update_bridge_intent_status,
+)
 from .aistudio_bridge_prompts import build_execute_recovery_prompt
 from .aistudio_bridge_state import bridge_command_scope, sync_latest_discovery_queue
 from .aistudio_bridge_types import (
@@ -245,6 +250,25 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 skipped=True,
             )
 
+        # 明示的にintent_summaryが送られた実行のみ最新AI実行内容へ保持する（単発aiskel c探索では上書きしない）
+        recorded_intent: Optional[Dict[str, object]] = None
+        if payload.get("intent_summary") is not None or payload.get("intentSummary") is not None:
+            explicit_intent = extract_intent_summary_payload(
+                payload,
+                default_status_label="コマンド実行中",
+                tab_id=req_tab_id,
+                source="execute",
+                allow_reason_only=True,
+            )
+            if explicit_intent is not None:
+                recorded_intent = record_bridge_intent(
+                    bridge,
+                    explicit_intent,
+                    tab_id=req_tab_id,
+                    source="execute",
+                    allow_reason_only=True,
+                )
+
         timestamp = datetime.now().strftime("%H:%M:%S")
         print(f"\n[{timestamp}] 🤖 AI Studio 推論完了を検知 -> 自動実行: {display_cmd}", flush=True)
 
@@ -447,6 +471,15 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 if isinstance(res_rec, dict):
                     recovery_state = res_rec
 
+        if recorded_intent is not None:
+            updated_intent = update_bridge_intent_status(
+                bridge,
+                "コマンド実行完了" if exit_code == 0 else "コマンド実行失敗",
+                tab_id=req_tab_id or None,
+            )
+            if updated_intent is not None:
+                recorded_intent = updated_intent
+
         return int(HTTPStatus.OK), BridgeExecutionResult(
             ok=(exit_code == 0),
             exit_code=exit_code,
@@ -462,6 +495,7 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             retry_prompt=retry_prompt,
             paste_suppressed=paste_suppressed,
             recovery=recovery_state,
+            intent_summary=recorded_intent,
         )
 
 def handle_trigger_run(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:

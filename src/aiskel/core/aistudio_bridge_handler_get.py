@@ -18,6 +18,7 @@ from .aistudio_bridge_handler_routes import (
     get_bridge_auto_version_status,
     get_bridge_execution_status,
     get_bridge_interrupted_task_status,
+    get_bridge_latest_intent,
     get_bridge_mode_status,
     get_bridge_recovery_status,
     handle_get_interrupted_task,
@@ -53,6 +54,7 @@ def _handle_get_status(handler: Any, bridge: Any) -> None:
     paste_status = resolve_bridge_paste_status(bridge)
     bridge_opts = resolve_bridge_organize_options(bridge)
     discovery_tasks = get_bridge_discovery_task_status(bridge)
+    latest_intent = get_bridge_latest_intent(bridge)
     command_running = bool(exec_status.get("running"))
     interrupted_status = (
         {"has_interrupted_task": False, "interrupted_task": None}
@@ -67,6 +69,8 @@ def _handle_get_status(handler: Any, bridge: Any) -> None:
         "recovery_stopped": bool(recovery_status.get("stopped")),
         "recovery": recovery_status,
         "discovery_tasks": discovery_tasks,
+        "has_latest_intent": latest_intent is not None,
+        "latest_intent": latest_intent,
         "has_interrupted_task": bool(interrupted_status.get("has_interrupted_task")),
         "interrupted_task": interrupted_status.get("interrupted_task"),
         "has_pending_paste": bool(paste_status.get("has_pending_paste")),
@@ -234,6 +238,8 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
     paste_status = resolve_bridge_paste_status(bridge)
     bridge_opts = resolve_bridge_organize_options(bridge)
     embedded_opts = binding_info.get("organize_options") if isinstance(binding_info, dict) else None
+    embedded_intent = binding_info.get("latest_intent") if isinstance(binding_info, dict) else None
+    latest_intent = embedded_intent if isinstance(embedded_intent, dict) else get_bridge_latest_intent(bridge)
     discovery_tasks = get_bridge_discovery_task_status(bridge)
     command_running = bool(exec_status.get("running"))
     interrupted_status = (
@@ -251,6 +257,8 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
         "recovery_stopped": bool(recovery_status.get("stopped")),
         "recovery": recovery_status,
         "discovery_tasks": discovery_tasks,
+        "has_latest_intent": latest_intent is not None,
+        "latest_intent": latest_intent,
         "has_interrupted_task": bool(interrupted_status.get("has_interrupted_task")),
         "interrupted_task": interrupted_status.get("interrupted_task"),
         "has_pending_paste": bool(paste_status.get("has_pending_paste")),
@@ -288,6 +296,22 @@ def handle_bridge_get_request(handler: Any, bridge: Any, raw_path: str) -> None:
         if not handler.verify_access():
             return
         _handle_get_status(handler, bridge)
+        return
+    if req_path == "/api/intent":
+        if not handler.verify_access():
+            return
+        query = parse_qs(parsed.query)
+        raw_tab_id = (query.get("tab_id") or [None])[0]
+        req_tab_id = raw_tab_id.strip() if isinstance(raw_tab_id, str) and raw_tab_id.strip() else None
+        latest_intent = get_bridge_latest_intent(bridge, tab_id=req_tab_id)
+        handler.send_json(
+            int(HTTPStatus.OK),
+            {
+                "ok": True,
+                "has_latest_intent": latest_intent is not None,
+                "latest_intent": latest_intent,
+            },
+        )
         return
     if req_path == "/api/paste/status":
         if not handler.verify_access():

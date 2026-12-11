@@ -100,6 +100,12 @@ __POPUP_CSS__
   </div>
   <main>
     <div id='error-box' class='error-note' hidden></div>
+    <div id='intent-trigger-row' class='intent-trigger-row'>
+      <button id='show-intent-popup-btn' type='button' class='btn-intent is-empty' disabled title='AIの最新応答から変更理由・対象ファイルが取得されると有効になります'>
+        <span id='intent-btn-text' class='intent-btn-text'>AIの変更内容: 未取得</span>
+        <span id='intent-btn-badge' class='intent-btn-badge' hidden></span>
+      </button>
+    </div>
     <div class='section-title'>コマンド実行 (aiskel 起動パス)</div>
     <section class='cmd-section'>
       <div id='cmd-cwd' class='cmd-cwd'>実行パス: 未接続</div>

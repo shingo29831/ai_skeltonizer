@@ -20,6 +20,12 @@ from .aistudio_bridge_handoff_policy import (
     resolve_organize_options_policy,
     validate_handoff_patch_policy,
 )
+from .aistudio_bridge_intent import (
+    extract_intent_summary_payload,
+    record_bridge_intent,
+    resolve_bridge_latest_intent,
+    update_bridge_intent_status,
+)
 from .aistudio_bridge_state import bridge_command_scope, sync_latest_discovery_queue
 from .aistudio_bridge_types import (
     MAX_ERROR_DETAIL_CHARS,
@@ -179,6 +185,55 @@ def run_terminal_auto_apply(
     except Exception as e:
         print(f"⚠ 応答のクリップボードコピーに失敗しました: {e}", file=sys.stderr, flush=True)
 
+    # 完了合図で過去パッチを適用する際も未記録・別種別ならパッチ本文から安全に補完する
+    apply_start_label = (
+        "設定推論パッチ適用中"
+        if config_infer_target
+        else ("階層整理パッチ適用中" if (is_organize_mode or organize_options is not None) else "パッチ適用中")
+    )
+    explicit_apply_intent = (
+        extract_intent_summary_payload(
+            payload,
+            default_status_label=apply_start_label,
+            tab_id=req_tab_id,
+            source="handoff",
+            allow_reason_only=False,
+        )
+        if isinstance(payload, Mapping)
+        and (payload.get("intent_summary") is not None or payload.get("intentSummary") is not None)
+        else None
+    )
+    existing_intent = resolve_bridge_latest_intent(bridge, tab_id=req_tab_id or None)
+    existing_is_patch_intent = bool(
+        isinstance(existing_intent, Mapping)
+        and (
+            existing_intent.get("source") == "handoff"
+            or bool(existing_intent.get("target_files"))
+        )
+    )
+    if explicit_apply_intent is not None:
+        record_bridge_intent(
+            bridge,
+            explicit_apply_intent,
+            tab_id=req_tab_id,
+            source="handoff",
+            allow_reason_only=True,
+            refresh_timestamp=True,
+        )
+    elif existing_is_patch_intent:
+        update_bridge_intent_status(bridge, apply_start_label, tab_id=req_tab_id)
+    elif isinstance(target_patch, str) and target_patch.strip():
+        record_bridge_intent(
+            bridge,
+            None,
+            fallback_response_text=target_patch,
+            default_status_label=apply_start_label,
+            tab_id=req_tab_id,
+            source="handoff",
+            allow_reason_only=False,
+            refresh_timestamp=True,
+        )
+
     timestamp = datetime.now().strftime("%H:%M:%S")
     print(f"\n[{timestamp}] {log_banner}", flush=True)
     project_root = getattr(bridge, "project_root", None)
@@ -236,6 +291,14 @@ def run_terminal_auto_apply(
         )
 
     applied = apply_exit_code == 0
+    if applied:
+        update_bridge_intent_status(
+            bridge,
+            "パッチ適用完了（テスト失敗）" if apply_test_failed else "パッチ適用完了",
+            tab_id=req_tab_id,
+        )
+    else:
+        update_bridge_intent_status(bridge, "パッチ適用失敗", tab_id=req_tab_id)
     next_task_info: Dict[str, object] = {}
     recovery_state: Optional[Dict[str, object]] = None
     auto_version_info: Optional[Dict[str, object]] = None
