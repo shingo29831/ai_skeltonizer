@@ -380,7 +380,7 @@
     }
     const dispatchTurnSnapshot = createDispatchThreadSnapshot(ctx);
     const expectedUrl = opts.expectedUrl || dispatchTurnSnapshot.url;
-    const newChatUrl = buildSameAccountNewChatUrl(dispatchTurnSnapshot.url);
+    const dispatchSiteMeta = buildDispatchSiteMetadata(dispatchTurnSnapshot.url, expectedUrl, opts);
     const activeOrganize = typeof getActiveAutoSplitStateForCurrentProject === 'function'
       ? getActiveAutoSplitStateForCurrentProject()
       : null;
@@ -389,6 +389,38 @@
       ? getActiveConfigInferStateForCurrentProject()
       : null;
     const isConfigInferActive = Boolean(activeConfigInfer && activeConfigInfer.active);
+    const hasPatchForIntent = !isDiscoveryMode && (
+      typeof opts.hasPatchBlock === 'boolean'
+        ? opts.hasPatchBlock
+        : (typeof hasPatchBlockInTurns === 'function' && hasPatchBlockInTurns(ctx.modelTurns))
+    );
+    const intentStatusLabel = isOrganizeActive
+      ? '階層整理パッチ適用中'
+      : (isConfigInferActive
+        ? '設定推論パッチ適用中'
+        : (isStopRequested ? 'パッチ適用中' : 'パッチ検証・適用中'));
+    let executionIntentSummary = null;
+    let bridgeIntentSummary = null;
+    if (hasPatchForIntent && typeof extractExecutionIntentSummary === 'function' && typeof toBridgeIntentSummaryPayload === 'function') {
+      executionIntentSummary = extractExecutionIntentSummary(ctx, responseText, {
+        statusLabel: intentStatusLabel,
+      });
+      bridgeIntentSummary = toBridgeIntentSummaryPayload(executionIntentSummary, {
+        hasPatchBlock: true,
+        statusLabel: intentStatusLabel,
+      });
+      if (bridgeIntentSummary && typeof presentAiExecutionIntent === 'function') {
+        presentAiExecutionIntent(executionIntentSummary, {
+          hasPatchBlock: true,
+          statusLabel: intentStatusLabel,
+        });
+      }
+    }
+    const syncHandoffIntentStatus = (label) => {
+      if (label && executionIntentSummary && bridgeIntentSummary && typeof updateAiExecutionIntentStatus === 'function') {
+        updateAiExecutionIntentStatus(executionIntentSummary, label, { open: false });
+      }
+    };
     inFlightKeys.add(dedupKey);
     const trackLabel = isDiscoveryMode
       ? 'aiskel -g スコープ探索中'
@@ -425,6 +457,9 @@
       config_infer_mode: isConfigInferActive,
       config_infer_target: isConfigInferActive ? String(activeConfigInfer.targetFile || 'ai_meta/config.json') : undefined,
     };
+    if (bridgeIntentSummary) {
+      handoffPayload.intent_summary = bridgeIntentSummary;
+    }
     try {
       handoffTransport.createHandoff(
         handoffPayload,
@@ -434,6 +469,7 @@
           try {
             const abortedRes = checkDispatchCallbackAborted(dispatchTurnSnapshot, actionName, forceReverify);
             if (abortedRes) {
+              syncHandoffIntentStatus('処理中断');
               if (onDone) onDone(abortedRes);
               return;
             }
@@ -441,6 +477,7 @@
             if (res && res.connected && data.ok) {
               markExecuted(dedupKey);
               if (data.duplicate_skipped) {
+                syncHandoffIntentStatus('処理済み');
                 const dupMsg = String(data.message || 'この応答は既に処理済みです');
                 if (forceReverify) {
                   showToast('aiskel 再検証: ' + dupMsg, false);
@@ -518,6 +555,17 @@
               }
               const applyFailed = Boolean((data.apply_attempted && !data.applied) || data.next_task_error);
               const skippedOther = Boolean(data.skipped && !data.apply_attempted && !data.stop_signal_detected && !data.limit_reached && !data.next_task_handoff && !data.all_tasks_completed && !data.next_task_error && !data.discovery_stopped);
+              if (applyFailed) {
+                syncHandoffIntentStatus('パッチ適用エラー');
+              } else if (data.apply_attempted && data.applied) {
+                syncHandoffIntentStatus(data.test_failed ? 'パッチ適用完了（テスト失敗）' : 'パッチ適用完了');
+              } else if (data.check_attempted && !data.check_passed) {
+                syncHandoffIntentStatus('事前検証エラー（修正引き継ぎ）');
+              } else if (skippedOther || data.skipped) {
+                syncHandoffIntentStatus('スキップ');
+              } else {
+                syncHandoffIntentStatus('引き継ぎ中');
+              }
               if (forceReverify && skippedOther) {
                 showToast('aiskel 再検証: ' + String(data.apply_message || data.message || '引き継ぎ対象をスキップしました'), false);
               }
@@ -534,12 +582,14 @@
               return;
             }
             if (res && res.status === 409) {
+              syncHandoffIntentStatus('未紐づけのためスキップ');
               if (typeof refreshBindingStatus === 'function') refreshBindingStatus();
               const msg = data.message || 'タブがVSCodeと紐づけられていません';
               showToast('aiskel スキップ: ' + msg, true);
               if (onDone) onDone({ ok: false, status: 'error', reason: 'not_bound', httpStatus: 409, action: actionName, data, message: msg });
               return;
             }
+            syncHandoffIntentStatus('実行エラー');
             if (!res || !res.reachable) {
               showToast('aiskel 新規タブ引き継ぎエラー: ローカルブリッジに接続できません', true);
               if (onDone) onDone({ ok: false, status: 'error', reason: 'unreachable', action: actionName, message: 'ローカルブリッジに接続できません' });
@@ -549,6 +599,7 @@
             showToast('aiskel 新規タブ引き継ぎエラー: ' + errMsg, true);
             if (onDone) onDone({ ok: false, status: 'error', reason: 'http_error', httpStatus: res.status || 0, action: actionName, data, message: String(errMsg) });
           } catch (err) {
+            syncHandoffIntentStatus('実行エラー');
             const errText = err && err.message ? err.message : String(err || '内部エラー');
             notifySessionDispatchError('aiskel 引き継ぎ処理例外', errText, errText);
             if (onDone) onDone({ ok: false, status: 'error', reason: 'exception', action: actionName, message: errText });
@@ -558,6 +609,7 @@
     } catch (err) {
       if (trackId && typeof endTrackedCommand === 'function') endTrackedCommand(trackId);
       inFlightKeys.delete(dedupKey);
+      syncHandoffIntentStatus('実行エラー');
       const errText = err && err.message ? err.message : String(err || '送信開始エラー');
       notifySessionDispatchError('aiskel 引き継ぎ開始エラー', errText, errText);
       if (onDone) onDone({ ok: false, status: 'error', reason: 'dispatch_exception', action: actionName, message: errText });
