@@ -422,8 +422,8 @@ class BridgeServerDispatchMixin(BridgeServerJobDispatchMixin):
         return handle_trigger_run(self, payload)
 
     def handle_run_command_payload(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
-        """拡張機能等からの任意コマンドをaiskel起動パス上で排他実行する。"""
-        return handle_run_shell_command(self, payload)
+        """拡張機能等からの任意コマンドをTier承認制御付きでaiskel起動パス上で排他実行する。"""
+        return handle_run_command_with_approval(self, payload)
 
     def handle_handoff_create(self, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """<<<< ==== >>>> 出力応答を受領し、応答コピー・要約読込・引き継ぎレコード登録またはaiskel a自動適用を実行する。"""

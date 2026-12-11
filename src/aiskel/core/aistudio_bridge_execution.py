@@ -6,6 +6,15 @@ from datetime import datetime
 from http import HTTPStatus
 from typing import Any, Dict, List, Optional, Tuple
 
+from .aistudio_bridge_approvals import (
+    CommandApprovalAction,
+    CommandApprovalManager,
+    format_shell_result_for_ai,
+    handle_command_approval_action,
+    handle_command_approval_status,
+    handle_command_session_allow_clear,
+    handle_run_command_with_approval,
+)
 from .aistudio_bridge_shell import (
     DEFAULT_SHELL_COMMAND_TIMEOUT_SEC,
     MAX_SHELL_COMMAND_CHARS,

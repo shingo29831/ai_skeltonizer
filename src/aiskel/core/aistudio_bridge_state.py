@@ -28,6 +28,7 @@ from .aistudio_bridge_trackers import (
     _infer_stop_category,
     sanitize_console_text,
 )
+from .aistudio_bridge_approvals import CommandApprovalManager
 from .aistudio_bridge_paste import (
     DEFAULT_PASTE_SOURCE,
     PendingPasteQueue,
@@ -157,6 +158,7 @@ class TabBindingManager:
         self._execution_tracker = CommandExecutionTracker()
         self._recovery_tracker = RecoveryStateTracker()
         self._paste_queue = PendingPasteQueue()
+        self._approval_manager = CommandApprovalManager()
         self._target_selections: Dict[str, TargetSelectionState] = {}
         self._allow_reorganize: bool = allow_reorganize
         self._organize_options: Optional[OrganizeOptions] = organize_options
@@ -206,7 +208,14 @@ class TabBindingManager:
         paste_status = self._paste_queue.get_status(tab_id=bound_tab_id) if bound_tab_id else empty_paste_status()
         info["has_pending_paste"] = bool(paste_status["has_pending_paste"])
         info["pending_paste_count"] = int(paste_status["pending_paste_count"])
+        approval_status = self._approval_manager.get_status(tab_id=bound_tab_id)
+        info["has_pending_approval"] = bool(approval_status["has_pending_approval"])
+        info["pending_approval_count"] = int(approval_status["pending_approval_count"])
         return info
+
+    def get_approval_manager(self) -> CommandApprovalManager:
+        """Tier 2コマンド承認およびセッション許可マネージャを返す。"""
+        return self._approval_manager
 
     def enqueue_paste(
         self,

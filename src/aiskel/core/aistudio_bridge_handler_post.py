@@ -11,6 +11,11 @@ from .aistudio_bridge_handler_routes import (
     handle_post_interrupted_task_discard,
     handle_post_interrupted_task_resume,
 )
+from .aistudio_bridge_approvals import (
+    handle_command_approval_action,
+    handle_command_approval_status,
+    handle_command_session_allow_clear,
+)
 from .aistudio_bridge_handoff_flow import resume_discovery_task_handoff
 from .aistudio_bridge_paste import (
     handle_post_paste_claim,
@@ -229,6 +234,45 @@ def handle_bridge_post_request(
         return
     if req_path == "/api/tasks/interrupted/discard":
         handle_post_interrupted_task_discard(handler, bridge)
+        return
+    if req_path == "/api/command/approve":
+        if not handler.verify_access():
+            return
+        payload = handler.read_json_body(allow_empty=False)
+        if payload is None:
+            return
+        try:
+            status_code, body = handle_command_approval_action(bridge, payload)
+            handler.send_json(status_code, body)
+        except Exception as e:
+            print(f"✖ コマンド承認処理中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+            handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
+        return
+    if req_path == "/api/command/pending":
+        if not handler.verify_access():
+            return
+        payload = handler.read_json_body(allow_empty=True)
+        if payload is None:
+            return
+        try:
+            status_code, body = handle_command_approval_status(bridge, payload)
+            handler.send_json(status_code, body)
+        except Exception as e:
+            print(f"✖ 承認待ちコマンド取得中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+            handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
+        return
+    if req_path == "/api/command/session_allow/clear":
+        if not handler.verify_access():
+            return
+        payload = handler.read_json_body(allow_empty=True)
+        if payload is None:
+            return
+        try:
+            status_code, body = handle_command_session_allow_clear(bridge, payload)
+            handler.send_json(status_code, body)
+        except Exception as e:
+            print(f"✖ セッション許可リストクリア中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+            handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
         return
     if req_path == "/api/tasks/resume":
         if not handler.verify_access():
