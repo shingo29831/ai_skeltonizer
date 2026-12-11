@@ -1,9 +1,10 @@
 """Module: @role: ai_meta設定・書き込みパスポリシー・肥大化情報からプロンプト用制約テキストを抽出・整形する。"""
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 AUTO_ORGANIZE_OPTIONS_HEADER = "### Auto Organize Options"
+DEFAULT_MAX_SPLIT_TARGETS_DISPLAY = 10
 
 from .write_path_policy import WritePathPolicy, format_write_path_policy_prompt
 from .write_path_policy_loader import load_write_path_policy_from_meta
@@ -254,9 +255,48 @@ def load_split_target_info_from_meta(
         split_targets=tuple(targets),
     )
 
+def _normalize_rel_path(path_str: str) -> str:
+    normalized = path_str.replace("\\", "/").strip()
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
+
+def _select_display_split_targets(
+    targets: Tuple[SplitTargetFile, ...],
+    scope_paths: Optional[Sequence[str]],
+    max_items: Optional[int],
+) -> Tuple[List[SplitTargetFile], int]:
+    """スコープ内ファイルを優先し、スコープ外を上位max_items件に制限して (表示対象, 省略件数) を返す。"""
+    if not targets:
+        return [], 0
+
+    normalized_scope = (
+        {_normalize_rel_path(p) for p in scope_paths if p}
+        if scope_paths
+        else set()
+    )
+    if normalized_scope:
+        in_scope = [t for t in targets if _normalize_rel_path(t.rel_path) in normalized_scope]
+        out_scope = [t for t in targets if _normalize_rel_path(t.rel_path) not in normalized_scope]
+    else:
+        in_scope = []
+        out_scope = list(targets)
+
+    if max_items is None:
+        displayed = in_scope + out_scope
+    else:
+        limit = max(0, max_items)
+        displayed = in_scope + out_scope[:limit]
+
+    omitted_count = max(0, len(targets) - len(displayed))
+    return displayed, omitted_count
+
 def format_split_targets_prompt(
     info: SplitTargetPolicyInfo,
     include_rules_when_empty: bool = True,
+    *,
+    scope_paths: Optional[Sequence[str]] = None,
+    max_items: Optional[int] = DEFAULT_MAX_SPLIT_TARGETS_DISPLAY,
 ) -> str:
     """分割対象ファイル情報および肥大化判定ルールをプロンプト埋め込み用セクション文字列へ整形する。"""
     if not info.split_targets and not (include_rules_when_empty and info.has_explicit_config):
@@ -267,11 +307,17 @@ def format_split_targets_prompt(
         f"- Split thresholds: lines >= {info.max_lines} or chars >= {info.max_chars:,}",
     ]
     if info.exclude_paths:
-        lines.append(f"- Excluded from split check: {', '.join(info.exclude_paths)}")
+        # なぜ必要か: 除外パターン全件展開によるトークン浪費を抑えつつ設定有無を伝えるため
+        lines.append(f"- Excluded from split check: {len(info.exclude_paths)} patterns configured")
 
     if info.split_targets:
+        displayed_targets, omitted_count = _select_display_split_targets(
+            info.split_targets,
+            scope_paths=scope_paths,
+            max_items=max_items,
+        )
         lines.append("- Files currently exceeding thresholds (prioritize splitting into modular files):")
-        for item in info.split_targets:
+        for item in displayed_targets:
             reasons: List[str] = []
             if item.exceeds_lines:
                 reasons.append("lines")
@@ -281,6 +327,8 @@ def format_split_targets_prompt(
             lines.append(
                 f"  - {item.rel_path} ({item.lines} lines, {item.chars:,} chars{reason_suffix})"
             )
+        if omitted_count > 0:
+            lines.append(f"  - ... and {omitted_count} more files exceeding thresholds")
     else:
         lines.append("- Current bloated files: none (avoid exceeding the thresholds above when editing)")
 
@@ -407,6 +455,8 @@ def load_prompt_constraints_from_meta(
     allow_split: Optional[bool] = None,
     allow_rename: Optional[bool] = None,
     allow_move: Optional[bool] = None,
+    scope_paths: Optional[Sequence[str]] = None,
+    max_split_targets: Optional[int] = DEFAULT_MAX_SPLIT_TARGETS_DISPLAY,
 ) -> str:
     """設定ファイル・ポリシーからホワイトリスト／ブラックリスト・分割対象・階層変更制約テキストを生成する。"""
     if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
@@ -450,6 +500,8 @@ def load_prompt_constraints_from_meta(
         split_text = format_split_targets_prompt(
             split_info,
             include_rules_when_empty=include_split_rules_when_empty,
+            scope_paths=scope_paths,
+            max_items=max_split_targets,
         )
         if split_text:
             sections.append(split_text)
