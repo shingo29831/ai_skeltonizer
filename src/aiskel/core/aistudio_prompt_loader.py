@@ -228,28 +228,33 @@ def apply_prompt_constraints(
         return extra_block
     return f"{base}\n\n{extra_block}"
 
-def _parse_prompt_sections(raw_text: str) -> Dict[str, str]:
+def _parse_prompt_sections(raw_text: str, *, allow_duplicates: bool = True) -> Dict[str, str]:
     sections: Dict[str, str] = {}
     current_key: Optional[str] = None
     buffer: List[str] = []
 
+    def _flush_section() -> None:
+        if current_key is None:
+            return
+        body = _unescape_prompt_tokens("\n".join(buffer).strip())
+        if not body:
+            return
+        # なぜ必要か: 組込定義で誤って同キーを重複させ別セクションを上書きするのを防ぐため
+        if not allow_duplicates and current_key in sections:
+            raise RuntimeError(f"組込プロンプト定義ファイルに重複セクションがあります: {current_key}")
+        sections[current_key] = body
+
     for line in raw_text.splitlines():
         header_match = _PROMPT_SECTION_HEADER_RE.match(line)
         if header_match:
-            if current_key is not None:
-                body = _unescape_prompt_tokens("\n".join(buffer).strip())
-                if body:
-                    sections[current_key] = body
+            _flush_section()
             current_key = header_match.group(1).strip().lower()
             buffer = []
             continue
         if current_key is not None:
             buffer.append(line)
 
-    if current_key is not None:
-        body = _unescape_prompt_tokens("\n".join(buffer).strip())
-        if body:
-            sections[current_key] = body
+    _flush_section()
     return sections
 
 def _read_prompt_file_bytes(path: Path) -> Optional[str]:
@@ -280,7 +285,7 @@ def _read_builtin_prompt_file_text() -> str:
 
 def _load_builtin_sections() -> Dict[str, str]:
     raw_text = _read_builtin_prompt_file_text()
-    sections = _parse_prompt_sections(raw_text)
+    sections = _parse_prompt_sections(raw_text, allow_duplicates=False)
     missing = [key for key in _REQUIRED_BUILTIN_KEYS if not sections.get(key)]
     if missing:
         raise RuntimeError(f"組込プロンプト定義ファイルに必須セクションが不足しています: {', '.join(missing)}")
