@@ -30,6 +30,7 @@ _REQUIRED_BUILTIN_KEYS: Tuple[str, ...] = (
     "patch_review",
     "review_context_rules",
     "review_patch_format_rules",
+    "task_base_rules",
     "discovery",
     "file_split",
     "dir_organize",

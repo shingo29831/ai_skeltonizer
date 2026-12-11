@@ -1,6 +1,6 @@
 """Module: @role: 分割・階層整理・設定推論など専用タスク用プロンプト組み立てと制約解決を担当する。"""
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..prompt_constraints import (
     AUTO_ORGANIZE_OPTIONS_HEADER,
@@ -20,7 +20,36 @@ from .aistudio_prompt_loader import (
     apply_prompt_constraints,
     strip_injected_prompt_constraints,
 )
-from .aistudio_prompt_rules import REORGANIZE_POLICY_CONSTRAINTS_HEADER
+from .aistudio_prompt_rules import (
+    REORGANIZE_POLICY_CONSTRAINTS_HEADER,
+    SHELL_COMMAND_RULES_HEADER,
+    TASK_HANDOFF_TAG,
+)
+
+def _resolve_task_base_rules(
+    default_prompt: str,
+    builtin_sections: Dict[str, str],
+    project_sections: Dict[str, str],
+) -> str:
+    """専用タスク用の軽量基本規約を解決する。"""
+    custom_task_base = project_sections.get("task_base_rules")
+    if custom_task_base:
+        return custom_task_base
+
+    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
+    builtin_task_base = builtin_sections["task_base_rules"]
+    if not stripped:
+        return builtin_task_base
+
+    builtin_default = builtin_sections["default"].strip()
+    # なぜ必要か: 標準default全文の埋め込みによるトークン浪費を防ぎつつ独自カスタム短文の互換性を保つため
+    if (
+        stripped == builtin_default
+        or SHELL_COMMAND_RULES_HEADER in stripped
+        or f"<{TASK_HANDOFF_TAG}>" in stripped
+    ):
+        return builtin_task_base
+    return stripped
 
 def _resolve_prompt_constraints_texts(
     project_root: Optional[Path],
@@ -132,8 +161,11 @@ def build_file_split_prompt(
     project_sections = _load_project_sections(project_root)
     split_template = project_sections.get("file_split") or builtin_sections["file_split"]
 
-    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
-    base_rules = stripped if stripped else builtin_sections["default"]
+    base_rules = _resolve_task_base_rules(
+        default_prompt,
+        builtin_sections,
+        project_sections,
+    )
     rendered = _render_template(
         split_template,
         {
@@ -292,8 +324,11 @@ def build_dir_organize_prompt(
     # 移動先サブディレクトリ自体が閾値超過しないよう1バッチ上限を制限
     group_max = max(1, min(8, max_files - 1)) if max_files > 1 else 1
     group_min = 1 if group_max <= 2 else min(3, group_max)
-    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
-    base_rules = stripped if stripped else builtin_sections["default"]
+    base_rules = _resolve_task_base_rules(
+        default_prompt,
+        builtin_sections,
+        project_sections,
+    )
     rendered = _render_template(
         organize_template,
         {
@@ -459,8 +494,12 @@ def build_auto_organize_prompt(
     )
 
     builtin_sections = _load_builtin_sections()
-    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
-    base_rules = stripped if stripped else builtin_sections["default"]
+    project_sections = _load_project_sections(project_root)
+    base_rules = _resolve_task_base_rules(
+        default_prompt,
+        builtin_sections,
+        project_sections,
+    )
 
     wp_text, sp_text, rp_text = _resolve_prompt_constraints_texts(
         project_root,
@@ -536,8 +575,11 @@ def build_config_infer_prompt(
         if config_exists
         else "未存在のため新規作成"
     )
-    stripped = strip_injected_prompt_constraints(default_prompt or "").strip()
-    base_rules = stripped if stripped else builtin_sections["default"]
+    base_rules = _resolve_task_base_rules(
+        default_prompt,
+        builtin_sections,
+        project_sections,
+    )
     rendered = _render_template(
         config_template,
         {
