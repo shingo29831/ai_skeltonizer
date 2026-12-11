@@ -1,11 +1,18 @@
 """Module: @role: ai_meta設定ファイル群からのテスト実行コマンドおよび静的解析コマンドの抽出・読込を担当する。"""
 import json
+import os
 import re
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List, Optional, Tuple, Union
 
+from .command_infer import (
+    InferredCommand,
+    InferredProjectCommands,
+    infer_project_commands,
+)
 from .write_path_policy import strip_matching_quotes as _strip_matching_quotes
 from .write_path_policy_loader import (
     _collect_meta_dirs,
@@ -308,10 +315,32 @@ def _extract_tier_config_from_mapping(data: dict) -> Optional[CommandTierConfig]
         tier3_deny=_dedupe_preserving_order(tier3_deny_raw),
     )
 
+def _merge_inferred_tier1(
+    cfg: CommandTierConfig, project_root: Path
+) -> CommandTierConfig:
+    if cfg.tier1_override is not None:
+        return cfg
+    inferred = infer_project_commands(project_root)
+    if not inferred.tier1_commands:
+        return cfg
+    denied = set(cfg.tier3_deny)
+    merged = _dedupe_preserving_order(
+        list(cfg.tier1_allow) + [c for c in inferred.tier1_commands if c not in denied]
+    )
+    return CommandTierConfig(
+        tier1_allow=merged,
+        tier1_override=cfg.tier1_override,
+        tier3_deny=cfg.tier3_deny,
+    )
+
 def load_command_tier_config_from_meta(
-    project_root: Path, output_dir: Optional[Path] = None
+    project_root: Path,
+    output_dir: Optional[Path] = None,
+    *,
+    include_inferred: bool = True,
 ) -> CommandTierConfig:
     """ai_meta等の設定ファイルから汎用コマンドのTier許可・上書き・拒否ルールを取得する。"""
+    loaded: Optional[CommandTierConfig] = None
     for target in _iter_meta_config_files(project_root, output_dir):
         try:
             content = target.read_text(encoding="utf-8").strip()
@@ -326,7 +355,8 @@ def load_command_tier_config_from_meta(
                 if isinstance(data, dict):
                     cfg = _extract_tier_config_from_mapping(data)
                     if cfg is not None:
-                        return cfg
+                        loaded = cfg
+                        break
                 continue
             except Exception:
                 if target.suffix.lower() == ".json":
@@ -338,7 +368,8 @@ def load_command_tier_config_from_meta(
                 if isinstance(data, dict):
                     cfg = _extract_tier_config_from_mapping(data)
                     if cfg is not None:
-                        return cfg
+                        loaded = cfg
+                        break
                 continue
             except Exception:
                 continue
@@ -349,7 +380,7 @@ def load_command_tier_config_from_meta(
         )
         deny_cmds = _extract_commands_from_structured_text(content, _TIER3_DENY_KEYS)
         if allow_cmds is not None or override_cmds is not None or deny_cmds is not None:
-            return CommandTierConfig(
+            loaded = CommandTierConfig(
                 tier1_allow=_dedupe_preserving_order(allow_cmds or []),
                 tier1_override=(
                     _dedupe_preserving_order(override_cmds)
@@ -358,11 +389,16 @@ def load_command_tier_config_from_meta(
                 ),
                 tier3_deny=_dedupe_preserving_order(deny_cmds or []),
             )
+            break
 
-    return CommandTierConfig()
+    base = loaded if loaded is not None else CommandTierConfig()
+    return _merge_inferred_tier1(base, project_root) if include_inferred else base
 
 def load_static_analysis_command_from_meta(
-    project_root: Path, output_dir: Optional[Path] = None
+    project_root: Path,
+    output_dir: Optional[Path] = None,
+    *,
+    allow_infer: bool = True,
 ) -> Optional[List[str]]:
     """ai_meta等の設定ファイルから静的コード解析用コマンドを取得する"""
     for target in _iter_meta_config_files(project_root, output_dir):
@@ -417,9 +453,19 @@ def load_static_analysis_command_from_meta(
             if lines:
                 return lines
 
+    if allow_infer:
+        inferred = infer_project_commands(project_root)
+        if inferred.static_analysis_commands:
+            return list(inferred.static_analysis_commands)
+
     return None
 
-def load_test_command_from_meta(project_root: Path, output_dir: Optional[Path] = None) -> Optional[List[str]]:
+def load_test_command_from_meta(
+    project_root: Path,
+    output_dir: Optional[Path] = None,
+    *,
+    allow_infer: bool = True,
+) -> Optional[List[str]]:
     """ai_metaディレクトリ等の設定ファイルから実行コマンドを取得する"""
     meta_dirs = []
     if output_dir:
@@ -477,4 +523,89 @@ def load_test_command_from_meta(project_root: Path, output_dir: Optional[Path] =
                     return [f'"{target}"']
                 return [f'bash "{target}"' if target.suffix == ".sh" else f'"{target}"']
 
+    if allow_infer:
+        inferred = infer_project_commands(project_root)
+        if inferred.test_commands:
+            return list(inferred.test_commands)
+
     return None
+
+def _resolve_config_json_path(project_root: Path, output_dir: Optional[Path]) -> Path:
+    resolved_root = project_root.resolve()
+    if output_dir is not None:
+        return output_dir.resolve() / "config.json"
+    primary = resolved_root / "ai_meta" / "config.json"
+    if primary.is_file():
+        return primary
+    hidden = resolved_root / ".ai_meta" / "config.json"
+    if hidden.is_file():
+        return hidden
+    return primary
+
+def save_inferred_commands_to_config(
+    project_root: Path,
+    output_dir: Optional[Path] = None,
+    *,
+    overwrite: bool = False,
+) -> Optional[Path]:
+    """マニフェストから推論したコマンド群を ai_meta/config.json へ安全に反映・保存する。"""
+    inferred = infer_project_commands(project_root)
+    if not inferred.has_any:
+        return None
+
+    config_path = _resolve_config_json_path(project_root, output_dir)
+
+    data: dict = {}
+    if config_path.is_file():
+        try:
+            parsed = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return None
+        # 非オブジェクトJSONを上書き破壊しないため中断する
+        if not isinstance(parsed, dict):
+            return None
+        data = parsed
+
+    def _set_if_needed(key: str, cmds: Tuple[str, ...]) -> None:
+        if not cmds:
+            return
+        if overwrite or not data.get(key):
+            data[key] = cmds[0] if len(cmds) == 1 else list(cmds)
+
+    _set_if_needed("test_command", inferred.test_commands)
+    _set_if_needed("static_analysis_command", inferred.static_analysis_commands)
+    _set_if_needed("build_command", inferred.build_commands)
+    _set_if_needed("install_command", inferred.install_commands)
+
+    if inferred.tier1_commands:
+        existing_tier_cfg = _extract_tier_config_from_mapping(data)
+        if existing_tier_cfg is None or existing_tier_cfg.tier1_override is None:
+            denied = set(existing_tier_cfg.tier3_deny) if existing_tier_cfg is not None else set()
+            tiers = data.get("command_tiers")
+            if not isinstance(tiers, dict):
+                tiers = {}
+            existing = _extract_commands_from_val(tiers.get("tier1_allow", []))
+            to_add = [c for c in inferred.tier1_commands if c not in denied]
+            merged = list(_dedupe_preserving_order(existing + to_add))
+            tiers["tier1_allow"] = merged
+            data["command_tiers"] = tiers
+
+    tmp_path: Optional[Path] = None
+    try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".config_", suffix=".tmp", dir=str(config_path.parent)
+        )
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(serialized)
+        os.replace(str(tmp_path), str(config_path))
+        return config_path
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return None

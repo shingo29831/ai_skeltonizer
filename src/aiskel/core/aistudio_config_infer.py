@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
+from ..command_infer import format_inferred_commands_section, infer_project_commands
 from ..write_path_policy import WritePathMode, normalize_write_path_mode
 from .aistudio_handoff.text import format_summary_prompt_text, load_project_summary_text
 from .aistudio_prompts import build_config_infer_prompt, load_default_prompt
@@ -120,7 +121,9 @@ def build_config_infer_combined_text(
         output_dir=output_dir,
     )
     prompt_and_summary = format_summary_prompt_text(infer_prompt, summary_text)
-    combined = f"{prompt_and_summary}\n\n{config_section}" if prompt_and_summary else config_section
+    inferred_section = format_inferred_commands_section(infer_project_commands(project_root))
+    parts = [p for p in (prompt_and_summary, inferred_section, config_section) if p]
+    combined = "\n\n".join(parts)
     return combined, rel_path, config_exists
 
 def _validate_string_or_string_list(data: Dict[str, object], key: str) -> Optional[str]:
@@ -158,6 +161,11 @@ def _validate_config_schema(data: object) -> Optional[str]:
     for key in (
         "test_command",
         "static_analysis_command",
+        "build_command",
+        "install_command",
+        "tier1_allow_commands",
+        "tier1_override_commands",
+        "tier3_deny_commands",
         "exclude_paths",
         "allowed_write_paths",
         "denied_write_paths",
@@ -165,6 +173,15 @@ def _validate_config_schema(data: object) -> Optional[str]:
         err = _validate_string_or_string_list(data, key)
         if err:
             return err
+
+    if "command_tiers" in data:
+        tiers = data["command_tiers"]
+        if not isinstance(tiers, dict):
+            return "`command_tiers` は JSON オブジェクトで指定してください"
+        for sub_key in ("tier1_allow", "tier1_override", "tier3_deny", "allow", "override", "deny"):
+            err = _validate_string_or_string_list(tiers, sub_key)
+            if err:
+                return f"`command_tiers.{sub_key}`: {err}"
 
     if "write_paths_mode" in data:
         mode_val = data["write_paths_mode"]
