@@ -2,6 +2,7 @@
 import locale
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -10,17 +11,24 @@ import time
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Dict, Optional, TextIO, Tuple
+from typing import Any, Dict, List, Optional, TextIO, Tuple
 
 from .aistudio_bridge_state import bridge_command_scope, sanitize_console_text
 from .aistudio_bridge_types import BridgeCommandKind
+from .aistudio_command_tier import CommandTierDecision, classify_command_tier
+from .version_manager_git import create_shell_checkpoint
 
 DEFAULT_SHELL_COMMAND_TIMEOUT_SEC = 60
 MAX_SHELL_COMMAND_TIMEOUT_SEC = 110
 MAX_SHELL_COMMAND_CHARS = 8192
 MAX_SHELL_OUTPUT_CHARS = 32768
+DEFAULT_AI_COMPRESSED_OUTPUT_CHARS = 4000
 _SHELL_CAPTURE_HEAD_BYTES = 262144
 _SHELL_CAPTURE_TAIL_BYTES = 524288
+_ERROR_LINE_RE = re.compile(
+    r"(?:Traceback \(most recent call last\)|^\s*E\s+|(?:Error|Exception|FAILED|FAIL|fatal|panic)\b|AssertionError|SyntaxError|TypeError|ValueError|ModuleNotFoundError|npm ERR!|error\[E\d+\])",
+    re.IGNORECASE,
+)
 
 def _is_utf8_with_trimmed_edges(raw_bytes: bytes) -> bool:
     if len(raw_bytes) <= 6:
@@ -65,6 +73,79 @@ def _truncate_shell_output(text: str, max_chars: int = MAX_SHELL_OUTPUT_CHARS) -
     head_len = max_chars // 3
     tail_len = max(1, max_chars - head_len - len(marker))
     return text[:head_len] + marker + text[-tail_len:], True
+
+def compress_shell_output_for_ai(
+    output_text: str,
+    *,
+    exit_code: int = 0,
+    max_chars: int = DEFAULT_AI_COMPRESSED_OUTPUT_CHARS,
+) -> Tuple[str, bool]:
+    """AI返却用に長大なシェル出力を終了コード・エラー箇所周辺・末尾優先で圧縮する。"""
+    text = output_text or ""
+    limit = max(256, int(max_chars))
+    if len(text) <= limit:
+        return text, False
+
+    marker = "\n... (中略) ...\n"
+    lines = text.splitlines()
+    if exit_code != 0 and lines:
+        error_indices: List[int] = [
+            idx for idx, line in enumerate(lines) if _ERROR_LINE_RE.search(line)
+        ]
+        if error_indices:
+            first_err = error_indices[0]
+            ctx_start = max(0, first_err - 3)
+            ctx_end = min(len(lines), first_err + 25)
+            err_snippet = "\n".join(lines[ctx_start:ctx_end])
+            # エラー箇所全体が末尾上限内に収まる場合は重複を避けて末尾優先で返す
+            tail_full = text[-limit:]
+            if err_snippet and err_snippet in tail_full:
+                return tail_full, True
+            snippet_budget = limit // 2
+            if len(err_snippet) > snippet_budget:
+                err_snippet = err_snippet[:snippet_budget]
+            tail_budget = max(1, limit - len(err_snippet) - len(marker))
+            tail_part = text[-tail_budget:]
+            combined = err_snippet + marker + tail_part
+            if len(combined) > limit:
+                combined = combined[-limit:]
+            return combined, True
+
+    head_len = max(64, limit // 5)
+    tail_len = max(1, limit - head_len - len(marker))
+    return text[:head_len] + marker + text[-tail_len:], True
+
+def _resolve_tier2_approval(
+    payload: Dict[str, object],
+    *,
+    approved: bool,
+    session_approved: bool,
+) -> Tuple[bool, str]:
+    is_session = bool(session_approved or payload.get("session_approved") is True)
+    is_once = bool(approved or payload.get("approved") is True or payload.get("approval_granted") is True)
+    if is_session:
+        return True, "session"
+    if is_once:
+        return True, "once"
+    return False, "none"
+
+def _build_tier_meta(
+    decision: Optional[CommandTierDecision],
+    *,
+    blocked: bool = False,
+    requires_approval: bool = False,
+    approval_mode: str = "none",
+    checkpoint: Optional[Dict[str, object]] = None,
+) -> Dict[str, object]:
+    return {
+        "tier": decision.tier.value if decision is not None else None,
+        "tier_reason": decision.reason if decision is not None else "",
+        "matched_rule": decision.matched_rule if decision is not None else None,
+        "blocked": blocked,
+        "requires_approval": requires_approval,
+        "approval_mode": approval_mode,
+        "checkpoint": checkpoint,
+    }
 
 def _safe_write_console(text: str, stream: Optional[TextIO] = None, flush: bool = False) -> None:
     target = sys.stdout if stream is None else stream
@@ -159,16 +240,30 @@ def _build_shutdown_shell_response(
     exec_cwd: Path,
     output_text: str = "",
     truncated: bool = False,
+    *,
+    decision: Optional[CommandTierDecision] = None,
+    approval_mode: str = "none",
+    checkpoint: Optional[Dict[str, object]] = None,
 ) -> Tuple[int, Dict[str, object]]:
+    compressed_output, output_compressed = compress_shell_output_for_ai(output_text, exit_code=-1)
     return int(HTTPStatus.SERVICE_UNAVAILABLE), {
         "ok": False,
         "exit_code": -1,
         "command": command,
         "cwd": str(exec_cwd),
         "output": output_text,
+        "compressed_output": compressed_output,
+        "output_compressed": output_compressed,
         "truncated": truncated,
         "timed_out": False,
         "message": "ブリッジサーバー終了のためコマンド実行を中止しました",
+        **_build_tier_meta(
+            decision,
+            blocked=False,
+            requires_approval=False,
+            approval_mode=approval_mode,
+            checkpoint=checkpoint,
+        ),
     }
 
 def _validate_shell_command_request(
@@ -248,17 +343,72 @@ def _wait_for_shell_process(bridge: Any, proc: Any, stop_event: Any, timeout_sec
             continue
     return timed_out, aborted
 
-def handle_run_shell_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
-    """拡張機能等から指定された任意コマンドをaiskel起動パス上で実行し、終了コードと出力を返す。"""
+def handle_run_shell_command(
+    bridge: Any,
+    payload: Dict[str, object],
+    *,
+    approved: bool = False,
+    session_approved: bool = False,
+    enforce_tier: bool = True,
+) -> Tuple[int, Dict[str, object]]:
+    """拡張機能等から指定された任意コマンドをTier制御・チェックポイント保護付きで実行し、終了コードと出力を返す。"""
     validated, error_response = _validate_shell_command_request(bridge, payload)
     if error_response is not None or validated is None:
         assert error_response is not None
         return error_response
     command, timeout_sec, exec_cwd = validated
 
+    raw_project_root = getattr(bridge, "project_root", None) or exec_cwd
+    project_root = Path(raw_project_root).resolve()
+    decision: Optional[CommandTierDecision] = None
+    approval_mode = "auto"
+    if enforce_tier:
+        decision = classify_command_tier(command, project_root=project_root)
+        if decision.is_blocked:
+            msg = f"安全ポリシー(Tier 3)により実行をブロックしました: {decision.reason}"
+            return int(HTTPStatus.FORBIDDEN), {
+                "ok": False,
+                "exit_code": -1,
+                "command": command,
+                "cwd": str(exec_cwd),
+                "output": "",
+                "compressed_output": "",
+                "output_compressed": False,
+                "truncated": False,
+                "timed_out": False,
+                "message": msg,
+                **_build_tier_meta(decision, blocked=True, requires_approval=False, approval_mode="none"),
+            }
+        if decision.requires_approval:
+            is_approved, approval_mode = _resolve_tier2_approval(
+                payload,
+                approved=approved,
+                session_approved=session_approved,
+            )
+            if not is_approved:
+                msg = f"実行にはユーザー承認が必要です (Tier 2): {decision.reason}"
+                return int(HTTPStatus.ACCEPTED), {
+                    "ok": False,
+                    "exit_code": -1,
+                    "command": command,
+                    "cwd": str(exec_cwd),
+                    "output": "",
+                    "compressed_output": "",
+                    "output_compressed": False,
+                    "truncated": False,
+                    "timed_out": False,
+                    "message": msg,
+                    **_build_tier_meta(decision, blocked=False, requires_approval=True, approval_mode="none"),
+                }
+
     stop_event = getattr(bridge, "_stop_event", None)
     if _is_bridge_shutting_down(bridge, stop_event):
-        return _build_shutdown_shell_response(command, exec_cwd)
+        return _build_shutdown_shell_response(
+            command,
+            exec_cwd,
+            decision=decision,
+            approval_mode=approval_mode,
+        )
 
     env = os.environ.copy()
     env.setdefault("PYTHONUTF8", "1")
@@ -270,7 +420,28 @@ def handle_run_shell_command(bridge: Any, payload: Dict[str, object]) -> Tuple[i
 
     with shell_lock:
         if _is_bridge_shutting_down(bridge, stop_event):
-            return _build_shutdown_shell_response(command, exec_cwd)
+            return _build_shutdown_shell_response(
+                command,
+                exec_cwd,
+                decision=decision,
+                approval_mode=approval_mode,
+            )
+
+        checkpoint: Optional[Dict[str, object]] = None
+        if decision is not None and decision.requires_approval:
+            try:
+                checkpoint = create_shell_checkpoint(project_root, command=command)
+            except Exception as exc:
+                checkpoint = {
+                    "created": False,
+                    "skipped": False,
+                    "is_git_repo": False,
+                    "head_hash": None,
+                    "stash_hash": None,
+                    "has_dirty_changes": False,
+                    "restore_hint": None,
+                    "error": str(exc),
+                }
 
         timestamp = datetime.now().strftime("%H:%M:%S")
         safe_cmd_log = sanitize_console_text(command, 200)
@@ -328,9 +499,18 @@ def handle_run_shell_command(bridge: Any, payload: Dict[str, object]) -> Tuple[i
                 output_text, truncated = _format_captured_output(capture)
 
                 if aborted:
-                    return _build_shutdown_shell_response(command, exec_cwd, output_text=output_text, truncated=truncated)
+                    return _build_shutdown_shell_response(
+                        command,
+                        exec_cwd,
+                        output_text=output_text,
+                        truncated=truncated,
+                        decision=decision,
+                        approval_mode=approval_mode,
+                        checkpoint=checkpoint,
+                    )
 
                 if timed_out:
+                    compressed_output, output_compressed = compress_shell_output_for_ai(output_text, exit_code=-1)
                     status_msg = f"コマンド実行がタイムアウトしました ({timeout_sec}秒)"
                     _safe_print_line(f"[{datetime.now().strftime('%H:%M:%S')}] ✖ {status_msg}", stream=sys.stderr)
                     return int(HTTPStatus.OK), {
@@ -339,12 +519,25 @@ def handle_run_shell_command(bridge: Any, payload: Dict[str, object]) -> Tuple[i
                         "command": command,
                         "cwd": str(exec_cwd),
                         "output": output_text,
+                        "compressed_output": compressed_output,
+                        "output_compressed": output_compressed,
                         "truncated": truncated,
                         "timed_out": True,
                         "message": status_msg,
+                        **_build_tier_meta(
+                            decision,
+                            blocked=False,
+                            requires_approval=False,
+                            approval_mode=approval_mode,
+                            checkpoint=checkpoint,
+                        ),
                     }
 
                 exit_code = int(proc.returncode) if proc.returncode is not None else -1
+                compressed_output, output_compressed = compress_shell_output_for_ai(
+                    output_text,
+                    exit_code=exit_code,
+                )
                 if output_text.strip():
                     preview = output_text if len(output_text) <= 4000 else output_text[-4000:]
                     _safe_write_console(preview, flush=False)
@@ -363,9 +556,18 @@ def handle_run_shell_command(bridge: Any, payload: Dict[str, object]) -> Tuple[i
                     "command": command,
                     "cwd": str(exec_cwd),
                     "output": output_text,
+                    "compressed_output": compressed_output,
+                    "output_compressed": output_compressed,
                     "truncated": truncated,
                     "timed_out": False,
                     "message": status_msg,
+                    **_build_tier_meta(
+                        decision,
+                        blocked=False,
+                        requires_approval=False,
+                        approval_mode=approval_mode,
+                        checkpoint=checkpoint,
+                    ),
                 }
             except Exception as exc:
                 status_msg = f"コマンドの実行に失敗しました: {exc}"
@@ -376,9 +578,18 @@ def handle_run_shell_command(bridge: Any, payload: Dict[str, object]) -> Tuple[i
                     "command": command,
                     "cwd": str(exec_cwd),
                     "output": "",
+                    "compressed_output": "",
+                    "output_compressed": False,
                     "truncated": False,
                     "timed_out": False,
                     "message": status_msg,
+                    **_build_tier_meta(
+                        decision,
+                        blocked=False,
+                        requires_approval=False,
+                        approval_mode=approval_mode,
+                        checkpoint=checkpoint,
+                    ),
                 }
             finally:
                 if proc is not None:

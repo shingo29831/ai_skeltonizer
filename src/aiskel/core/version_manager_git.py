@@ -1,6 +1,6 @@
 """Module: @role: Git履歴からのバージョンコミット抽出、前バージョン特定、およびロールバック処理を担当する。"""
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..version_config import AutoVersionConfig
 from .version_manager_io import parse_version_from_commit_message, read_version
@@ -19,6 +19,7 @@ from .version_manager_types import (
 
 _GIT_LOG_FIELD_SEP: str = "\x1f"
 _GIT_LOG_RECORD_SEP: str = "\x1e"
+SHELL_CHECKPOINT_PREFIX: str = "[aiskel-shell-checkpoint]"
 
 def list_version_commits(
     project_root: Path,
@@ -393,5 +394,106 @@ def rollback_to_commit(
         rc_clean, out_clean, err_clean = run_git(resolved_root, clean_args)
         if rc_clean != 0:
             return False, format_git_error(out_clean, err_clean, "git clean -fd に失敗しました")
+
+    return True, None
+
+def create_shell_checkpoint(
+    project_root: Path,
+    *,
+    command: str = "",
+) -> Dict[str, object]:
+    """Tier 2コマンド実行前に作業ツリーを壊さずGitチェックポイントを作成する（非Git環境はスキップ）。"""
+    resolved_root = project_root.resolve()
+    is_repo, _ = is_git_repository(resolved_root)
+    if not is_repo:
+        return {
+            "created": False,
+            "skipped": True,
+            "is_git_repo": False,
+            "head_hash": None,
+            "stash_hash": None,
+            "has_dirty_changes": False,
+            "restore_hint": None,
+            "error": None,
+        }
+
+    head_hash = get_head_hash(resolved_root)
+    rc_status, out_status, err_status = run_git(resolved_root, ["status", "--porcelain"])
+    if rc_status != 0:
+        return {
+            "created": False,
+            "skipped": False,
+            "is_git_repo": True,
+            "head_hash": head_hash,
+            "stash_hash": None,
+            "has_dirty_changes": False,
+            "restore_hint": f"git reset --hard {head_hash}" if head_hash else None,
+            "error": format_git_error(out_status, err_status, "git status の取得に失敗しました"),
+        }
+
+    has_dirty = bool(out_status.strip())
+    stash_hash: Optional[str] = None
+    if has_dirty:
+        # 作業ツリーを変更せず追跡済み差分を退避オブジェクト化する
+        rc_create, out_create, _ = run_git(resolved_root, ["stash", "create"])
+        candidate = out_create.strip() if rc_create == 0 else ""
+        if candidate:
+            stash_hash = candidate
+            cmd_summary = " ".join((command or "").split())[:80]
+            msg = f"{SHELL_CHECKPOINT_PREFIX} {cmd_summary}".strip()
+            run_git(resolved_root, ["stash", "store", "-m", msg, stash_hash])
+
+    restore_hint: Optional[str] = None
+    if head_hash and stash_hash:
+        restore_hint = f"git reset --hard {head_hash} && git stash apply {stash_hash}"
+    elif head_hash:
+        restore_hint = f"git reset --hard {head_hash}"
+
+    return {
+        "created": bool(head_hash or stash_hash),
+        "skipped": False,
+        "is_git_repo": True,
+        "head_hash": head_hash,
+        "stash_hash": stash_hash,
+        "has_dirty_changes": has_dirty,
+        "restore_hint": restore_hint,
+        "error": None,
+    }
+
+def restore_shell_checkpoint(
+    project_root: Path,
+    *,
+    head_hash: Optional[str] = None,
+    stash_hash: Optional[str] = None,
+    output_dir: Optional[Path] = None,
+    clean_untracked: bool = False,
+) -> Tuple[bool, Optional[str]]:
+    """create_shell_checkpoint で記録したHEADと退避差分から作業ツリーを復元する。"""
+    target_head = head_hash.strip() if isinstance(head_hash, str) else ""
+    target_stash = stash_hash.strip() if isinstance(stash_hash, str) else ""
+    if not target_head and not target_stash:
+        return False, "復元先のhead_hashまたはstash_hashが指定されていません"
+
+    resolved_root = project_root.resolve()
+    if target_head:
+        ok, err = rollback_to_commit(
+            resolved_root,
+            target_head,
+            output_dir=output_dir,
+            clean_untracked=clean_untracked,
+        )
+        if not ok:
+            return False, err
+
+    if target_stash:
+        if not target_head:
+            is_repo, repo_err = is_git_repository(resolved_root)
+            if not is_repo:
+                return False, repo_err or "Gitリポジトリではありません"
+        if target_stash.startswith("-") or any(ch.isspace() or ord(ch) < 32 for ch in target_stash):
+            return False, f"復元先のstash指定が不正です: {target_stash!r}"
+        rc_apply, out_apply, err_apply = run_git(resolved_root, ["stash", "apply", target_stash])
+        if rc_apply != 0:
+            return False, format_git_error(out_apply, err_apply, "git stash apply に失敗しました")
 
     return True, None
