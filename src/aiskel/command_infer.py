@@ -1,4 +1,4 @@
-"""Module: @role: pyproject.toml・package.json・Makefileからテスト/lint/ビルド/導入コマンドを自動推論・Tier分類する。"""
+"""Module: @role: 各言語マニフェストから事前検証/テスト/lint/ビルド/導入コマンドを自動推論・Tier分類する。"""
 import json
 import re
 from dataclasses import dataclass
@@ -11,19 +11,25 @@ _MAKEFILE_NAMES = ("Makefile", "makefile", "GNUmakefile")
 _MAKEFILE_TARGET_RE = re.compile(r"^([A-Za-z0-9_.-]+)[ \t]*:(?![:=])")
 _NPM_TEST_SCRIPTS = ("test", "test:unit", "test:ci")
 _NPM_LINT_SCRIPTS = ("lint", "typecheck", "type-check", "check", "format:check")
+_NPM_PREFLIGHT_SCRIPTS = ("typecheck", "type-check", "check")
 _NPM_BUILD_SCRIPTS = ("build", "compile", "bundle")
 _MAKE_TEST_TARGETS = ("test", "check", "unit-test")
 _MAKE_LINT_TARGETS = ("lint", "typecheck", "fmt-check", "format-check", "vet")
 _MAKE_BUILD_TARGETS = ("build", "compile", "dist")
 _MAKE_INSTALL_TARGETS = ("install", "deps", "setup")
+_PY_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SAFE_REL_PATH_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
+_PY_SKIP_DIRS = frozenset(
+    {"tests", "test", "docs", "doc", "scripts", "examples", "build", "dist", "venv", ".venv"}
+)
 
 @dataclass(frozen=True)
 class InferredCommand:
     """マニフェストから自動推論された単一コマンドとTier分類情報。"""
 
     command: str
-    category: str  # "test" | "lint" | "build" | "install"
-    tier: int  # 1 (読み取り・テスト・lint系) or 2 (ビルド・依存導入系)
+    category: str  # "preflight" | "test" | "lint" | "build" | "install"
+    tier: int  # 1 (読み取り・事前検証・テスト・lint系) or 2 (ビルド・依存導入系)
     source: str
 
 @dataclass(frozen=True)
@@ -38,6 +44,7 @@ class InferredProjectCommands:
     tier2_commands: Tuple[str, ...] = ()
     items: Tuple[InferredCommand, ...] = ()
     sources: Tuple[str, ...] = ()
+    preflight_commands: Tuple[str, ...] = ()
 
     @property
     def has_any(self) -> bool:
@@ -136,8 +143,50 @@ def _infer_from_pyproject(project_root: Path) -> List[InferredCommand]:
         build_cmd = "poetry build" if use_poetry else ("uv build" if use_uv else "python -m build")
         items.append(InferredCommand(build_cmd, "build", 2, "pyproject.toml"))
 
+    compile_target = "src" if (project_root / "src").is_dir() else "."
+    items.append(
+        InferredCommand(f"{prefix}python -m compileall -q {compile_target}", "preflight", 1, "pyproject.toml")
+    )
+    pkg_name = _detect_python_import_package(project_root)
+    if pkg_name:
+        items.append(
+            InferredCommand(f'{prefix}python -c "import {pkg_name}"', "preflight", 1, "pyproject.toml")
+        )
+
     install_cmd = "poetry install" if use_poetry else ("uv sync" if use_uv else "pip install -e .")
     items.append(InferredCommand(install_cmd, "install", 2, "pyproject.toml"))
+    return items
+
+def _detect_python_import_package(project_root: Path) -> Optional[str]:
+    for base in (project_root / "src", project_root):
+        if not base.is_dir():
+            continue
+        try:
+            children = sorted(base.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for child in children:
+            if not child.is_dir() or child.name.startswith(".") or child.name in _PY_SKIP_DIRS:
+                continue
+            if _PY_IDENT_RE.match(child.name) and (child / "__init__.py").is_file():
+                return child.name
+    return None
+
+def _infer_from_python_fallback(project_root: Path) -> List[InferredCommand]:
+    # pyproject.toml が無い Python プロジェクトでも構文・インポート検証を推論する
+    if (project_root / "pyproject.toml").is_file():
+        return []
+    marker = next(
+        (m for m in ("setup.py", "setup.cfg", "requirements.txt") if (project_root / m).is_file()),
+        None,
+    )
+    if marker is None:
+        return []
+    compile_target = "src" if (project_root / "src").is_dir() else "."
+    items = [InferredCommand(f"python -m compileall -q {compile_target}", "preflight", 1, marker)]
+    pkg_name = _detect_python_import_package(project_root)
+    if pkg_name:
+        items.append(InferredCommand(f'python -c "import {pkg_name}"', "preflight", 1, marker))
     return items
 
 def _detect_node_pm(project_root: Path) -> str:
@@ -178,10 +227,35 @@ def _infer_from_package_json(project_root: Path) -> List[InferredCommand]:
         if isinstance(val, str) and val.strip() and "no test specified" not in val.lower():
             items.append(InferredCommand(_format_node_script_cmd(pm, name), "test", 1, "package.json"))
 
+    has_typecheck_script = False
     for name in _NPM_LINT_SCRIPTS:
         val = scripts.get(name)
         if isinstance(val, str) and val.strip():
-            items.append(InferredCommand(_format_node_script_cmd(pm, name), "lint", 1, "package.json"))
+            cmd = _format_node_script_cmd(pm, name)
+            items.append(InferredCommand(cmd, "lint", 1, "package.json"))
+            if name in _NPM_PREFLIGHT_SCRIPTS:
+                has_typecheck_script = True
+                items.append(InferredCommand(cmd, "preflight", 1, "package.json"))
+
+    if (project_root / "tsconfig.json").is_file() and not has_typecheck_script:
+        tsc_cmd = (
+            "pnpm exec tsc --noEmit"
+            if pm == "pnpm"
+            else ("yarn tsc --noEmit" if pm == "yarn" else ("bunx tsc --noEmit" if pm == "bun" else "npx tsc --noEmit"))
+        )
+        items.append(InferredCommand(tsc_cmd, "preflight", 1, "tsconfig.json"))
+    elif not (project_root / "tsconfig.json").is_file():
+        main_entry = data.get("main")
+        if isinstance(main_entry, str) and main_entry.strip().endswith((".js", ".mjs", ".cjs")):
+            # プロジェクト外参照・シェルメタ文字混入を防ぐため解決済み相対パスを検証
+            try:
+                entry_path = (project_root / main_entry.strip()).resolve()
+                if entry_path.is_file() and entry_path.is_relative_to(project_root):
+                    rel_entry = entry_path.relative_to(project_root).as_posix()
+                    if _SAFE_REL_PATH_RE.match(rel_entry):
+                        items.append(InferredCommand(f"node --check {rel_entry}", "preflight", 1, "package.json"))
+            except (OSError, ValueError):
+                pass
 
     for name in _NPM_BUILD_SCRIPTS:
         val = scripts.get(name)
@@ -190,6 +264,88 @@ def _infer_from_package_json(project_root: Path) -> List[InferredCommand]:
 
     items.append(InferredCommand(f"{pm} install", "install", 2, "package.json"))
     return items
+
+def _infer_from_go_mod(project_root: Path) -> List[InferredCommand]:
+    if not (project_root / "go.mod").is_file():
+        return []
+    return [
+        InferredCommand("go vet ./...", "preflight", 1, "go.mod"),
+        InferredCommand("go test ./...", "test", 1, "go.mod"),
+        InferredCommand("go build ./...", "build", 2, "go.mod"),
+    ]
+
+def _infer_from_cargo_toml(project_root: Path) -> List[InferredCommand]:
+    if not (project_root / "Cargo.toml").is_file():
+        return []
+    return [
+        InferredCommand("cargo check --all-targets", "preflight", 1, "Cargo.toml"),
+        InferredCommand("cargo test", "test", 1, "Cargo.toml"),
+        InferredCommand("cargo build", "build", 2, "Cargo.toml"),
+    ]
+
+def _infer_from_java(project_root: Path) -> List[InferredCommand]:
+    items: List[InferredCommand] = []
+    if (project_root / "pom.xml").is_file():
+        items.extend(
+            [
+                InferredCommand("mvn -q test-compile", "preflight", 1, "pom.xml"),
+                InferredCommand("mvn test", "test", 1, "pom.xml"),
+                InferredCommand("mvn package -DskipTests", "build", 2, "pom.xml"),
+            ]
+        )
+    gradle_file = next(
+        (f for f in ("build.gradle.kts", "build.gradle") if (project_root / f).is_file()),
+        None,
+    )
+    if gradle_file is not None:
+        cmd = "./gradlew" if (project_root / "gradlew").is_file() else "gradle"
+        items.extend(
+            [
+                InferredCommand(f"{cmd} testClasses", "preflight", 1, gradle_file),
+                InferredCommand(f"{cmd} test", "test", 1, gradle_file),
+                InferredCommand(f"{cmd} build", "build", 2, gradle_file),
+            ]
+        )
+    return items
+
+def _infer_from_dotnet(project_root: Path) -> List[InferredCommand]:
+    marker = next(
+        (p.name for p in sorted(project_root.iterdir(), key=lambda p: p.name) if p.is_file() and p.suffix in (".sln", ".csproj")),
+        None,
+    )
+    if marker is None:
+        return []
+    return [
+        InferredCommand("dotnet build --no-restore", "preflight", 1, marker),
+        InferredCommand("dotnet test", "test", 1, marker),
+    ]
+
+def _infer_from_dart(project_root: Path) -> List[InferredCommand]:
+    pubspec = project_root / "pubspec.yaml"
+    if not pubspec.is_file():
+        return []
+    content = _safe_read_text(pubspec) or ""
+    tool = "flutter" if re.search(r"(?m)^\s*flutter\s*:", content) else "dart"
+    return [
+        InferredCommand(f"{tool} analyze", "preflight", 1, "pubspec.yaml"),
+        InferredCommand(f"{tool} test", "test", 1, "pubspec.yaml"),
+    ]
+
+def _infer_from_swift(project_root: Path) -> List[InferredCommand]:
+    if not (project_root / "Package.swift").is_file():
+        return []
+    return [
+        InferredCommand("swift build", "preflight", 1, "Package.swift"),
+        InferredCommand("swift test", "test", 1, "Package.swift"),
+    ]
+
+def _infer_from_cmake(project_root: Path) -> List[InferredCommand]:
+    if not (project_root / "CMakeLists.txt").is_file():
+        return []
+    return [
+        InferredCommand("cmake --build build", "build", 2, "CMakeLists.txt"),
+        InferredCommand("ctest --test-dir build --output-on-failure", "test", 1, "CMakeLists.txt"),
+    ]
 
 def _infer_from_makefile(project_root: Path) -> List[InferredCommand]:
     makefile_path: Optional[Path] = None
@@ -231,7 +387,7 @@ def _infer_from_makefile(project_root: Path) -> List[InferredCommand]:
     return items
 
 def infer_project_commands(project_root: Path) -> InferredProjectCommands:
-    """pyproject.toml / package.json / Makefile から検証・ビルドコマンドを自動推論する。"""
+    """各言語マニフェスト・Makefile から事前検証/テスト/ビルドコマンドを自動推論する。"""
     try:
         resolved_root = project_root.resolve()
     except Exception:
@@ -240,7 +396,20 @@ def infer_project_commands(project_root: Path) -> InferredProjectCommands:
         return InferredProjectCommands()
 
     all_items: List[InferredCommand] = []
-    for fn in (_infer_from_pyproject, _infer_from_package_json, _infer_from_makefile):
+    inferrers = (
+        _infer_from_pyproject,
+        _infer_from_python_fallback,
+        _infer_from_package_json,
+        _infer_from_go_mod,
+        _infer_from_cargo_toml,
+        _infer_from_java,
+        _infer_from_dotnet,
+        _infer_from_dart,
+        _infer_from_swift,
+        _infer_from_cmake,
+        _infer_from_makefile,
+    )
+    for fn in inferrers:
         try:
             all_items.extend(fn(resolved_root))
         except Exception:
@@ -257,6 +426,7 @@ def infer_project_commands(project_root: Path) -> InferredProjectCommands:
             seen_pairs.add(key)
             deduped_items.append(item)
 
+    preflight_cmds = _dedupe([i.command for i in deduped_items if i.category == "preflight"])
     test_cmds = _dedupe([i.command for i in deduped_items if i.category == "test"])
     lint_cmds = _dedupe([i.command for i in deduped_items if i.category == "lint"])
     build_cmds = _dedupe([i.command for i in deduped_items if i.category == "build"])
@@ -274,6 +444,7 @@ def infer_project_commands(project_root: Path) -> InferredProjectCommands:
         tier2_commands=tier2_cmds,
         items=tuple(deduped_items),
         sources=sources,
+        preflight_commands=preflight_cmds,
     )
 
 def format_inferred_commands_section(inferred: InferredProjectCommands) -> str:
@@ -284,6 +455,8 @@ def format_inferred_commands_section(inferred: InferredProjectCommands) -> str:
         f"=== マニフェスト自動推論コマンド ({', '.join(inferred.sources)}) ===",
         "以下はプロジェクト設定ファイルから自動検出した推奨コマンド候補です（Tier 1: 自動許可 / Tier 2: 承認実行）:",
     ]
+    if inferred.preflight_commands:
+        lines.append(f"- preflight_command (構文/インポート/型・事前検証, Tier 1): {', '.join(inferred.preflight_commands)}")
     if inferred.test_commands:
         lines.append(f"- test_command (Tier 1): {', '.join(inferred.test_commands)}")
     if inferred.static_analysis_commands:

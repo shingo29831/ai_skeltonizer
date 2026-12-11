@@ -23,6 +23,19 @@ from .patch.parser import has_patch_delimiters, parse_patch_chunks
 DEFAULT_CONFIG_REL_PATH = "ai_meta/config.json"
 ALT_CONFIG_REL_PATH = ".ai_meta/config.json"
 _VALID_WRITE_PATH_MODES = frozenset(mode.value for mode in WritePathMode)
+_PREFLIGHT_INFER_GUIDANCE = (
+    "=== 事前エラー検知コマンド推論ガイドライン（必須） ===\n"
+    "1回の設定推論で、パッチ適用後（`aiskel a` 後）に実行前エラー（インポートエラー・構文エラー・型エラー・"
+    "コンパイル/ビルドエラー）を確実に検知できる検証コマンドを `config.json` に設定してください。\n"
+    "- `preflight_command`（文字列または文字列配列）: テスト実行前にインポート・構文・型・軽量コンパイル検証を行うコマンドを設定する\n"
+    "  例: Python=`[\"python -m compileall -q src\", \"python -c \\\"import <pkg>\\\"\"]`, "
+    "TS=`\"npx tsc --noEmit\"`, JS=`\"node --check <entry>\"`, Go=`\"go vet ./...\"`, "
+    "Rust=`\"cargo check --all-targets\"`, Java=`\"mvn -q test-compile\"`/`\"./gradlew testClasses\"`, "
+    "C#=`\"dotnet build --no-restore\"`, Dart/Flutter=`\"dart analyze\"`/`\"flutter analyze\"`, Swift=`\"swift build\"`\n"
+    "- `test_command`（文字列または文字列配列）: 既存ユニットテストに加え、テスト未整備プロジェクトでも事前検証が機能するよう構成する\n"
+    "- `static_analysis_command`: lint/型チェックがある場合は設定する\n"
+    "- プロジェクトに実在する言語・ツール・エントリポイントのみを選定し、存在しないツールを捏造しないこと"
+)
 
 def resolve_target_config_file(
     project_root: Path,
@@ -122,7 +135,7 @@ def build_config_infer_combined_text(
     )
     prompt_and_summary = format_summary_prompt_text(infer_prompt, summary_text)
     inferred_section = format_inferred_commands_section(infer_project_commands(project_root))
-    parts = [p for p in (prompt_and_summary, inferred_section, config_section) if p]
+    parts = [p for p in (prompt_and_summary, _PREFLIGHT_INFER_GUIDANCE, inferred_section, config_section) if p]
     combined = "\n\n".join(parts)
     return combined, rel_path, config_exists
 
@@ -159,6 +172,7 @@ def _validate_config_schema(data: object) -> Optional[str]:
         return "`description` は文字列で指定してください"
 
     for key in (
+        "preflight_command",
         "test_command",
         "static_analysis_command",
         "build_command",
