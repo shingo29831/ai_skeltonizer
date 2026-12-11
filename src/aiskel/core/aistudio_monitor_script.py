@@ -4,6 +4,7 @@ from .aistudio_auto_organize_script import build_auto_organize_js
 from .aistudio_auto_split_script import build_auto_split_js
 from .aistudio_config_infer_script import build_config_infer_js
 from .aistudio_handoff.script import build_patch_handoff_js
+from .aistudio_intent_popup_script import build_intent_popup_ui_js
 from .aistudio_monitor_autorun_script import build_monitor_autorun_js
 from .aistudio_monitor_binding_script import build_monitor_binding_js
 from .aistudio_monitor_dom import build_monitor_dom_helpers_js
@@ -21,6 +22,7 @@ def build_monitor_core_js(
     dom_helpers_js = build_monitor_dom_helpers_js()
     handoff_js = build_patch_handoff_js()
     error_ui_js = build_error_notice_ui_js()
+    intent_popup_ui_js = build_intent_popup_ui_js()
     tab_ui_js = build_tab_binding_ui_js() if binding_transport_snippet else ""
     auto_split_js = build_auto_split_js() if binding_transport_snippet else ""
     auto_organize_js = build_auto_organize_js() if binding_transport_snippet else ""
@@ -319,6 +321,7 @@ def build_monitor_core_js(
         "    }, timeout);\n"
         "  }\n\n"
         f"{error_ui_js}"
+        f"{intent_popup_ui_js}"
         "  function reportBridgeError(title, detail, copyText) {\n"
         "    if (!isMonitoringActive()) return;\n"
         "    showErrorPanel(title, detail, copyText);\n"
