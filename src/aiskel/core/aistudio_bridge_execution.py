@@ -77,7 +77,8 @@ def normalize_incoming_commands(payload: Dict[str, object]) -> List[str]:
         extracted.extend(extract_aiskel_commands(str(payload["command"])))
     if not extracted and isinstance(payload.get("response_text"), str):
         extracted.extend(extract_aiskel_commands(str(payload["response_text"])))
-    return extracted
+    # 配列要素間の重複コマンドを排除し、重複パースやエラー文字列の肥大化を防ぐ
+    return list(dict.fromkeys(extracted))
 
 def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int, BridgeExecutionResult]:
     """受信JSONペイロードを検証し、安全なaiskel cコマンドを排他実行する。"""
