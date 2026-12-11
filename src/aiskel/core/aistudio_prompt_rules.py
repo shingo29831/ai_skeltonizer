@@ -4,6 +4,7 @@ from enum import Enum
 from typing import Tuple
 
 from .bloat_detector import BLOAT_FLAG_MARK
+from typing import Dict, Tuple
 
 _D_START = "<" * 4
 _D_MID = "=" * 4
@@ -226,8 +227,9 @@ _BUILTIN_REVIEW_BASE_RULES = (
 def _replace_output_flow_section_for_review(prompt_text: str) -> Tuple[str, bool]:
     # カスタムPROMPT.txt内の実装用出力省略規約・ダミー例示がレビュー指示と矛盾するのを防ぐ
     if _OUTPUT_FLOW_SECTION_RE.search(prompt_text):
+        review_patch_rules = _load_builtin_rule_map()["_REVIEW_PATCH_FORMAT_RULES"]
         replaced = _OUTPUT_FLOW_SECTION_RE.sub(
-            lambda _m: f"{_REVIEW_PATCH_FORMAT_RULES}\n\n",
+            lambda _m: f"{review_patch_rules}\n\n",
             prompt_text,
             count=1,
         )
@@ -285,3 +287,112 @@ def extract_shell_command_and_explanation(code_text: str) -> Tuple[str, str]:
         continuation = ends_with_continuation
     command = " && ".join(command_parts) if len(command_parts) > 1 else (command_parts[0] if command_parts else "")
     return command, explanation
+
+
+_LAZY_RULE_NAMES: Tuple[str, ...] = (
+    "_CORE_ENGINEERING_RULES_HEAD_COMMON",
+    "_DEFAULT_CONTEXT_RULES",
+    "_REVIEW_CONTEXT_RULES",
+    "_DEFAULT_OUTPUT_RULES",
+    "_REVIEW_PATCH_FORMAT_RULES",
+    "_CORE_ENGINEERING_RULES_TAIL",
+    "_BUILTIN_REVIEW_BASE_RULES",
+)
+
+
+_FALLBACK_RULE_MAP: Dict[str, str] = {
+    "_CORE_ENGINEERING_RULES_HEAD_COMMON": (
+        "Role: エキスパートソフトウェアエンジニア。根本解決・リグレッション防止を厳守せよ。"
+    ),
+    "_DEFAULT_CONTEXT_RULES": (
+        "1. コンテキスト解釈とトークン最小化規則\n"
+        "- 必要な箇所のみ探索コマンドまたは `aiskel c` で取得せよ。"
+    ),
+    "_REVIEW_CONTEXT_RULES": (
+        "1. コンテキスト解釈とトークン最小化規則\n"
+        "- 必要な箇所のみ探索コマンドまたは `aiskel c` で確認せよ。"
+    ),
+    "_DEFAULT_OUTPUT_RULES": (
+        f"2. コード修正・出力フロー（トークン効率重視）\n"
+        f"- `aiskel a` 準拠（`{_D_START}` `{_D_MID}` `{_D_END}`・`{_COMMIT_OPEN}...{_COMMIT_CLOSE}`）で出力せよ。"
+    ),
+    "_REVIEW_PATCH_FORMAT_RULES": (
+        f"2. 修正パッチ出力フォーマット (aiskel a 準拠)\n"
+        f"- 未適用ベースへの完全版パッチ（`{_D_START}` `{_D_MID}` `{_D_END}`・`{_COMMIT_OPEN}...{_COMMIT_CLOSE}`）で出力せよ。"
+    ),
+    "_CORE_ENGINEERING_RULES_TAIL": (
+        f"3. 設計・分割と aiskel メタデータ規約\n"
+        f"- 肥大化ファイル（`{BLOAT_FLAG_MARK}`）は責務分割し、公開ファサード互換を維持せよ。"
+    ),
+}
+
+
+def _split_default_prompt_sections(default_text: str) -> Dict[str, str]:
+    text = (default_text or "").strip()
+    ctx_match = _CONTEXT_RULES_SECTION_RE.search(text)
+    out_match = _OUTPUT_FLOW_SECTION_RE.search(text)
+    if ctx_match:
+        head = text[: ctx_match.start()].strip()
+    elif out_match:
+        head = text[: out_match.start()].strip()
+    else:
+        head = ""
+    ctx = ctx_match.group(0).strip() if ctx_match else ""
+    out = out_match.group(0).strip() if out_match else ""
+    tail = text[out_match.end() :].strip() if out_match else ""
+    return {
+        "_CORE_ENGINEERING_RULES_HEAD_COMMON": head,
+        "_DEFAULT_CONTEXT_RULES": ctx,
+        "_DEFAULT_OUTPUT_RULES": out,
+        "_CORE_ENGINEERING_RULES_TAIL": tail,
+    }
+
+
+def _load_builtin_rule_map() -> Dict[str, str]:
+    # 循環インポート回避のため遅延インポートでprompts.txt(SSOT)から取得する
+    from .aistudio_prompt_loader import load_builtin_prompt_sections
+
+    try:
+        sections = load_builtin_prompt_sections()
+    except (FileNotFoundError, RuntimeError, OSError):
+        fallback = dict(_FALLBACK_RULE_MAP)
+        fallback["_BUILTIN_REVIEW_BASE_RULES"] = "\n\n".join(
+            (
+                fallback["_CORE_ENGINEERING_RULES_HEAD_COMMON"],
+                fallback["_REVIEW_CONTEXT_RULES"],
+                fallback["_REVIEW_PATCH_FORMAT_RULES"],
+                fallback["_CORE_ENGINEERING_RULES_TAIL"],
+            )
+        )
+        return fallback
+
+    default_text = sections.get("default", "")
+    review_ctx = sections.get("review_context_rules", "")
+    review_patch = sections.get("review_patch_format_rules", "")
+    split_map = _split_default_prompt_sections(default_text)
+    review_base, _ = _replace_sections_for_review(
+        default_text,
+        review_ctx,
+        review_patch,
+        replace_context=True,
+    )
+    return {
+        "_CORE_ENGINEERING_RULES_HEAD_COMMON": split_map["_CORE_ENGINEERING_RULES_HEAD_COMMON"]
+        or _FALLBACK_RULE_MAP["_CORE_ENGINEERING_RULES_HEAD_COMMON"],
+        "_DEFAULT_CONTEXT_RULES": split_map["_DEFAULT_CONTEXT_RULES"]
+        or _FALLBACK_RULE_MAP["_DEFAULT_CONTEXT_RULES"],
+        "_REVIEW_CONTEXT_RULES": review_ctx or _FALLBACK_RULE_MAP["_REVIEW_CONTEXT_RULES"],
+        "_DEFAULT_OUTPUT_RULES": split_map["_DEFAULT_OUTPUT_RULES"]
+        or _FALLBACK_RULE_MAP["_DEFAULT_OUTPUT_RULES"],
+        "_REVIEW_PATCH_FORMAT_RULES": review_patch
+        or _FALLBACK_RULE_MAP["_REVIEW_PATCH_FORMAT_RULES"],
+        "_CORE_ENGINEERING_RULES_TAIL": split_map["_CORE_ENGINEERING_RULES_TAIL"]
+        or _FALLBACK_RULE_MAP["_CORE_ENGINEERING_RULES_TAIL"],
+        "_BUILTIN_REVIEW_BASE_RULES": review_base,
+    }
+
+
+def __getattr__(name: str) -> str:
+    if name in _LAZY_RULE_NAMES:
+        return _load_builtin_rule_map()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -285,6 +285,10 @@ def _load_builtin_sections() -> Dict[str, str]:
         raise RuntimeError(f"組込プロンプト定義ファイルに必須セクションが不足しています: {', '.join(missing)}")
     return sections
 
+def load_builtin_prompt_sections() -> Dict[str, str]:
+    """組込プロンプト定義ファイル(prompts.txt)の全セクションを辞書で返す。"""
+    return _load_builtin_sections()
+
 def _load_project_sections(project_root: Optional[Path]) -> Dict[str, str]:
     if project_root is None:
         return {}
