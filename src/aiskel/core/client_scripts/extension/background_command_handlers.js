@@ -55,6 +55,47 @@ if (message.type === 'AISKEL_EXECUTE') {
     bridgeRequest('/api/run_command', 'POST', payload)
       .then((res) => {
         finishCommand();
+        if (res && res.reachable && res.data && (res.data.has_pending_paste || res.data.pasted)) {
+          drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || payload.tab_id || '');
+        }
+        sendResponse(res);
+      })
+      .catch((err) => {
+        finishCommand();
+        sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) });
+      });
+    return true;
+  }
+  if (message.type === 'AISKEL_APPROVE_COMMAND') {
+    const payload = Object.assign({}, message.payload || {});
+    const senderTabId = getSenderTabId(sender);
+    if (senderTabId && !payload.tab_id) {
+      payload.tab_id = senderTabId;
+    }
+    if (!payload.action && payload.decision) {
+      payload.action = payload.decision;
+    }
+    if (typeof payload.auto_feedback === 'undefined') {
+      payload.auto_feedback = true;
+    }
+    attachSenderSiteMetadata(payload, message, sender);
+    const action = String(payload.action || '').toLowerCase();
+    const cmdLabel = typeof payload.command === 'string' && payload.command.trim()
+      ? payload.command.trim()
+      : 'command approval';
+    const finishCommand = action !== 'skip'
+      ? beginLocalCommand({
+        command: cmdLabel,
+        kind: 'command_approve',
+        tab_id: payload.tab_id || '',
+      })
+      : () => {};
+    bridgeRequest('/api/command/approve', 'POST', payload)
+      .then((res) => {
+        finishCommand();
+        if (res && res.reachable && res.data && (res.data.has_pending_paste || res.data.pasted)) {
+          drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || payload.tab_id || '');
+        }
         sendResponse(res);
       })
       .catch((err) => {
