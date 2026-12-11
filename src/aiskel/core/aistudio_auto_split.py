@@ -26,6 +26,48 @@ from .bloat_detector import (
     scan_project_files,
 )
 from .code_extractor import detect_language
+from .organize_context_summary import OrganizeContextLimits, build_organize_context_summary
+
+DEFAULT_SPLIT_CONTEXT_MAX_CHARS = 4500
+
+def build_split_low_token_guidance_section() -> str:
+    """自動分割時のファサード維持優先と過剰な全文取得抑止ルールを返す。"""
+    return "\n".join(
+        [
+            "=== 自動分割の低トークン実行ルール（ファサード維持・事前依存サマリ優先） ===",
+            "- 元ファイルからの再エクスポート（facade維持）で既存の公開インターフェースおよびimport互換を維持できる場合は、呼び出し元ファイルの変更を行わず分割先モジュールと元ファイルのみを修正すること。",
+            "- 呼び出し元ファイルの更新が必須な場合も、事前提供された被参照元マップ（参照シンボル・import行）をもとに該当箇所のみをピンポイントで修正すること。",
+            "- 事前提供された対象ファイルのアウトライン・依存関係マップ・本文を最優先で利用し、原則そのまま直接パッチを生成すること。",
+            "- インポート確認のみを目的とした複数ファイルの全文取得リクエスト（`aiskel c`）は禁止する。追加確認が真に必要な場合でも最小ファイル数（目安1〜2ファイル）または `aiskel refs` / `aiskel deps` / `aiskel outline` に限定すること。",
+        ]
+    )
+
+def _build_pre_fetched_split_context_section(
+    project_root: Path,
+    rel_path: str,
+    *,
+    include_outline: bool = True,
+    max_chars: int = DEFAULT_SPLIT_CONTEXT_MAX_CHARS,
+) -> str:
+    """分割対象ファイルのアウトラインおよび被参照元サマリを安全に事前生成する。"""
+    normalized_target = str(rel_path).strip()
+    if not normalized_target:
+        return ""
+    limits = OrganizeContextLimits(
+        max_chars=max_chars,
+        include_outline=include_outline,
+        include_importer_lines=True,
+        include_external_imports=False,
+    )
+    try:
+        # 解析失敗時でも分割プロンプト生成全体を止めないため空文字へフォールバック
+        return build_organize_context_summary(
+            project_root,
+            [normalized_target],
+            limits=limits,
+        ).strip()
+    except (OSError, ValueError, RuntimeError):
+        return ""
 
 def _resolve_positive_threshold(value: Optional[int], default: int) -> int:
     if value is not None and not isinstance(value, bool) and value > 0:
@@ -363,8 +405,20 @@ def build_split_combined_text(
         allow_reorganize=resolved_allow_reorganize,
         organize_options=resolved_opts,
     )
-    prompt_and_summary = format_summary_prompt_text(split_prompt, summary_text)
+    guidance_section = build_split_low_token_guidance_section()
+    split_prompt_with_guidance = (
+        f"{split_prompt}\n\n{guidance_section}" if split_prompt else guidance_section
+    )
+    prompt_and_summary = format_summary_prompt_text(split_prompt_with_guidance, summary_text)
+    pre_fetched_context = _build_pre_fetched_split_context_section(
+        project_root,
+        rel_path,
+        include_outline=True,
+    )
     target_code_section = _format_split_target_code_section(project_root, rel_path)
-    if prompt_and_summary and target_code_section:
-        return f"{prompt_and_summary}\n\n{target_code_section}"
-    return prompt_and_summary or target_code_section
+    sections = [
+        section
+        for section in (prompt_and_summary, pre_fetched_context, target_code_section)
+        if section
+    ]
+    return "\n\n".join(sections)
