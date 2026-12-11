@@ -28,9 +28,44 @@ from .aistudio_command_tokens import (
     _unwrap_single_outer_backtick,
     normalize_subcommand_kind,
 )
-from .code_extractor_target import parse_structured_target_spec
+from .code_extractor_target import SELECTOR_KIND_WILDCARD, parse_structured_target_spec
 
 _GLOB_META_CHARS: FrozenSet[str] = frozenset({"*", "?", "[", "]"})
+
+def is_full_file_copy_spec(spec: str) -> bool:
+    """ターゲット指定がシンボル・行範囲を絞らないファイル全文取得か判定する。"""
+    parsed = parse_structured_target_spec(spec)
+    if not parsed.selectors:
+        return True
+    return all(sel.kind == SELECTOR_KIND_WILDCARD for sel in parsed.selectors)
+
+def _resolve_full_file_spec_rel_path(spec: str, resolved_root: Path) -> Optional[str]:
+    if not is_full_file_copy_spec(spec):
+        return None
+    parsed = parse_structured_target_spec(spec)
+    raw_path = Path(parsed.path)
+    candidate = raw_path if raw_path.is_absolute() else (resolved_root / raw_path)
+    resolved = _safe_resolve_path(candidate, parsed.path)
+    return resolved.relative_to(resolved_root).as_posix()
+
+def extract_copy_full_file_paths(commands: List[str], project_root: Path) -> List[str]:
+    """copy系コマンド群から全文取得対象となる正規化済み相対ファイルパス一覧を抽出する。"""
+    if not commands:
+        return []
+    resolved_root = _safe_resolve_path(project_root, str(project_root))
+    full_paths: List[str] = []
+    seen: Set[str] = set()
+    for raw_cmd in commands:
+        cmd_kind, _ = _tokenize_validated_header(raw_cmd)
+        if cmd_kind != "copy":
+            return []
+        specs, _, _, _, _, _ = _parse_copy_command(raw_cmd, project_root)
+        for spec in specs:
+            rel_path = _resolve_full_file_spec_rel_path(spec, resolved_root)
+            if rel_path is not None and rel_path not in seen:
+                seen.add(rel_path)
+                full_paths.append(rel_path)
+    return full_paths
 
 def _has_windows_drive_prefix(path_text: str) -> bool:
     return len(path_text) >= 2 and path_text[0].isalpha() and path_text[1] == ":"
@@ -193,6 +228,8 @@ def build_safe_command_argv(
     no_focus: bool = False,
     no_paste: bool = False,
     no_error_clipboard: bool = False,
+    *,
+    max_full_files: Optional[int] = None,
 ) -> Tuple[List[str], str]:
     """検証済みのaiskelコマンド群（c/deps/find/refs/outline）を安全なCLI引数リストと表示文字列へ統合する。"""
     if not commands:
@@ -222,6 +259,20 @@ def build_safe_command_argv(
                     merged_specs.append(spec)
 
         resolved_root = _safe_resolve_path(project_root, str(project_root))
+        if max_full_files is not None and max_full_files > 0:
+            # 表記揺れによる重複カウントを防ぐため解決済み相対パス単位で上限判定する
+            unique_full_paths = {
+                rel_path
+                for spec in merged_specs
+                if (rel_path := _resolve_full_file_spec_rel_path(spec, resolved_root)) is not None
+            }
+            if len(unique_full_paths) > max_full_files:
+                raise CommandValidationError(
+                    f"全文取得のファイル数が上限（{max_full_files}件）を超えています（{len(unique_full_paths)}件）。"
+                    "インポート確認や構造把握には `aiskel refs` / `aiskel deps` / `aiskel outline` を使うか、"
+                    f"全文取得は {max_full_files} ファイル以内またはシンボル/行範囲指定に絞ってください。"
+                )
+
         argv: List[str] = ["copy", "--dir", str(resolved_root)]
         display_parts: List[str] = ["aiskel", "c"]
         if merged_deps:
@@ -246,6 +297,8 @@ def build_safe_copy_argv(
     no_focus: bool = False,
     no_paste: bool = False,
     no_error_clipboard: bool = False,
+    *,
+    max_full_files: Optional[int] = None,
 ) -> Tuple[List[str], str]:
     """検証済みのaiskelコマンド群を安全なCLI引数リストと表示用コマンド文字列へ統合する（後方互換ファサード）。"""
     return build_safe_command_argv(
@@ -254,6 +307,7 @@ def build_safe_copy_argv(
         no_focus=no_focus,
         no_paste=no_paste,
         no_error_clipboard=no_error_clipboard,
+        max_full_files=max_full_files,
     )
 
 def parse_aiskel_copy_placeholder_args(

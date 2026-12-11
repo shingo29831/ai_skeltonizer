@@ -3,6 +3,7 @@ from datetime import datetime
 from http import HTTPStatus
 from typing import Any, Dict, List, Optional, Tuple
 
+from .aistudio_bridge_execution_guards import append_import_recovery_context
 from .aistudio_bridge_prompts import analyze_code_block_stop_response
 from .aistudio_bridge_recovery_helpers import (
     _NON_DISCOVERY_TASK_MODES,
@@ -118,14 +119,21 @@ def handle_recovery_report(bridge: Any, payload: Dict[str, object]) -> Tuple[int
     if isinstance(raw_retry_prompt, str) and raw_retry_prompt.strip():
         retry_prompt = raw_retry_prompt.strip()
     else:
-        retry_prompt = _build_prompt_for_stop_state(
-            bridge,
-            tab_id=req_tab_id,
-            stop_state={"detail": detail, "message": message, "tab_mode": tab_mode, "has_pending_patch": pending_patch, "reason": reason},
+        retry_prompt = append_import_recovery_context(
+            bridge.project_root,
+            _build_prompt_for_stop_state(
+                bridge,
+                tab_id=req_tab_id,
+                stop_state={"detail": detail, "message": message, "tab_mode": tab_mode, "has_pending_patch": pending_patch, "reason": reason},
+                response_text=response_text,
+                command=command,
+                reason=reason,
+                has_code_blocks_hint=has_code_blocks_flag,
+            ),
+            detail=detail,
+            message=message,
             response_text=response_text,
             command=command,
-            reason=reason,
-            has_code_blocks_hint=has_code_blocks_flag,
         )
 
     mgr_retry_count = (
@@ -211,15 +219,22 @@ def handle_recovery_action(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             if action == BridgeRecoveryAction.CONTINUE_PROMPT.value
             else str(current_stop.get("reason") or BridgeStopReason.CODE_BLOCK_INCOMPLETE.value)
         )
-        prompt_text = _build_prompt_for_stop_state(
-            bridge,
-            tab_id=req_tab_id,
-            stop_state=current_stop,
+        prompt_text = append_import_recovery_context(
+            bridge.project_root,
+            _build_prompt_for_stop_state(
+                bridge,
+                tab_id=req_tab_id,
+                stop_state=current_stop,
+                response_text=response_text,
+                command=command,
+                reason=reason,
+                has_code_blocks_hint=(payload.get("has_code_blocks") is True),
+                instruction=instruction,
+            ),
+            detail=str(current_stop.get("detail") or ""),
+            message=str(current_stop.get("message") or ""),
             response_text=response_text,
             command=command,
-            reason=reason,
-            has_code_blocks_hint=(payload.get("has_code_blocks") is True),
-            instruction=instruction,
         )
         if payload.get("reset_retries", True) is not False and hasattr(bridge._handoff_manager, "reset_no_patch_retries"):
             bridge._handoff_manager.reset_no_patch_retries(req_tab_id)

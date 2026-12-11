@@ -33,23 +33,22 @@ from .aistudio_bridge_shell import (
     handle_run_shell_command,
 )
 from .aistudio_auto_apply import extract_apply_error_detail
+from .aistudio_bridge_execution_guards import (
+    append_import_recovery_context,
+    build_copy_guard_blocked_response,
+    evaluate_copy_request_guard,
+    resolve_copy_full_file_limit,
+    validate_execute_selection_and_options,
+)
 from .aistudio_bridge_prompts import build_execute_recovery_prompt
 from .aistudio_bridge_state import bridge_command_scope, sync_latest_discovery_queue
 from .aistudio_bridge_types import (
-    EMPTY_ORGANIZE_SELECTION_MESSAGE,
-    EMPTY_SPLIT_SELECTION_MESSAGE,
-    SELECTED_DIRS_PAYLOAD_KEYS,
-    SELECTED_FILES_PAYLOAD_KEYS,
     BridgeCommandKind,
     BridgeExecutionResult,
     BridgeStopReason,
     TeeTextIO,
-    extract_allow_reorganize_option,
     extract_error_detail,
-    extract_organize_options_payload,
-    extract_target_selection_filter,
     normalize_system_exit_code,
-    resolve_bridge_allow_reorganize,
 )
 from .aistudio_command import (
     CommandValidationError,
@@ -88,59 +87,9 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             skipped=True,
         )
 
-    for keys, empty_msg in (
-        (SELECTED_FILES_PAYLOAD_KEYS, EMPTY_SPLIT_SELECTION_MESSAGE),
-        (SELECTED_DIRS_PAYLOAD_KEYS, EMPTY_ORGANIZE_SELECTION_MESSAGE),
-    ):
-        selection, sel_err = extract_target_selection_filter(
-            payload,
-            bridge.project_root,
-            keys=keys,
-            allow_dot=True,
-        )
-        if sel_err is not None:
-            return int(HTTPStatus.BAD_REQUEST), BridgeExecutionResult(
-                ok=False,
-                exit_code=1,
-                command="",
-                argv=(),
-                message=sel_err,
-            )
-        if selection.is_empty_selection:
-            return int(HTTPStatus.BAD_REQUEST), BridgeExecutionResult(
-                ok=False,
-                exit_code=1,
-                command="",
-                argv=(),
-                message=empty_msg,
-                skipped=True,
-            )
-
-    reorg_opt, reorg_err = extract_allow_reorganize_option(
-        payload,
-        default=resolve_bridge_allow_reorganize(bridge),
-        required=False,
-    )
-    if reorg_err is not None:
-        return int(HTTPStatus.BAD_REQUEST), BridgeExecutionResult(
-            ok=False,
-            exit_code=1,
-            command="",
-            argv=(),
-            message=reorg_err,
-        )
-    organize_options, org_err = extract_organize_options_payload(
-        payload,
-        default_allow_reorganize=reorg_opt.allow_reorganize,
-    )
-    if org_err is not None:
-        return int(HTTPStatus.BAD_REQUEST), BridgeExecutionResult(
-            ok=False,
-            exit_code=1,
-            command="",
-            argv=(),
-            message=org_err,
-        )
+    organize_options, pre_err_resp = validate_execute_selection_and_options(bridge, payload)
+    if pre_err_resp is not None:
+        return pre_err_resp
 
     turn_id = str(payload.get("turn_id") or "").strip()
     raw_tab_id = payload.get("tab_id")
@@ -199,6 +148,32 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
     effective_no_paste = bridge.no_paste or (page_focused is False)
     # --no-focus起動時でもフォーカス中ならエラー詳細のクリップボード保存を維持するため非フォーカス時のみ抑止
     effective_no_error_clipboard = page_focused is False
+    force_exec = (payload.get("force") is True) or (payload.get("reverify") is True)
+
+    tab_organize_opts_pre = (
+        bridge._handoff_manager.get_tab_organize_options(req_tab_id)
+        if req_tab_id and hasattr(bridge._handoff_manager, "get_tab_organize_options")
+        else None
+    )
+    is_auto_organize_context = (organize_options is not None) or (tab_organize_opts_pre is not None)
+    guard_decision = evaluate_copy_request_guard(
+        commands,
+        bridge.project_root,
+        tab_mode=tab_mode,
+        is_auto_organize_context=is_auto_organize_context,
+        force_exec=force_exec,
+    )
+    if guard_decision.blocked:
+        return build_copy_guard_blocked_response(
+            guard_decision,
+            commands=commands,
+            paste_suppressed=(effective_no_focus or effective_no_paste),
+            rec_stop_fn=rec_stop_fn,
+            req_tab_id=req_tab_id,
+            response_text=response_text,
+            tab_mode=tab_mode,
+            turn_id=turn_id,
+        )
 
     try:
         argv, display_cmd = build_safe_command_argv(
@@ -207,6 +182,11 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             no_focus=effective_no_focus,
             no_paste=effective_no_paste,
             no_error_clipboard=effective_no_error_clipboard,
+            max_full_files=resolve_copy_full_file_limit(
+                tab_mode=tab_mode,
+                is_auto_organize_context=is_auto_organize_context,
+                force_exec=force_exec,
+            ),
         )
     except CommandValidationError as e:
         cmd_str = " ; ".join(commands)
@@ -427,11 +407,18 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 if detail
                 else f"コマンドが終了コード {exit_code} で失敗しました"
             )
-            retry_prompt = build_execute_recovery_prompt(
-                display_cmd,
-                detail,
-                exit_code=exit_code,
-                validation_error=False,
+            retry_prompt = append_import_recovery_context(
+                bridge.project_root,
+                build_execute_recovery_prompt(
+                    display_cmd,
+                    detail,
+                    exit_code=exit_code,
+                    validation_error=False,
+                ),
+                detail=detail,
+                message=status_msg,
+                response_text=response_text,
+                command=display_cmd,
             )
             error_report = retry_prompt
             if (not paste_suppressed) and (not paste_text):
