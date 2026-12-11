@@ -328,6 +328,36 @@
         });
       } catch (_err) {}
     },
+    getLatestIntent: (cb, options) => {
+      const opts = options && typeof options === 'object' ? options : {};
+      sendBindingRuntimeMessage({
+        type: 'AISKEL_GET_LATEST_INTENT',
+        refresh: opts.refresh !== false,
+      }, cb);
+    },
+    onIntentUpdate: (handler) => {
+      if (typeof handler !== 'function') return;
+      try {
+        chrome.runtime.onMessage.addListener((msg) => {
+          if (msg && msg.type === 'AISKEL_INTENT_UPDATED') {
+            const summary = msg.latest_intent || msg.intent_summary || null;
+            handler({
+              reachable: msg.reachable !== false,
+              connected: msg.connected !== false,
+              has_latest_intent: Boolean(msg.has_latest_intent && summary),
+              latest_intent: summary,
+              is_new_intent: Boolean(msg.is_new_intent),
+              requires_approval: Boolean(msg.requires_approval),
+              open_popup: Boolean(msg.open_popup),
+              tab_id: msg.tab_id || '',
+            });
+          }
+        });
+      } catch (_err) {}
+    },
+    onShowIntentPopup: (handler) => registerBindingAsyncListener('AISKEL_SHOW_INTENT_POPUP', handler),
+    onToggleIntentPopup: (handler) => registerBindingAsyncListener('AISKEL_TOGGLE_INTENT_POPUP', handler),
+    onHideIntentPopup: (handler) => registerBindingAsyncListener('AISKEL_HIDE_INTENT_POPUP', handler),
     onInsertSummaryPrompt: (handler) => registerBindingAsyncListener('AISKEL_INSERT_SUMMARY_PROMPT', handler),
     onStartAutoOrganize: (handler) => registerBindingAsyncListener('AISKEL_START_AUTO_ORGANIZE', handler),
     onInsertAutoOrganizePrompt: (handler) => registerBindingAsyncListener('AISKEL_INSERT_AUTO_ORGANIZE_PROMPT', handler),

@@ -6,6 +6,7 @@
   let activeIntentRefs = null;
   let activeIntentOptions = { backdropDismiss: true };
   let lastAiIntentSummary = null;
+  let lastShownAiIntentSummary = null;
   let intentKeydownBound = false;
   let intentCopyFeedbackTimer = null;
 
@@ -290,17 +291,25 @@
     return Boolean(activeIntentHost && activeIntentHost.isConnected);
   }
 
-  function getLastAiIntentSummary() {
-    if (!lastAiIntentSummary) return null;
+  function cloneIntentSummaryForState(item) {
+    if (!item) return null;
     return {
-      reasonText: lastAiIntentSummary.reasonText,
-      targetFiles: lastAiIntentSummary.targetFiles.slice(),
-      commitMessage: lastAiIntentSummary.commitMessage,
-      title: lastAiIntentSummary.title,
-      statusLabel: lastAiIntentSummary.statusLabel,
-      updatedAt: lastAiIntentSummary.updatedAt,
-      hasContent: lastAiIntentSummary.hasContent,
+      reasonText: item.reasonText,
+      targetFiles: item.targetFiles.slice(),
+      commitMessage: item.commitMessage,
+      title: item.title,
+      statusLabel: item.statusLabel,
+      updatedAt: item.updatedAt,
+      hasContent: item.hasContent,
     };
+  }
+
+  function getLastAiIntentSummary() {
+    return cloneIntentSummaryForState(lastAiIntentSummary);
+  }
+
+  function getLastShownAiIntentSummary() {
+    return cloneIntentSummaryForState(lastShownAiIntentSummary);
   }
 
   function hideAiIntentPopup() {
@@ -331,6 +340,9 @@
     }
     if (isAiIntentPopupOpen() && activeIntentRefs) {
       renderAiIntentPopupRefs(activeIntentRefs, normalized);
+      if (normalized.hasContent) {
+        lastShownAiIntentSummary = cloneIntentSummaryForState(normalized);
+      }
     }
     return getLastAiIntentSummary();
   }
@@ -357,6 +369,9 @@
     const refs = ensureIntentPopupHost();
     if (!refs) return false;
     renderAiIntentPopupRefs(refs, target);
+    if (target.hasContent) {
+      lastShownAiIntentSummary = cloneIntentSummaryForState(target);
+    }
     // 自動実行や入力欄のフォーカスを奪わないため意図的にfocus()は移動しない
     if (refs.body && opts.preserveScroll !== true) {
       refs.body.scrollTop = 0;
@@ -376,6 +391,7 @@
   function clearAiIntentPopup() {
     hideAiIntentPopup();
     lastAiIntentSummary = null;
+    lastShownAiIntentSummary = null;
   }
 
   window.__aiskelIntentPopup = {
@@ -387,5 +403,6 @@
     isOpen: isAiIntentPopupOpen,
     getState: getLastAiIntentSummary,
     getLastSummary: getLastAiIntentSummary,
+    getLastShownSummary: getLastShownAiIntentSummary,
     normalize: normalizeAiIntentSummary,
   };

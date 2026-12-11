@@ -198,6 +198,8 @@ def build_monitor_core_js(
         "    discoveryTaskCanForceResume: false,\n"
         "    discoveryTaskHasResumable: false,\n"
         "    recoveryStopped: false,\n"
+        "    hasLatestIntent: false,\n"
+        "    latestIntent: null,\n"
         "    configInferActive: false,\n"
         "    configInferTargetFile: '',\n"
         "    commandRunning: false,\n"

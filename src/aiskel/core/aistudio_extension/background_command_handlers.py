@@ -8,6 +8,7 @@ _BACKGROUND_COMMAND_HANDLER_ASSETS = (
     "background_config_handlers.js",
     "background_mode_reorg_handlers.js",
     "background_auto_version_handlers.js",
+    "background_intent_handlers.js",
     "background_prompt_handlers.js",
 )
 

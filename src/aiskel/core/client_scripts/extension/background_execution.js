@@ -311,13 +311,16 @@ function refreshExecutionIndicators(forceBroadcast) {
   }
 }
 
-function syncBridgeExecutionState(reachable, data) {
+function syncBridgeExecutionState(reachable, data, options) {
   if (!reachable || !data) {
     bridgeExecutionState = { running: false, commands: [] };
   } else {
     bridgeExecutionState = extractBridgeExecutionState(data);
   }
   refreshExecutionIndicators(false);
+  const intentSyncPromise = typeof syncLatestIntentFromBridgeData === 'function'
+    ? syncLatestIntentFromBridgeData(Boolean(reachable), reachable ? data : null, options).catch(() => null)
+    : Promise.resolve(null);
   if (typeof syncInterruptedTaskFromBridgeStatus === 'function') {
     const hasInterruptedPayload = Boolean(
       data && typeof data === 'object' && (
@@ -329,6 +332,7 @@ function syncBridgeExecutionState(reachable, data) {
       syncInterruptedTaskFromBridgeStatus(Boolean(reachable), reachable ? data : null).catch(() => {});
     }
   }
+  return intentSyncPromise;
 }
 
 function beginLocalCommand(meta) {

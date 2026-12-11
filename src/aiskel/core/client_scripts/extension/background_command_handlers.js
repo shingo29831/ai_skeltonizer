@@ -14,6 +14,13 @@ if (message.type === 'AISKEL_EXECUTE') {
     bridgeRequest('/api/execute', 'POST', payload)
       .then((res) => {
         finishCommand();
+        if (res && res.reachable && res.data && typeof syncLatestIntentFromBridgeData === 'function') {
+          syncLatestIntentFromBridgeData(true, res.data, {
+            status: res.status,
+            tabId: payload.tab_id || '',
+            autoOpenOnNew: true,
+          }).catch(() => {});
+        }
         if (res && res.reachable && res.data && (res.data.has_pending_paste || res.data.pasted)) {
           drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || payload.tab_id || '');
         }
@@ -55,6 +62,13 @@ if (message.type === 'AISKEL_EXECUTE') {
     bridgeRequest('/api/run_command', 'POST', payload)
       .then((res) => {
         finishCommand();
+        if (res && res.reachable && res.data && typeof syncLatestIntentFromBridgeData === 'function') {
+          syncLatestIntentFromBridgeData(true, res.data, {
+            status: res.status,
+            tabId: payload.tab_id || '',
+            autoOpenOnNew: true,
+          }).catch(() => {});
+        }
         if (res && res.reachable && res.data && (res.data.has_pending_paste || res.data.pasted)) {
           drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || payload.tab_id || '');
         }
@@ -93,6 +107,13 @@ if (message.type === 'AISKEL_EXECUTE') {
     bridgeRequest('/api/command/approve', 'POST', payload)
       .then((res) => {
         finishCommand();
+        if (res && res.reachable && res.data && typeof syncLatestIntentFromBridgeData === 'function') {
+          syncLatestIntentFromBridgeData(true, res.data, {
+            status: res.status,
+            tabId: payload.tab_id || '',
+            autoOpenOnNew: false,
+          }).catch(() => {});
+        }
         if (res && res.reachable && res.data && (res.data.has_pending_paste || res.data.pasted)) {
           drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || payload.tab_id || '');
         }
@@ -155,7 +176,7 @@ if (message.type === 'AISKEL_EXECUTE') {
         }
         await syncReorganizeFromBridgeBinding(res, syncSeq);
         await syncAppModeFromBridgeBinding(res, modeSyncSeq);
-        syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
+        await syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
         res.data = enrichBindingData(res.data, currentTabId, res.connected);
         if (res.connected) {
           res.data.is_tab_active = isTabActive;
@@ -166,10 +187,14 @@ if (message.type === 'AISKEL_EXECUTE') {
         } else {
           const storedReorg = await readStoredReorganizeState();
           const storedMode = await readStoredAppModeState();
-          if (storedReorg.hasStored || storedMode.hasStored) {
+          const storedIntent = typeof readStoredLatestIntentState === 'function'
+            ? await readStoredLatestIntentState()
+            : { has_latest_intent: false, latest_intent: null };
+          if (storedReorg.hasStored || storedMode.hasStored || storedIntent.has_latest_intent) {
             if (!res.data || typeof res.data !== 'object') res.data = {};
             if (storedReorg.hasStored) res.data.stored_allow_reorganize = storedReorg.value;
             if (storedMode.hasStored) res.data.stored_app_mode = storedMode.value;
+            if (storedIntent.has_latest_intent) res.data.stored_latest_intent = storedIntent.latest_intent;
           }
         }
         sendResponse(res);
@@ -181,9 +206,13 @@ if (message.type === 'AISKEL_EXECUTE') {
         syncBridgeExecutionState(false, null);
         const storedReorg = await readStoredReorganizeState();
         const storedMode = await readStoredAppModeState();
+        const storedIntent = typeof readStoredLatestIntentState === 'function'
+          ? await readStoredLatestIntentState()
+          : { has_latest_intent: false, latest_intent: null };
         const fallbackData = {};
         if (storedReorg.hasStored) fallbackData.stored_allow_reorganize = storedReorg.value;
         if (storedMode.hasStored) fallbackData.stored_app_mode = storedMode.value;
+        if (storedIntent.has_latest_intent) fallbackData.stored_latest_intent = storedIntent.latest_intent;
         sendResponse({ reachable: false, connected: false, status: 0, data: fallbackData, error: String(err) });
       });
     return true;

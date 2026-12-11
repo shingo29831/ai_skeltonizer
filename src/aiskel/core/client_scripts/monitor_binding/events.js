@@ -424,3 +424,145 @@
       }
     });
   }
+
+  if (hasBindingTransport && typeof bindingTransport === 'object') {
+    let lastAutoOpenedIntentContentKey = '';
+    let lastAutoOpenedApprovalContentKey = '';
+
+    const buildIntentContentFingerprint = (rawSummary) => {
+      if (!rawSummary || typeof rawSummary !== 'object') return '';
+      const norm = typeof normalizeAiIntentSummary === 'function'
+        ? normalizeAiIntentSummary(rawSummary)
+        : {
+          reasonText: String(rawSummary.reasonText || rawSummary.reason_text || ''),
+          targetFiles: Array.isArray(rawSummary.targetFiles || rawSummary.target_files)
+            ? (rawSummary.targetFiles || rawSummary.target_files)
+            : [],
+          commitMessage: String(rawSummary.commitMessage || rawSummary.commit_message || ''),
+        };
+      if (!norm.reasonText && (!norm.targetFiles || norm.targetFiles.length === 0) && !norm.commitMessage) {
+        return '';
+      }
+      return JSON.stringify({
+        r: norm.reasonText || '',
+        f: Array.isArray(norm.targetFiles) ? norm.targetFiles : [],
+        c: norm.commitMessage || '',
+      });
+    };
+
+    const resolvePopupApi = () => {
+      if (typeof window !== 'undefined' && window.__aiskelIntentPopup) {
+        return window.__aiskelIntentPopup;
+      }
+      return {
+        show: typeof showAiIntentPopup === 'function' ? showAiIntentPopup : null,
+        hide: typeof hideAiIntentPopup === 'function' ? hideAiIntentPopup : null,
+        update: typeof updateAiIntentPopup === 'function' ? updateAiIntentPopup : null,
+        clear: typeof clearAiIntentPopup === 'function' ? clearAiIntentPopup : null,
+        isOpen: typeof isAiIntentPopupOpen === 'function' ? isAiIntentPopupOpen : null,
+        getLastSummary: typeof getLastAiIntentSummary === 'function' ? getLastAiIntentSummary : null,
+        getLastShownSummary: typeof getLastShownAiIntentSummary === 'function' ? getLastShownAiIntentSummary : null,
+      };
+    };
+
+    const handleIntentPopupCommand = (mode, msg, reply) => {
+      const api = resolvePopupApi();
+      const isOpenNow = Boolean(typeof api.isOpen === 'function' && api.isOpen());
+      if (mode === 'hide') {
+        if (typeof api.hide !== 'function') {
+          reply({ ok: false, closed: false, is_open: isOpenNow, error: 'AI実行内容ポップアップUIが利用できません' });
+          return;
+        }
+        const closed = Boolean(api.hide());
+        reply({ ok: true, closed, is_open: Boolean(typeof api.isOpen === 'function' && api.isOpen()) });
+        return;
+      }
+      if (mode === 'toggle' && isOpenNow) {
+        if (typeof api.hide === 'function') {
+          api.hide();
+        }
+        reply({ ok: true, shown: false, is_open: Boolean(typeof api.isOpen === 'function' && api.isOpen()) });
+        return;
+      }
+      if (typeof api.show !== 'function') {
+        reply({ ok: false, shown: false, is_open: isOpenNow, error: 'AI実行内容ポップアップUIが利用できません' });
+        return;
+      }
+      const explicitSummary = msg && (msg.intent_summary || msg.latest_intent || msg.summary) || null;
+      const fallbackSummary = typeof api.getLastSummary === 'function' ? api.getLastSummary() : null;
+      const targetSummary = explicitSummary || fallbackSummary;
+      const fingerprint = buildIntentContentFingerprint(targetSummary);
+      if (!fingerprint) {
+        reply({ ok: false, shown: false, is_open: isOpenNow, error: '表示できるAIの実行内容がまだありません' });
+        return;
+      }
+      const msgOpts = msg && msg.options && typeof msg.options === 'object' ? msg.options : {};
+      const shown = Boolean(api.show(targetSummary, {
+        skipIfEmpty: true,
+        backdropDismiss: msgOpts.backdropDismiss !== false,
+      }));
+      reply({
+        ok: shown,
+        shown,
+        is_open: Boolean(typeof api.isOpen === 'function' && api.isOpen()),
+        error: shown ? '' : 'ポップアップの表示に失敗しました',
+      });
+    };
+
+    if (typeof bindingTransport.onIntentUpdate === 'function') {
+      bindingTransport.onIntentUpdate((msg) => {
+        const summary = msg && (msg.latest_intent || msg.intent_summary) || null;
+        bindingState = Object.assign({}, bindingState, {
+          hasLatestIntent: Boolean(msg && msg.has_latest_intent && summary),
+          latestIntent: summary,
+        });
+        const api = resolvePopupApi();
+        if (!summary) {
+          if (
+            msg &&
+            msg.has_latest_intent === false &&
+            typeof api.clear === 'function' &&
+            typeof api.isOpen === 'function' &&
+            !api.isOpen()
+          ) {
+            api.clear();
+          }
+          return;
+        }
+        const incomingKey = buildIntentContentFingerprint(summary);
+        if (!incomingKey) return;
+        const prevShownSummary = typeof api.getLastShownSummary === 'function' ? api.getLastShownSummary() : null;
+        const prevShownKey = buildIntentContentFingerprint(prevShownSummary);
+
+        if (typeof api.update === 'function') {
+          api.update(summary, { open: false, preserveScroll: true });
+        }
+        if (!msg.open_popup) return;
+
+        // 同一内容について既にローカル表示・閉鎖済みならポーリング等で再展開しない
+        if (msg.requires_approval) {
+          const approvalKey = incomingKey + '::approval';
+          if (approvalKey !== lastAutoOpenedApprovalContentKey && typeof api.show === 'function') {
+            lastAutoOpenedApprovalContentKey = approvalKey;
+            lastAutoOpenedIntentContentKey = incomingKey;
+            api.show(summary, { skipIfEmpty: true, backdropDismiss: true });
+          }
+          return;
+        }
+        if (incomingKey !== prevShownKey && incomingKey !== lastAutoOpenedIntentContentKey && typeof api.show === 'function') {
+          lastAutoOpenedIntentContentKey = incomingKey;
+          api.show(summary, { skipIfEmpty: true, backdropDismiss: true });
+        }
+      });
+    }
+
+    if (typeof bindingTransport.onShowIntentPopup === 'function') {
+      bindingTransport.onShowIntentPopup((msg, reply) => handleIntentPopupCommand('show', msg, reply));
+    }
+    if (typeof bindingTransport.onToggleIntentPopup === 'function') {
+      bindingTransport.onToggleIntentPopup((msg, reply) => handleIntentPopupCommand('toggle', msg, reply));
+    }
+    if (typeof bindingTransport.onHideIntentPopup === 'function') {
+      bindingTransport.onHideIntentPopup((msg, reply) => handleIntentPopupCommand('hide', msg, reply));
+    }
+  }

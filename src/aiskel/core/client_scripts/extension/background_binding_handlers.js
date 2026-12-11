@@ -267,7 +267,7 @@
           } else {
             await syncAutoVersionFromBridgeBinding(res, avSyncSeq);
           }
-          syncBridgeExecutionState(res.reachable, connected ? res.data : null);
+          await syncBridgeExecutionState(res.reachable, connected ? res.data : null, { skipAutoOpen: true });
           const execution = getMergedExecutionState();
           const binding = connected ? Object.assign({}, res.data || {}, { execution }) : {};
           const storedReorg = await readStoredReorganizeState();
@@ -303,6 +303,13 @@
           const autoVersionStatus = connected && binding.auto_version && typeof binding.auto_version === 'object'
             ? binding.auto_version
             : undefined;
+          const storedIntent = typeof readStoredLatestIntentState === 'function'
+            ? await readStoredLatestIntentState()
+            : { has_latest_intent: false, latest_intent: null };
+          const liveIntentState = typeof getLatestIntentState === 'function'
+            ? getLatestIntentState()
+            : storedIntent;
+          const effectiveIntentState = connected ? liveIntentState : storedIntent;
           sendResponse({
             reachable: Boolean(res.reachable),
             connected,
@@ -312,6 +319,9 @@
             mode_status: modeStatus,
             auto_version: autoVersionStatus,
             execution,
+            has_latest_intent: Boolean(effectiveIntentState && effectiveIntentState.has_latest_intent),
+            latest_intent: effectiveIntentState ? effectiveIntentState.latest_intent : null,
+            stored_latest_intent: storedIntent.has_latest_intent ? storedIntent.latest_intent : undefined,
             stored_allow_reorganize: storedReorg.hasStored ? storedReorg.value : undefined,
             stored_app_mode: storedMode.hasStored ? storedMode.value : undefined,
             stored_auto_version: storedAv.hasStored ? {
@@ -330,6 +340,9 @@
           const storedReorg = await readStoredReorganizeState();
           const storedMode = await readStoredAppModeState();
           const storedAv = await readStoredAutoVersionState();
+          const storedIntent = typeof readStoredLatestIntentState === 'function'
+            ? await readStoredLatestIntentState()
+            : { has_latest_intent: false, latest_intent: null };
           const mapped = safeTabs.map((t) => ({
             id: t.id,
             tab_id: t.id != null ? formatTabId(t.id) : '',
@@ -345,6 +358,9 @@
             error: String(err),
             binding: {},
             execution: getMergedExecutionState(),
+            has_latest_intent: Boolean(storedIntent.has_latest_intent),
+            latest_intent: storedIntent.latest_intent,
+            stored_latest_intent: storedIntent.has_latest_intent ? storedIntent.latest_intent : undefined,
             stored_allow_reorganize: storedReorg.hasStored ? storedReorg.value : undefined,
             stored_app_mode: storedMode.hasStored ? storedMode.value : undefined,
             stored_auto_version: storedAv.hasStored ? {

@@ -38,6 +38,7 @@ let bridgePasteReachable = true;
 
 /* __BACKGROUND_AUTO_VERSION_SYNC_JS__ */
 /* __BACKGROUND_STATE_SYNC_JS__ */
+/* __BACKGROUND_INTENT_SYNC_JS__ */
 
 function isGeminiUrl(urlStr) {
   if (typeof urlStr !== 'string') return false;
@@ -464,6 +465,9 @@ function enrichBindingData(data, currentTabId, isConnected) {
   copy.current_tab_id = currentTabId || '';
   copy.is_current_tab_bound = Boolean(isConnected && copy.bound && currentTabId && copy.tab_id === currentTabId);
   copy.execution = getMergedExecutionState();
+  if (isConnected && typeof applyLatestIntentFieldsToData === 'function') {
+    return applyLatestIntentFieldsToData(copy);
+  }
   return copy;
 }
 
@@ -550,7 +554,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } else {
         await syncAutoVersionFromBridgeBinding(res, initAvSyncSeq);
       }
-      syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
+      syncBridgeExecutionState(res.reachable, res.connected ? res.data : null, { isStartupSync: true });
       if (res.connected && res.data && res.data.has_pending_paste) {
         drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || '');
       }

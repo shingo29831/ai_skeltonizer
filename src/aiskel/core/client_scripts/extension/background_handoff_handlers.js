@@ -82,6 +82,13 @@
       .then((res) => {
         finishCommand();
         const data = res.data || {};
+        if (res && res.reachable && res.data && typeof syncLatestIntentFromBridgeData === 'function') {
+          syncLatestIntentFromBridgeData(true, res.data, {
+            status: res.status,
+            tabId: payload.tab_id || '',
+            autoOpenOnNew: false,
+          }).catch(() => {});
+        }
         const shouldOpenTab = Boolean(
           res.connected &&
           data.ok &&

@@ -62,6 +62,7 @@ def _build_fallback_background_js(
             "__DEFAULT_VERSION_FILE_PATH__": json.dumps(DEFAULT_VERSION_FILE_PATH),
             "/* __BACKGROUND_AUTO_VERSION_SYNC_JS__ */": load_extension_script("background_auto_version_sync.js"),
             "/* __BACKGROUND_STATE_SYNC_JS__ */": load_extension_script("background_state_sync.js"),
+            "/* __BACKGROUND_INTENT_SYNC_JS__ */": load_extension_script("background_intent_sync.js"),
             "/* __BACKGROUND_ORGANIZE_OPTIONS_JS__ */": load_extension_script("background_organize_options.js"),
             "/* __BACKGROUND_EXECUTION_JS__ */": load_extension_script("background_execution.js"),
             "/* __BACKGROUND_COMMAND_HANDLERS_JS__ */": load_fallback_background_command_handlers_js(),

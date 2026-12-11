@@ -163,7 +163,35 @@
         (data.discovery_tasks && data.discovery_tasks.has_resumable_tasks)
       ),
       recoveryStopped: Boolean(data.recovery_stopped || (data.recovery && data.recovery.stopped)),
+      hasLatestIntent: Boolean(
+        connected && (
+          data.has_latest_intent ||
+          (data.latest_intent && typeof data.latest_intent === 'object') ||
+          (data.pending_approval && data.pending_approval.intent_summary && typeof data.pending_approval.intent_summary === 'object')
+        )
+      ),
+      latestIntent: connected
+        ? (
+          (data.latest_intent && typeof data.latest_intent === 'object')
+            ? data.latest_intent
+            : ((data.pending_approval && data.pending_approval.intent_summary && typeof data.pending_approval.intent_summary === 'object')
+              ? data.pending_approval.intent_summary
+              : null)
+        )
+        : (bindingState && bindingState.latestIntent ? bindingState.latestIntent : null),
     };
+    if (connected) {
+      if (bindingState.latestIntent && typeof updateAiIntentPopup === 'function') {
+        updateAiIntentPopup(bindingState.latestIntent, { open: false, preserveScroll: true });
+      } else if (
+        !bindingState.latestIntent &&
+        typeof clearAiIntentPopup === 'function' &&
+        typeof isAiIntentPopupOpen === 'function' &&
+        !isAiIntentPopupOpen()
+      ) {
+        clearAiIntentPopup();
+      }
+    }
     const statusSentAt = options && typeof options._statusSentAt === 'number' ? options._statusSentAt : 0;
     const isStaleExecPoll = Boolean(statusSentAt && typeof lastCommandEndedAt === 'number' && statusSentAt < lastCommandEndedAt);
     if (typeof extractServerCommandExecutionState === 'function' && typeof serverCommandState !== 'undefined') {

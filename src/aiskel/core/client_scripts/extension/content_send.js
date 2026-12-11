@@ -133,6 +133,12 @@
           return;
         }
         const data = res.data || {};
+        const executeIntent = (data && typeof data === 'object')
+          ? (data.latest_intent || data.intent_summary || null)
+          : null;
+        if (executeIntent && typeof updateAiIntentPopup === 'function') {
+          updateAiIntentPopup(executeIntent, { open: false, preserveScroll: true });
+        }
         const succeeded = Boolean(data.ok);
         const canFallbackPaste = Boolean(
           !data.pasted &&
