@@ -139,6 +139,7 @@ def handle_apply_command(
     )
 
     total_modified_files: Set[Path] = set()
+    total_auto_updated_imports: List[Path] = []
     rollback_snapshot: Dict[Path, Optional[bytes]] = {}
     total_success = 0
     total_skipped = 0
@@ -187,6 +188,9 @@ def handle_apply_command(
         total_skipped += skipped
         last_fail = fail
         total_modified_files.update(modified_files)
+        auto_imports = getattr(patch_result, "auto_updated_imports", None)
+        if auto_imports:
+            total_auto_updated_imports.extend(auto_imports)
         patch_snap = getattr(patch_result, "rollback_snapshot", None)
         if isinstance(patch_snap, dict):
             for snap_path, orig_bytes in patch_snap.items():
@@ -276,6 +280,12 @@ def handle_apply_command(
 
     committed_successfully = False
     if not is_revert and total_success > 0 and (last_fail == 0 or commit_partial):
+        # テストモックとの後方互換を保つため自動更新対象がある場合のみ渡す
+        finalize_kwargs = (
+            {"auto_updated_imports": total_auto_updated_imports}
+            if total_auto_updated_imports
+            else {}
+        )
         committed_successfully, aborted = finalize_apply_commit(
             project_root=project_root,
             initial_commit_msg=session.initial_commit_msg,
@@ -288,6 +298,7 @@ def handle_apply_command(
             rollback_fn=rollback_modified_files,
             non_interactive=is_non_interactive,
             no_push=session.no_push,
+            **finalize_kwargs,
         )
         if aborted:
             return 1

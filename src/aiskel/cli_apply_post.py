@@ -26,6 +26,53 @@ from .core.test_runner import (
     run_validation_test,
 )
 
+def format_auto_updated_imports_summary(
+    project_root: Path,
+    auto_updated_imports: Iterable[Union[Path, str]],
+    *,
+    max_display: int = 5,
+) -> Optional[str]:
+    """自動更新されたインポート参照ファイル一覧の表示用サマリー文字列を生成する。"""
+    resolved_root = project_root.resolve()
+    rel_paths: List[str] = []
+    seen: Set[str] = set()
+    for raw_path in auto_updated_imports:
+        path = Path(raw_path)
+        try:
+            rel = path.resolve().relative_to(resolved_root).as_posix()
+        except ValueError:
+            rel = path.as_posix()
+        if rel not in seen:
+            seen.add(rel)
+            rel_paths.append(rel)
+
+    if not rel_paths:
+        return None
+
+    limit = max(1, max_display)
+    displayed = rel_paths[:limit]
+    remaining = len(rel_paths) - len(displayed)
+    files_text = ", ".join(displayed)
+    if remaining > 0:
+        files_text = f"{files_text} (ほか {remaining}件)"
+    return f"🔄 インポート自動更新対象 ({len(rel_paths)}件): {files_text}"
+
+def print_auto_updated_imports_summary(
+    project_root: Path,
+    auto_updated_imports: Iterable[Union[Path, str]],
+    *,
+    max_display: int = 5,
+) -> bool:
+    """自動更新されたインポート参照のサマリーを標準出力へ表示する。"""
+    summary = format_auto_updated_imports_summary(
+        project_root,
+        auto_updated_imports,
+        max_display=max_display,
+    )
+    if not summary:
+        return False
+    print(summary)
+    return True
 
 def reset_split_analyzed_for_modified_files(
     project_root: Path,
@@ -281,6 +328,7 @@ def finalize_apply_commit(
     rollback_fn: Optional[Callable[[Path, Set[Path]], bool]] = None,
     non_interactive: bool = False,
     no_push: bool = False,
+    auto_updated_imports: Optional[Iterable[Union[Path, str]]] = None,
 ) -> Tuple[bool, bool]:
     confirm = confirm_fn or prompt_user_confirmation
     commit_exec = commit_fn or execute_git_commit
@@ -288,6 +336,9 @@ def finalize_apply_commit(
 
     # --no-sync時でもパッチ適用によるファイル変更で分析済みフラグを確実に無効化する
     reset_split_analyzed_for_modified_files(project_root, total_modified_files)
+
+    if auto_updated_imports:
+        print_auto_updated_imports_summary(project_root, auto_updated_imports)
 
     commit_msg = initial_commit_msg or "chore: apply patch"
     # -y指定時はcommitタグ不在でもデフォルトメッセージで自動コミットを成立させる

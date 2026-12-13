@@ -55,9 +55,12 @@ def handle_move_command(
         return 1
 
     if success > 0:
+        auto_updated_imports = list(getattr(result, "auto_updated_imports", []) or [])
         commit_msg = f"refactor: move {src_raw} to {dst_raw}"
         if len(commit_msg) > 72:
             commit_msg = f"refactor: move {Path(src_raw).name} to {Path(dst_raw).name}"
+        # テストモックとの後方互換を保つため自動更新対象がある場合のみ渡す
+        finalize_kwargs = {"auto_updated_imports": auto_updated_imports} if auto_updated_imports else {}
         _, aborted = finalize_apply_commit(
             project_root=project_root,
             initial_commit_msg=commit_msg,
@@ -70,6 +73,7 @@ def handle_move_command(
             rollback_fn=rollback_modified_files,
             non_interactive=not sys.stdin.isatty(),
             no_push=no_push,
+            **finalize_kwargs,
         )
         if aborted:
             return 1
