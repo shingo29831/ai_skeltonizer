@@ -1,5 +1,64 @@
   let autoOrganizePromptInFlight = false;
 
+  function normalizeOrganizePhaseValue(rawPhase) {
+    if (typeof rawPhase !== 'string') return null;
+    const cleaned = rawPhase.trim().toLowerCase();
+    if (!cleaned) return null;
+    if (cleaned === 'split') return 'split';
+    if (cleaned === 'other' || cleaned === 'organize') return 'other';
+    return null;
+  }
+
+  function buildAutoOrganizePhaseSequence(rawOptions) {
+    const norm = normalizeAutoOrganizeOptions(rawOptions);
+    const phases = [];
+    if (norm.allowSplit === true) phases.push('split');
+    if (norm.allowRename === true || norm.allowMove === true) phases.push('other');
+    return phases;
+  }
+
+  function resolveNextAutoOrganizePhase(rawOptions, currentPhase) {
+    const sequence = buildAutoOrganizePhaseSequence(rawOptions);
+    if (!sequence.length) return null;
+    const normalized = normalizeOrganizePhaseValue(currentPhase);
+    if (!normalized) return sequence[0];
+    const idx = sequence.indexOf(normalized);
+    if (idx < 0 || idx + 1 >= sequence.length) return null;
+    return sequence[idx + 1];
+  }
+
+  function resolvePhaseOrganizeOptions(rawOptions, phase) {
+    const norm = normalizeAutoOrganizeOptions(rawOptions);
+    const base = {
+      allow_split: Boolean(norm.allowSplit),
+      allow_rename: Boolean(norm.allowRename),
+      allow_move: Boolean(norm.allowMove),
+    };
+    const normalized = normalizeOrganizePhaseValue(phase);
+    if (normalized === 'split') {
+      return {
+        allow_split: base.allow_split,
+        allow_rename: false,
+        allow_move: false,
+      };
+    }
+    if (normalized === 'other') {
+      return {
+        allow_split: false,
+        allow_rename: base.allow_rename,
+        allow_move: base.allow_move,
+      };
+    }
+    return base;
+  }
+
+  function getAutoOrganizePhaseLabel(phase) {
+    const normalized = normalizeOrganizePhaseValue(phase);
+    if (normalized === 'split') return 'コード分割';
+    if (normalized === 'other') return 'その他整理';
+    return '自動整理';
+  }
+
   function normalizeAutoOrganizeOptions(rawOptions) {
     const src = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
     const nested = src.organize_options && typeof src.organize_options === 'object' && !Array.isArray(src.organize_options)
@@ -28,23 +87,40 @@
   function buildAutoOrganizePromptRequestPayload(options) {
     const src = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
     const norm = normalizeAutoOrganizeOptions(src);
+    const explicitPhase = normalizeOrganizePhaseValue(src.organize_phase || src.organizePhase || src.phase);
+    const hasSplitAndOther = norm.allowSplit === true && (norm.allowRename === true || norm.allowMove === true);
+    // 複数オプション同時指定時はフェーズ未指定でもコード分割フェーズを優先する
+    const resolvedPhase = explicitPhase
+      || (hasSplitAndOther ? 'split' : (norm.allowSplit === true ? 'split' : (norm.allowSplit === false && (norm.allowRename === true || norm.allowMove === true) ? 'other' : null)));
     const payload = {};
-    if (typeof norm.allowSplit === 'boolean') payload.allow_split = norm.allowSplit;
-    if (typeof norm.allowRename === 'boolean') payload.allow_rename = norm.allowRename;
-    if (typeof norm.allowMove === 'boolean') payload.allow_move = norm.allowMove;
-    if (typeof norm.allowSplit === 'boolean' && typeof norm.allowRename === 'boolean' && typeof norm.allowMove === 'boolean') {
-      payload.organize_options = {
-        allow_split: norm.allowSplit,
-        allow_rename: norm.allowRename,
-        allow_move: norm.allowMove,
-      };
+    if (resolvedPhase) {
+      payload.organize_phase = resolvedPhase;
     }
-    if (typeof norm.allowReorg === 'boolean') {
-      payload.allow_reorganize = norm.allowReorg;
-    } else if (payload.organize_options) {
-      payload.allow_reorganize = Boolean(norm.allowRename || norm.allowMove);
-    } else if (typeof bindingState !== 'undefined' && bindingState && typeof bindingState.allowReorganize === 'boolean') {
-      payload.allow_reorganize = bindingState.allowReorganize;
+    if (explicitPhase || hasSplitAndOther) {
+      const phaseOpts = resolvePhaseOrganizeOptions(norm, resolvedPhase);
+      payload.allow_split = phaseOpts.allow_split;
+      payload.allow_rename = phaseOpts.allow_rename;
+      payload.allow_move = phaseOpts.allow_move;
+      payload.organize_options = phaseOpts;
+      payload.allow_reorganize = Boolean(phaseOpts.allow_rename || phaseOpts.allow_move);
+    } else {
+      if (typeof norm.allowSplit === 'boolean') payload.allow_split = norm.allowSplit;
+      if (typeof norm.allowRename === 'boolean') payload.allow_rename = norm.allowRename;
+      if (typeof norm.allowMove === 'boolean') payload.allow_move = norm.allowMove;
+      if (typeof norm.allowSplit === 'boolean' && typeof norm.allowRename === 'boolean' && typeof norm.allowMove === 'boolean') {
+        payload.organize_options = {
+          allow_split: norm.allowSplit,
+          allow_rename: norm.allowRename,
+          allow_move: norm.allowMove,
+        };
+      }
+      if (typeof norm.allowReorg === 'boolean') {
+        payload.allow_reorganize = norm.allowReorg;
+      } else if (payload.organize_options) {
+        payload.allow_reorganize = Boolean(norm.allowRename || norm.allowMove);
+      } else if (typeof bindingState !== 'undefined' && bindingState && typeof bindingState.allowReorganize === 'boolean') {
+        payload.allow_reorganize = bindingState.allowReorganize;
+      }
     }
     const targetFile = src.target_file || src.targetFile;
     if (typeof targetFile === 'string' && targetFile.trim()) {
@@ -93,8 +169,21 @@
       allow_rename: Boolean(splitState.allowRename),
       allow_move: Boolean(splitState.allowMove),
     };
+    const phaseSequence = Array.isArray(splitState.organizePhases) && splitState.organizePhases.length
+      ? splitState.organizePhases
+      : buildAutoOrganizePhaseSequence(rawOrgOpts);
+    const currentPhase = normalizeOrganizePhaseValue(splitState.organizePhase)
+      || (phaseSequence.length ? phaseSequence[0] : null);
+    const phaseOrgOpts = currentPhase
+      ? resolvePhaseOrganizeOptions(rawOrgOpts, currentPhase)
+      : rawOrgOpts;
+    const phaseLabel = getAutoOrganizePhaseLabel(currentPhase);
+    const stepPrefix = phaseSequence.length > 1
+      ? ('自動整理[' + phaseLabel + ']')
+      : (currentPhase === 'split' ? 'コード分割' : '自動整理');
     const reqPayload = buildAutoOrganizePromptRequestPayload({
-      organize_options: rawOrgOpts,
+      organize_options: phaseOrgOpts,
+      organize_phase: currentPhase || undefined,
       target_file: targetFile,
       selected_files: selectedFiles,
       file_index: fileIndex + 1,
@@ -112,8 +201,8 @@
       const trackId = typeof beginTrackedCommand === 'function'
         ? beginTrackedCommand({
             kind: 'organize_file_prompt',
-            label: '自動整理 (' + (fileIndex + 1) + '/' + totalFiles + ')',
-            detail: targetFile + ' の整理プロンプトを生成しています',
+            label: stepPrefix + ' (' + (fileIndex + 1) + '/' + totalFiles + ')',
+            detail: targetFile + ' の' + phaseLabel + 'プロンプトを生成しています',
           })
         : 0;
       try {
@@ -149,9 +238,9 @@
           if (typeof syncAutoSplitUiState === 'function') syncAutoSplitUiState();
           const started = pasteSplitTextAndAutoRun(
             data.combined_text,
-            'ORGANIZE_FILE::' + fileIndex + '::' + targetFile + '::' + Date.now(),
+            'ORGANIZE_FILE::' + (currentPhase || 'default') + '::' + fileIndex + '::' + targetFile + '::' + Date.now(),
             {
-              modeLabel: '自動整理 (' + (fileIndex + 1) + '/' + totalFiles + ')',
+              modeLabel: stepPrefix + ' (' + (fileIndex + 1) + '/' + totalFiles + ')',
               replaceExisting: true,
               isEmptyChat: true,
               resetConsecutiveCounter: fileIndex === 0,
@@ -164,7 +253,7 @@
                     notifyAutoSplitError('aiskel 自動整理エラー', msg, msg);
                   }
                 } else {
-                  showToast('aiskel 自動整理 (' + (fileIndex + 1) + '/' + totalFiles + '): ' + targetFile + ' を送信しました', false);
+                  showToast('aiskel ' + stepPrefix + ' (' + (fileIndex + 1) + '/' + totalFiles + '): ' + targetFile + ' を送信しました', false);
                 }
                 finish(ok, msg);
               },
@@ -203,8 +292,8 @@
     const trackId = typeof beginTrackedCommand === 'function'
       ? beginTrackedCommand({
           kind: 'organize_file_handoff',
-          label: '自動整理 (' + (fileIndex + 1) + '/' + totalFiles + ')',
-          detail: targetFile + ' の次タブ引き継ぎを準備しています',
+          label: stepPrefix + ' (' + (fileIndex + 1) + '/' + totalFiles + ')',
+          detail: targetFile + ' の' + phaseLabel + '次タブ引き継ぎを準備しています',
         })
       : 0;
     try {
@@ -230,7 +319,7 @@
           return;
         }
         if (typeof refreshBindingStatus === 'function') refreshBindingStatus();
-        showToast('aiskel 自動整理 (' + (fileIndex + 1) + '/' + totalFiles + '): ' + targetFile + ' を新タブで開始します', false);
+        showToast('aiskel ' + stepPrefix + ' (' + (fileIndex + 1) + '/' + totalFiles + '): ' + targetFile + ' を新タブで開始します', false);
         finish(true, '');
       });
     } catch (err) {
@@ -298,12 +387,13 @@
       return;
     }
     const reqPayload = buildAutoOrganizePromptRequestPayload(opts);
+    const reqPhaseLabel = getAutoOrganizePhaseLabel(reqPayload.organize_phase);
     autoOrganizePromptInFlight = true;
     const trackId = typeof beginTrackedCommand === 'function'
       ? beginTrackedCommand({
           kind: 'auto_organize_prompt',
-          label: '自動整理プロンプト生成 (aiskel)',
-          detail: 'オプションに応じた整理プロンプトを準備しています',
+          label: reqPhaseLabel + 'プロンプト生成 (aiskel)',
+          detail: 'オプションに応じた' + reqPhaseLabel + 'プロンプトを準備しています',
         })
       : 0;
     try {

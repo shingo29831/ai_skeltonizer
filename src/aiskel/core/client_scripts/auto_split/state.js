@@ -230,14 +230,29 @@
     const target = splitState.files[splitState.currentIndex];
     const currentAllowReorg = resolveCurrentAllowReorganize(splitState);
     const attachOrganizeOptions = (payload) => {
+      const normalizedPhase = typeof normalizeOrganizePhaseValue === 'function'
+        ? normalizeOrganizePhaseValue(splitState.organizePhase)
+        : (typeof splitState.organizePhase === 'string' && splitState.organizePhase.trim() ? splitState.organizePhase.trim().toLowerCase() : null);
+      if (normalizedPhase) {
+        payload.organize_phase = normalizedPhase;
+      }
       if (splitState.organizeOptions && typeof splitState.organizeOptions === 'object') {
-        payload.organize_options = Object.assign({}, splitState.organizeOptions);
-      }
-      if (typeof splitState.allowSplit === 'boolean') {
-        payload.allow_split = splitState.allowSplit;
-      }
-      if (typeof splitState.allowMove === 'boolean') {
-        payload.allow_move = splitState.allowMove;
+        // フェーズ指定時は全オプションではなく現在フェーズ特化オプションを送信する
+        const resolvedOpts = (normalizedPhase && typeof resolvePhaseOrganizeOptions === 'function')
+          ? resolvePhaseOrganizeOptions(splitState.organizeOptions, normalizedPhase)
+          : Object.assign({}, splitState.organizeOptions);
+        payload.organize_options = resolvedOpts;
+        payload.allow_split = Boolean(resolvedOpts.allow_split);
+        payload.allow_rename = Boolean(resolvedOpts.allow_rename);
+        payload.allow_move = Boolean(resolvedOpts.allow_move);
+        payload.allow_reorganize = Boolean(resolvedOpts.allow_rename || resolvedOpts.allow_move);
+      } else {
+        if (typeof splitState.allowSplit === 'boolean') {
+          payload.allow_split = splitState.allowSplit;
+        }
+        if (typeof splitState.allowMove === 'boolean') {
+          payload.allow_move = splitState.allowMove;
+        }
       }
       return payload;
     };

@@ -4,6 +4,182 @@
       const files = Array.isArray(splitState.files) ? splitState.files : [];
       const nextIndex = Math.max(0, Math.floor(Number(splitState.currentIndex || 0))) + 1;
       if (nextIndex >= files.length) {
+        const fullOpts = splitState.organizeOptions || {
+          allow_split: Boolean(splitState.allowSplit),
+          allow_rename: Boolean(splitState.allowRename),
+          allow_move: Boolean(splitState.allowMove),
+        };
+        const nextPhase = typeof resolveNextAutoOrganizePhase === 'function'
+          ? resolveNextAutoOrganizePhase(fullOpts, splitState.organizePhase)
+          : null;
+        if (nextPhase) {
+          const nextPhaseOpts = typeof resolvePhaseOrganizeOptions === 'function'
+            ? resolvePhaseOrganizeOptions(fullOpts, nextPhase)
+            : { allow_split: false, allow_rename: Boolean(fullOpts.allow_rename), allow_move: Boolean(fullOpts.allow_move) };
+          const nextPhaseLabel = typeof getAutoOrganizePhaseLabel === 'function'
+            ? getAutoOrganizePhaseLabel(nextPhase)
+            : 'その他整理';
+          if (splitState.organizeOtherTargetKind === 'dirs') {
+            if (!hasBindingTransport || typeof bindingTransport.getOrganizeTargets !== 'function') {
+              clearAutoSplitState();
+              syncAutoSplitUiState();
+              if (typeof reportBridgeError === 'function') {
+                reportBridgeError('aiskel 自動整理停止', '次フェーズの階層整理対象取得機能が利用できません');
+              }
+              return;
+            }
+            autoSplitAdvanceInFlight = true;
+            const trackId = typeof beginTrackedCommand === 'function'
+              ? beginTrackedCommand({
+                  kind: 'organize_targets',
+                  label: nextPhaseLabel + 'フェーズ準備中',
+                  detail: 'コード分割完了後の整理対象ディレクトリをスキャンしています',
+                })
+              : 0;
+            const hasSelectedDirs = Array.isArray(splitState.selectedDirs) && splitState.selectedDirs.length > 0;
+            const handlePhaseDirTargets = (res) => {
+              if (trackId && typeof endTrackedCommand === 'function') endTrackedCommand(trackId);
+              if (!isMonitoringActive()) {
+                autoSplitAdvanceInFlight = false;
+                clearAutoSplitState();
+                syncAutoSplitUiState();
+                notifyAutoSplitError('aiskel 自動整理停止', 'タブ監視が無効になったため次フェーズへの移行を中断しました');
+                return;
+              }
+              const activeNow = getActiveAutoSplitStateForCurrentProject();
+              if (!activeNow || activeNow.updatedAt !== splitState.updatedAt || !isOrganizeModeState(activeNow)) {
+                autoSplitAdvanceInFlight = false;
+                return;
+              }
+              const data = (res && res.data) || {};
+              if (!res || !res.connected || !data.ok) {
+                autoSplitAdvanceInFlight = false;
+                const errMsg = (data && data.message) || (res && res.error) || '次フェーズの整理対象取得に失敗しました';
+                clearAutoSplitState();
+                syncAutoSplitUiState();
+                notifyAutoSplitError('aiskel 自動整理エラー', errMsg, errMsg);
+                return;
+              }
+              const dirs = (Array.isArray(data.dirs) ? data.dirs : []).map((d) => ({
+                rel_path: String(d.rel_dir || ''),
+                file_count: Number(d.file_count || 0),
+                total_lines: Number(d.total_lines || 0),
+                total_chars: Number(d.total_chars || 0),
+              })).filter((d) => d.rel_path.length > 0);
+              if (!dirs.length) {
+                autoSplitAdvanceInFlight = false;
+                clearAutoSplitState();
+                syncAutoSplitUiState();
+                if (typeof clearErrorPanel === 'function') clearErrorPanel();
+                showToast('aiskel 自動整理: コード分割フェーズが完了し、その他整理対象は検出されませんでした！', false);
+                return;
+              }
+              const totalTargetFiles = dirs.reduce((acc, d) => acc + Number(d.file_count || 0), 0);
+              const nextDirState = Object.assign({}, splitState, {
+                organizeTargetKind: 'dirs',
+                organizePhase: nextPhase,
+                allowSplit: Boolean(nextPhaseOpts.allow_split),
+                allowRename: Boolean(nextPhaseOpts.allow_rename),
+                allowMove: Boolean(nextPhaseOpts.allow_move),
+                allowReorganize: Boolean(nextPhaseOpts.allow_rename || nextPhaseOpts.allow_move),
+                files: dirs,
+                currentIndex: 0,
+                batchIndexInDir: 1,
+                stagnationCount: 0,
+                completedDirs: [],
+                maxFiles: Number(data.max_files || splitState.maxFiles || 10),
+                totalTargetFiles,
+                applyRetryCount: 0,
+                updatedAt: Date.now(),
+              });
+              saveAutoSplitState(nextDirState);
+              syncAutoSplitUiState();
+              if (typeof clearErrorPanel === 'function') clearErrorPanel();
+              showToast('aiskel 自動整理: コード分割フェーズ完了 -> ' + nextPhaseLabel + 'フェーズ (' + dirs.length + '階層) へ切り替えます', false);
+              try {
+                dispatchCurrentSplitFile(
+                  nextDirState,
+                  {
+                    allowCurrentEmptyTab: false,
+                    prevApplyNotice: applyNotice || '',
+                    prevApplyIsError: Boolean(applyHasWarn),
+                  },
+                  (ok) => {
+                    autoSplitAdvanceInFlight = false;
+                    if (!ok) {
+                      clearAutoSplitState();
+                      syncAutoSplitUiState();
+                    }
+                  }
+                );
+              } catch (err) {
+                autoSplitAdvanceInFlight = false;
+                const errMsg = (err && err.message) ? String(err.message) : '次フェーズの開始に失敗しました';
+                clearAutoSplitState();
+                syncAutoSplitUiState();
+                notifyAutoSplitError('aiskel 自動整理引き継ぎエラー', errMsg, errMsg);
+              }
+            };
+            try {
+              if (hasSelectedDirs) {
+                bindingTransport.getOrganizeTargets({ selected_dirs: splitState.selectedDirs }, handlePhaseDirTargets);
+              } else {
+                bindingTransport.getOrganizeTargets(handlePhaseDirTargets);
+              }
+            } catch (err) {
+              if (trackId && typeof endTrackedCommand === 'function') endTrackedCommand(trackId);
+              autoSplitAdvanceInFlight = false;
+              const errMsg = (err && err.message) ? String(err.message) : '次フェーズの整理対象取得に失敗しました';
+              clearAutoSplitState();
+              syncAutoSplitUiState();
+              notifyAutoSplitError('aiskel 自動整理エラー', errMsg, errMsg);
+            }
+            return;
+          }
+          const phaseFiles = Array.isArray(splitState.originalSelectedFiles) && splitState.originalSelectedFiles.length
+            ? splitState.originalSelectedFiles.map((relPath) => ({ rel_path: String(relPath || '').trim() })).filter((f) => f.rel_path.length > 0)
+            : files;
+          autoSplitAdvanceInFlight = true;
+          const nextPhaseState = Object.assign({}, splitState, {
+            organizePhase: nextPhase,
+            allowSplit: Boolean(nextPhaseOpts.allow_split),
+            allowRename: Boolean(nextPhaseOpts.allow_rename),
+            allowMove: Boolean(nextPhaseOpts.allow_move),
+            allowReorganize: Boolean(nextPhaseOpts.allow_rename || nextPhaseOpts.allow_move),
+            files: phaseFiles,
+            currentIndex: 0,
+            applyRetryCount: 0,
+            updatedAt: Date.now(),
+          });
+          saveAutoSplitState(nextPhaseState);
+          syncAutoSplitUiState();
+          if (typeof clearErrorPanel === 'function') clearErrorPanel();
+          showToast('aiskel 自動整理: コード分割フェーズ完了 -> ' + nextPhaseLabel + 'フェーズへ切り替えます', false);
+          try {
+            dispatchCurrentOrganizeFile(
+              nextPhaseState,
+              {
+                allowCurrentEmptyTab: false,
+                prevApplyNotice: applyNotice || '',
+                prevApplyIsError: Boolean(applyHasWarn),
+              },
+              (ok) => {
+                autoSplitAdvanceInFlight = false;
+                if (!ok) {
+                  clearAutoSplitState();
+                  syncAutoSplitUiState();
+                }
+              }
+            );
+          } catch (err) {
+            autoSplitAdvanceInFlight = false;
+            const errMsg = (err && err.message) ? String(err.message) : '次フェーズの自動整理開始に失敗しました';
+            clearAutoSplitState();
+            syncAutoSplitUiState();
+            notifyAutoSplitError('aiskel 自動整理引き継ぎエラー', errMsg, errMsg);
+          }
+          return;
+        }
         clearAutoSplitState();
         syncAutoSplitUiState();
         if (typeof clearErrorPanel === 'function') clearErrorPanel();
@@ -168,6 +344,59 @@
 
       let remainingDirs = latestDirs.filter((d) => !nextCompletedDirs.includes(d.rel_path));
       if (!remainingDirs.length) {
+        const nextDirPhase = (splitState.organizeOptions && typeof resolveNextAutoOrganizePhase === 'function')
+          ? resolveNextAutoOrganizePhase(splitState.organizeOptions, splitState.organizePhase)
+          : null;
+        if (nextDirPhase && latestDirs.length) {
+          const nextPhaseOpts = typeof resolvePhaseOrganizeOptions === 'function'
+            ? resolvePhaseOrganizeOptions(splitState.organizeOptions, nextDirPhase)
+            : { allow_split: false, allow_rename: Boolean(splitState.organizeOptions.allow_rename), allow_move: Boolean(splitState.organizeOptions.allow_move) };
+          const totalTargetFiles = latestDirs.reduce((acc, d) => acc + Number(d.file_count || 0), 0);
+          const nextPhaseDirState = Object.assign({}, splitState, {
+            organizePhase: nextDirPhase,
+            allowSplit: Boolean(nextPhaseOpts.allow_split),
+            allowRename: Boolean(nextPhaseOpts.allow_rename),
+            allowMove: Boolean(nextPhaseOpts.allow_move),
+            allowReorganize: Boolean(nextPhaseOpts.allow_rename || nextPhaseOpts.allow_move),
+            files: latestDirs,
+            currentIndex: 0,
+            batchIndexInDir: 1,
+            stagnationCount: 0,
+            completedDirs: [],
+            maxFiles: Number(data.max_files || splitState.maxFiles || 10),
+            totalTargetFiles,
+            applyRetryCount: 0,
+            updatedAt: Date.now(),
+          });
+          saveAutoSplitState(nextPhaseDirState);
+          syncAutoSplitUiState();
+          if (typeof clearErrorPanel === 'function') clearErrorPanel();
+          showToast('aiskel 自動整理: コード分割フェーズ完了 -> その他整理フェーズへ切り替えます', false);
+          try {
+            dispatchCurrentSplitFile(
+              nextPhaseDirState,
+              {
+                allowCurrentEmptyTab: false,
+                prevApplyNotice: applyNotice || '',
+                prevApplyIsError: Boolean(applyHasWarn),
+              },
+              (ok) => {
+                autoSplitAdvanceInFlight = false;
+                if (!ok) {
+                  clearAutoSplitState();
+                  syncAutoSplitUiState();
+                }
+              }
+            );
+          } catch (err) {
+            autoSplitAdvanceInFlight = false;
+            const errMsg = (err && err.message) ? String(err.message) : '次フェーズの引き継ぎ開始に失敗しました';
+            clearAutoSplitState();
+            syncAutoSplitUiState();
+            notifyAutoSplitError('aiskel 階層整理引き継ぎエラー', errMsg, errMsg);
+          }
+          return;
+        }
         autoSplitAdvanceInFlight = false;
         clearAutoSplitState();
         syncAutoSplitUiState();

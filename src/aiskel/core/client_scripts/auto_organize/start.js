@@ -78,6 +78,18 @@
       if (typeof done === 'function') done();
       return;
     }
+    const fullOrganizeOptions = {
+      allow_split: effAllowSplit,
+      allow_rename: effAllowRename,
+      allow_move: effAllowMove,
+    };
+    const phaseSequence = typeof buildAutoOrganizePhaseSequence === 'function'
+      ? buildAutoOrganizePhaseSequence(fullOrganizeOptions)
+      : (effAllowSplit ? (effAllowRename || effAllowMove ? ['split', 'other'] : ['split']) : (effAllowRename || effAllowMove ? ['other'] : []));
+    const initialPhase = phaseSequence.length ? phaseSequence[0] : null;
+    const initialPhaseOpts = (initialPhase && typeof resolvePhaseOrganizeOptions === 'function')
+      ? resolvePhaseOrganizeOptions(fullOrganizeOptions, initialPhase)
+      : fullOrganizeOptions;
     if (hasSelectedFiles) {
       if (!selectedFiles.length) {
         showToast('実行対象のファイルが1件も選択されていません', true);
@@ -86,24 +98,23 @@
       }
       autoSplitStartInFlight = true;
       const mappedFiles = selectedFiles.map((relPath) => ({ rel_path: relPath }));
-      const organizeOptions = {
-        allow_split: effAllowSplit,
-        allow_rename: effAllowRename,
-        allow_move: effAllowMove,
-      };
       const nextState = {
         version: 1,
         mode: 'organize',
         organizeTargetKind: 'files',
-        allowReorganize: Boolean(effAllowRename || effAllowMove),
-        allowRename: effAllowRename,
-        allowSplit: effAllowSplit,
-        allowMove: effAllowMove,
-        organizeOptions,
+        organizeOtherTargetKind: 'files',
+        organizePhase: initialPhase,
+        organizePhases: phaseSequence.slice(),
+        allowReorganize: Boolean(initialPhaseOpts.allow_rename || initialPhaseOpts.allow_move),
+        allowRename: Boolean(initialPhaseOpts.allow_rename),
+        allowSplit: Boolean(initialPhaseOpts.allow_split),
+        allowMove: Boolean(initialPhaseOpts.allow_move),
+        organizeOptions: fullOrganizeOptions,
         projectRoot: String((bindingState && bindingState.projectRoot) || ''),
         active: true,
         files: mappedFiles,
         selectedFiles: selectedFiles.slice(),
+        originalSelectedFiles: selectedFiles.slice(),
         selectedDirs: null,
         currentIndex: 0,
         batchIndexInDir: 1,
@@ -116,7 +127,11 @@
       };
       saveAutoSplitState(nextState);
       syncAutoSplitUiState();
-      showToast('自動整理を開始します: 選択ファイル ' + mappedFiles.length + '件を1ファイルずつ処理します', false);
+      if (phaseSequence.length > 1) {
+        showToast('自動整理を開始します: まずコード分割フェーズから選択ファイル ' + mappedFiles.length + '件を処理し、完了後にその他整理へ進みます', false);
+      } else {
+        showToast('自動整理を開始します: 選択ファイル ' + mappedFiles.length + '件を1ファイルずつ処理します', false);
+      }
       dispatchCurrentOrganizeFile(nextState, { allowCurrentEmptyTab: true }, (ok) => {
         if (!ok) {
           clearAutoSplitState();
@@ -205,16 +220,21 @@
           total_lines: Number(d.total_lines || 0),
           total_chars: Number(d.total_chars || 0),
         }));
+        const dirPhase = hasExplicitOptions ? (effAllowRename || effAllowMove ? 'other' : initialPhase) : 'other';
+        const dirPhaseOpts = hasExplicitOptions
+          ? (typeof resolvePhaseOrganizeOptions === 'function' ? resolvePhaseOrganizeOptions(fullOrganizeOptions, dirPhase) : fullOrganizeOptions)
+          : null;
         const nextState = {
           version: 1,
           mode: 'organize',
-          allowReorganize: hasExplicitOptions ? Boolean(effAllowRename || effAllowMove) : true,
-          allowRename,
-          allowSplit: hasExplicitOptions ? effAllowSplit : undefined,
-          allowMove: hasExplicitOptions ? effAllowMove : undefined,
-          organizeOptions: hasExplicitOptions
-            ? { allow_split: effAllowSplit, allow_rename: effAllowRename, allow_move: effAllowMove }
-            : undefined,
+          organizeTargetKind: 'dirs',
+          organizePhase: hasExplicitOptions ? dirPhase : undefined,
+          organizePhases: hasExplicitOptions ? phaseSequence.slice() : undefined,
+          allowReorganize: hasExplicitOptions ? Boolean(dirPhaseOpts.allow_rename || dirPhaseOpts.allow_move) : true,
+          allowRename: hasExplicitOptions ? Boolean(dirPhaseOpts.allow_rename) : allowRename,
+          allowSplit: hasExplicitOptions ? Boolean(dirPhaseOpts.allow_split) : undefined,
+          allowMove: hasExplicitOptions ? Boolean(dirPhaseOpts.allow_move) : undefined,
+          organizeOptions: hasExplicitOptions ? fullOrganizeOptions : undefined,
           projectRoot: String(data.project_root || bindingState.projectRoot || ''),
           active: true,
           files: mappedFiles,
@@ -250,9 +270,125 @@
         finish();
       }
     };
+    const matchesSelectedDirs = (relPath) => {
+      if (!hasSelectedDirs) return true;
+      const normPath = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+      for (let i = 0; i < selectedDirs.length; i += 1) {
+        const dir = String(selectedDirs[i] || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+        if (!dir || dir === '.') return true;
+        if (normPath === dir || normPath.startsWith(dir + '/')) return true;
+      }
+      return false;
+    };
+    const beginSplitPhaseScan = () => {
+      const canDispatchFile = (hasBindingTransport && typeof bindingTransport.getOrganizeFilePrompt === 'function')
+        || (typeof hasHandoffTransport !== 'undefined' && hasHandoffTransport && typeof handoffTransport.createOrganizeFileHandoff === 'function')
+        || (hasBindingTransport && typeof bindingTransport.requestOrganizeFileHandoff === 'function');
+      if (!hasBindingTransport || typeof bindingTransport.getBloatTargets !== 'function' || !canDispatchFile) {
+        beginOrganizeScan(Boolean(effAllowRename || effAllowMove));
+        return;
+      }
+      const trackId = typeof beginTrackedCommand === 'function'
+        ? beginTrackedCommand({
+            kind: 'bloat_targets',
+            label: 'コード分割対象スキャン中',
+            detail: '未分析かつ文字数制限超過のファイルを降順で取得しています',
+          })
+        : 0;
+      const handleSplitTargetsResponse = (res) => {
+        if (trackId && typeof endTrackedCommand === 'function') endTrackedCommand(trackId);
+        if (!isMonitoringActive()) {
+          finish();
+          return;
+        }
+        const data = (res && res.data) || {};
+        if (!res || !res.reachable) {
+          showToast('VSCodeブリッジへ接続できませんでした', true);
+          finish();
+          return;
+        }
+        if (!res.connected || !data.ok) {
+          const errMsg = (data && data.message) || res.error || ('HTTP ' + (res.status || '?'));
+          showToast('コード分割対象取得エラー: ' + errMsg, true);
+          finish();
+          return;
+        }
+        const files = Array.isArray(data.files) ? data.files : [];
+        const splitFiles = files
+          .map((f) => ({
+            rel_path: String((f && typeof f === 'object' ? f.rel_path : f) || '').trim(),
+            lines: Number((f && f.lines) || 0),
+            chars: Number((f && f.chars) || 0),
+          }))
+          .filter((f) => f.rel_path.length > 0 && matchesSelectedDirs(f.rel_path));
+        if (!splitFiles.length) {
+          if (effAllowRename || effAllowMove) {
+            showToast('コード分割対象ファイルは0件のため、その他整理フェーズへ進みます', false);
+            beginOrganizeScan(true);
+            return;
+          }
+          clearAutoSplitState();
+          syncAutoSplitUiState();
+          showToast('自動整理(コード分割): 未分析の分割対象ファイルは検出されませんでした', false);
+          finish();
+          return;
+        }
+        const nextState = {
+          version: 1,
+          mode: 'organize',
+          organizeTargetKind: 'files',
+          organizeOtherTargetKind: 'dirs',
+          organizePhase: 'split',
+          organizePhases: phaseSequence.slice(),
+          allowReorganize: false,
+          allowRename: false,
+          allowSplit: true,
+          allowMove: false,
+          organizeOptions: fullOrganizeOptions,
+          projectRoot: String(data.project_root || bindingState.projectRoot || ''),
+          active: true,
+          files: splitFiles,
+          selectedFiles: splitFiles.map((f) => f.rel_path),
+          selectedDirs: hasSelectedDirs ? selectedDirs.slice() : null,
+          currentIndex: 0,
+          batchIndexInDir: 1,
+          stagnationCount: 0,
+          completedDirs: [],
+          maxFiles: splitFiles.length,
+          totalTargetFiles: splitFiles.length,
+          applyRetryCount: 0,
+          updatedAt: Date.now(),
+        };
+        saveAutoSplitState(nextState);
+        syncAutoSplitUiState();
+        if (phaseSequence.length > 1) {
+          showToast('自動整理を開始します: 先にコード分割フェーズ (' + splitFiles.length + '件) を実行し、完了後にその他整理へ進みます', false);
+        } else {
+          showToast('自動整理(コード分割)を開始します: 対象 ' + splitFiles.length + '件を降順に処理します', false);
+        }
+        dispatchCurrentOrganizeFile(nextState, { allowCurrentEmptyTab: true }, (ok) => {
+          if (!ok) {
+            clearAutoSplitState();
+            syncAutoSplitUiState();
+          }
+          finish();
+        });
+      };
+      try {
+        bindingTransport.getBloatTargets(handleSplitTargetsResponse);
+      } catch (err) {
+        if (trackId && typeof endTrackedCommand === 'function') endTrackedCommand(trackId);
+        notifyAutoSplitError('aiskel コード分割エラー', (err && err.message) ? String(err.message) : 'コード分割対象の取得に失敗しました');
+        finish();
+      }
+    };
     try {
       if (hasExplicitOptions) {
-        beginOrganizeScan(Boolean(effAllowRename || effAllowMove));
+        if (initialPhase === 'split') {
+          beginSplitPhaseScan();
+        } else {
+          beginOrganizeScan(Boolean(effAllowRename || effAllowMove));
+        }
       } else if (typeof bindingState.allowReorganize === 'boolean') {
         beginOrganizeScan(bindingState.allowReorganize);
       } else if (typeof bindingTransport.getAllowReorganize === 'function') {
