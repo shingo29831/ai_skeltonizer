@@ -4,7 +4,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..config import load_organize_config_from_meta
-from ..prompt_constraints import extract_organize_options_from_mapping
+from ..prompt_constraints import (
+    extract_organize_options_from_mapping,
+    load_split_target_info_from_meta,
+)
 from .aistudio_auto_split import _parse_positive_int
 from .aistudio_bridge_types import (
     DEFAULT_ALLOW_REORGANIZE,
@@ -13,8 +16,12 @@ from .aistudio_bridge_types import (
     extract_target_selection_filter,
     normalize_target_rel_path,
 )
-from .bloat_detector import count_file_metrics, is_path_excluded
+from .bloat_detector import (
+    count_file_metrics,
+    is_path_excluded,
+)
 from .scanner import get_target_files
+from .summary_cache import SummaryCacheStore
 
 _META_DIR_NAMES = {"ai_meta", ".ai_meta"}
 
@@ -111,6 +118,9 @@ class OrganizeFileInfo:
     rel_path: str
     lines: int
     chars: int
+    exceeds_lines: bool = False
+    exceeds_chars: bool = False
+    split_analyzed: bool = False
 
 @dataclass
 class OrganizeFileQueue:
@@ -191,16 +201,35 @@ def collect_organize_candidate_files(
     project_root: Path,
     output_dir: Optional[Path] = None,
     selected_files: Optional[Sequence[str]] = None,
+    *,
+    exclude_split_analyzed: bool = False,
+    only_exceeds_chars: bool = False,
+    sort_by_chars_desc: bool = False,
 ) -> List[OrganizeFileInfo]:
-    """プロジェクト内の自動整理候補ファイル一覧を相対パス順（選択指定時は指定順）で返す。"""
+    """プロジェクト内の自動整理候補ファイル一覧を返す（条件指定時は未分析フィルタ・文字数降順を適用）。"""
     resolved_root = project_root.resolve()
     _, meta_excludes = load_organize_config_from_meta(resolved_root, output_dir)
     if selected_files is not None and len(selected_files) == 0:
         return []
 
+    split_policy = load_split_target_info_from_meta(
+        resolved_root,
+        output_dir=output_dir,
+        target_files=[],
+        respect_write_policy=True,
+    )
+    # 通常の整理候補一覧の後方互換を保つため、分割フィルタ有効時のみ分割除外パスを合算
+    combined_excludes = (
+        set(meta_excludes) | set(split_policy.exclude_paths)
+        if (exclude_split_analyzed or only_exceeds_chars)
+        else set(meta_excludes)
+    )
+    cache_store = SummaryCacheStore(resolved_root, output_dir=output_dir)
+    cache_data = cache_store.load()
+
     by_rel: Dict[str, OrganizeFileInfo] = {}
     for file_path in get_target_files(resolved_root):
-        if is_path_excluded(file_path, resolved_root, meta_excludes):
+        if is_path_excluded(file_path, resolved_root, combined_excludes):
             continue
         try:
             rel_posix = file_path.relative_to(resolved_root).as_posix()
@@ -208,19 +237,36 @@ def collect_organize_candidate_files(
             continue
         if is_non_organizable_file(rel_posix):
             continue
+        split_analyzed = cache_store.is_split_analyzed(
+            file_path, data=cache_data, verify_hash=True
+        )
+        if exclude_split_analyzed and split_analyzed:
+            continue
         metrics = count_file_metrics(file_path)
         if metrics is None:
             continue
         lines, chars = metrics
+        exceeds_lines = lines >= split_policy.max_lines
+        exceeds_chars = chars >= split_policy.max_chars
+        if only_exceeds_chars and not exceeds_chars:
+            continue
         by_rel[rel_posix] = OrganizeFileInfo(
             path=file_path,
             rel_path=rel_posix,
             lines=lines,
             chars=chars,
+            exceeds_lines=exceeds_lines,
+            exceeds_chars=exceeds_chars,
+            split_analyzed=split_analyzed,
         )
 
     if selected_files is None:
-        return [by_rel[key] for key in sorted(by_rel.keys(), key=str.lower)]
+        items = list(by_rel.values())
+        if sort_by_chars_desc:
+            items.sort(key=lambda item: (-item.chars, -item.lines, item.rel_path.lower()))
+        else:
+            items.sort(key=lambda item: item.rel_path.lower())
+        return items
 
     ordered: List[OrganizeFileInfo] = []
     seen: Set[str] = set()
@@ -232,7 +278,34 @@ def collect_organize_candidate_files(
         if info is not None:
             seen.add(norm)
             ordered.append(info)
+    if sort_by_chars_desc:
+        ordered.sort(key=lambda item: (-item.chars, -item.lines, item.rel_path.lower()))
     return ordered
+
+def collect_organize_split_targets(
+    project_root: Path,
+    output_dir: Optional[Path] = None,
+    selected_files: Optional[Sequence[str]] = None,
+    *,
+    only_exceeds_chars: bool = True,
+) -> Tuple[List[OrganizeFileInfo], int, int]:
+    """自動整理のコード分割フェーズ向けに、未分析かつ文字数超過ファイルを文字数降順で返す。"""
+    resolved_root = project_root.resolve()
+    split_policy = load_split_target_info_from_meta(
+        resolved_root,
+        output_dir=output_dir,
+        target_files=[],
+        respect_write_policy=True,
+    )
+    targets = collect_organize_candidate_files(
+        resolved_root,
+        output_dir=output_dir,
+        selected_files=selected_files,
+        exclude_split_analyzed=True,
+        only_exceeds_chars=only_exceeds_chars,
+        sort_by_chars_desc=True,
+    )
+    return targets, split_policy.max_lines, split_policy.max_chars
 
 def format_organize_candidate_files_payload(
     project_root: Path,
@@ -250,6 +323,9 @@ def format_organize_candidate_files_payload(
                 "rel_path": item.rel_path,
                 "lines": item.lines,
                 "chars": item.chars,
+                "exceeds_lines": item.exceeds_lines,
+                "exceeds_chars": item.exceeds_chars,
+                "split_analyzed": item.split_analyzed,
             }
             for item in files
         ],
@@ -266,12 +342,18 @@ def build_organize_file_queue(
     output_dir: Optional[Path] = None,
     *,
     start_index: int = 0,
+    exclude_split_analyzed: bool = False,
+    only_exceeds_chars: bool = False,
+    sort_by_chars_desc: bool = False,
 ) -> OrganizeFileQueue:
     """選択されたファイル一覧から実在する対象のみを抽出した順次処理キューを生成する。"""
     candidates = collect_organize_candidate_files(
         project_root,
         output_dir=output_dir,
         selected_files=selected_files,
+        exclude_split_analyzed=exclude_split_analyzed,
+        only_exceeds_chars=only_exceeds_chars,
+        sort_by_chars_desc=sort_by_chars_desc,
     )
     rel_paths = tuple(item.rel_path for item in candidates)
     clamped_index = max(0, min(len(rel_paths), int(start_index)))

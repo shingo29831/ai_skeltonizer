@@ -8,6 +8,7 @@ from .scanner import (
     get_target_files,
     is_file_excluded_by_scanner,
 )
+from .summary_cache import SummaryCacheStore
 
 if TYPE_CHECKING:
     import pathspec
@@ -114,17 +115,32 @@ def scan_project_files(
     max_lines: int = DEFAULT_BLOAT_MAX_LINES,
     max_chars: int = DEFAULT_BLOAT_MAX_CHARS,
     exclude_paths: Optional[Set[str]] = None,
+    *,
+    output_dir: Optional[Path] = None,
+    exclude_split_analyzed: bool = False,
+    chars_only: bool = False,
+    sort_by_chars_desc: bool = False,
 ) -> Tuple[List[BloatFileInfo], List[BloatFileInfo]]:
     """プロジェクト内ファイルを走査し、(肥大化ファイル一覧, 全ファイル一覧) を返す"""
     if target_files is None:
         target_files = get_target_files(project_root)
 
     excludes = exclude_paths or set()
+    cache_store = (
+        SummaryCacheStore(project_root, output_dir=output_dir)
+        if exclude_split_analyzed
+        else None
+    )
+    cache_data = cache_store.load() if cache_store is not None else None
     bloated: List[BloatFileInfo] = []
     all_files: List[BloatFileInfo] = []
 
     for f in target_files:
         if is_path_excluded(f, project_root, excludes):
+            continue
+        if cache_store is not None and cache_store.is_split_analyzed(
+            f, data=cache_data, verify_hash=True
+        ):
             continue
 
         metrics = count_file_metrics(f)
@@ -150,13 +166,18 @@ def scan_project_files(
         )
         all_files.append(info)
 
-        if is_bloated_metrics(lines, chars, max_lines=max_lines, max_chars=max_chars):
+        is_target = exceeds_chars if chars_only else is_bloated_metrics(
+            lines, chars, max_lines=max_lines, max_chars=max_chars
+        )
+        if is_target:
             bloated.append(info)
 
-    # なぜ必要か: より重篤な肥大化ファイルから優先して分割対処させるため
-    bloated.sort(key=lambda x: (x.lines / max(max_lines, 1) + x.chars / max(max_chars, 1)), reverse=True)
+    if sort_by_chars_desc:
+        bloated.sort(key=lambda x: (-x.chars, -x.lines, x.rel_path.lower()))
+    else:
+        # なぜ必要か: より重篤な肥大化ファイルから優先して分割対処させるため
+        bloated.sort(key=lambda x: (x.lines / max(max_lines, 1) + x.chars / max(max_chars, 1)), reverse=True)
     return bloated, all_files
-
 
 def detect_bloated_files(
     project_root: Path,
@@ -164,6 +185,11 @@ def detect_bloated_files(
     max_lines: int = DEFAULT_BLOAT_MAX_LINES,
     max_chars: int = DEFAULT_BLOAT_MAX_CHARS,
     exclude_paths: Optional[Set[str]] = None,
+    *,
+    output_dir: Optional[Path] = None,
+    exclude_split_analyzed: bool = False,
+    chars_only: bool = False,
+    sort_by_chars_desc: bool = False,
 ) -> List[BloatFileInfo]:
     """設定値以上の行数または文字数を持つ肥大化ファイルを検出する"""
     bloated, _ = scan_project_files(
@@ -172,8 +198,35 @@ def detect_bloated_files(
         max_lines=max_lines,
         max_chars=max_chars,
         exclude_paths=exclude_paths,
+        output_dir=output_dir,
+        exclude_split_analyzed=exclude_split_analyzed,
+        chars_only=chars_only,
+        sort_by_chars_desc=sort_by_chars_desc,
     )
     return bloated
+
+def detect_unanalyzed_split_targets(
+    project_root: Path,
+    target_files: Optional[List[Path]] = None,
+    max_lines: int = DEFAULT_BLOAT_MAX_LINES,
+    max_chars: int = DEFAULT_BLOAT_MAX_CHARS,
+    exclude_paths: Optional[Set[str]] = None,
+    *,
+    output_dir: Optional[Path] = None,
+    chars_only: bool = True,
+) -> List[BloatFileInfo]:
+    """分割分析済みフラグが無く文字数制限を超えているファイルを文字数降順で返す。"""
+    return detect_bloated_files(
+        project_root=project_root,
+        target_files=target_files,
+        max_lines=max_lines,
+        max_chars=max_chars,
+        exclude_paths=exclude_paths,
+        output_dir=output_dir,
+        exclude_split_analyzed=True,
+        chars_only=chars_only,
+        sort_by_chars_desc=True,
+    )
 
 
 def get_largest_files(

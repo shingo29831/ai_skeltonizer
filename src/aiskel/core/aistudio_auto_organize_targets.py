@@ -24,6 +24,7 @@ from .aistudio_auto_organize_file_targets import (
     _is_meta_or_packaging_path,
     build_organize_file_queue,
     collect_organize_candidate_files,
+    collect_organize_split_targets,
     format_organize_candidate_files_payload,
     is_non_organizable_file,
     validate_organize_file_request,
