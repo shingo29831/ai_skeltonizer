@@ -83,6 +83,7 @@ def build_organize_low_token_guidance_section() -> str:
         [
             "=== 低トークン実行ルール（事前依存サマリ優先・過剰取得抑止） ===",
             "- 事前提供されたインポート関係マップ（import元・被参照元・参照シンボル行）および軽量アウトラインを最優先で利用し、原則そのまま直接パッチを生成すること。",
+            "- ファイル移動・リネーム（`移動:` / `名前変更:`）をパッチで行うと、Python / JS・TS の標準的なインポート参照はアプリ側で自動更新される。インポート修正目的だけで呼び出し元・参照元ファイルを大量に `aiskel c` で読み込まないこと（動的インポートや文字列パス参照など自動更新対象外が明確な箇所のみ必要最小限で確認すること）。",
             "- 複数ファイルの全文取得リクエスト（`aiskel c`）は原則避けること。インポート確認のみを目的とした全文取得は禁止する。",
             "- 追加確認が真に必要な場合でも、対象を最小ファイル数（目安1〜2ファイル）に絞るか、`aiskel refs` / `aiskel deps` / `aiskel outline` など軽量コマンドに限定すること。",
         ]
@@ -141,10 +142,10 @@ def build_organize_options_rules_and_format_section(options: OrganizeOptions) ->
     if options.allow_rename:
         enabled_labels.append("ファイル名変更")
         rule_lines.append(
-            "- 【ファイル名変更】責務が不明瞭なファイル名は役割を表す明確なファイル名へ変更し、プロジェクト内の関連import・参照を同一パッチ内で漏れなく更新すること。"
+            "- 【ファイル名変更】責務が不明瞭なファイル名は役割を表す明確なファイル名へ変更すること。Python / JS・TS の標準的なインポート参照はアプリ側で自動更新されるため、動的インポートや文字列パス参照など自動更新対象外が明確な箇所のみ必要最小限で更新すること。"
         )
         format_lines.append(
-            "- ファイル名変更時の出力形式: モードE（`名前変更: old/path/name.py -> old/path/new_name.py`）を使用し、参照更新はモードAで同一パッチ内に含めること。"
+            "- ファイル名変更時の出力形式: モードE（`名前変更: old/path/name.py -> old/path/new_name.py`）を使用する（標準importの自動更新対象外のみ必要最小限でモードAを併用すること）。"
         )
     else:
         prohibited_lines.append("- ファイル名変更（basenameの変更）は禁止。")
@@ -152,10 +153,10 @@ def build_organize_options_rules_and_format_section(options: OrganizeOptions) ->
     if options.allow_move:
         enabled_labels.append("階層変更")
         rule_lines.append(
-            "- 【階層変更】責務やレイヤーに応じて適切なサブディレクトリへ移動し、必要に応じて `__init__.py` の配置と関連import・参照の整合更新を同一パッチ内で行うこと。"
+            "- 【階層変更】責務やレイヤーに応じて適切なサブディレクトリへ移動し、必要に応じて `__init__.py` を配置すること。Python / JS・TS の標準的なインポート参照はアプリ側で自動更新されるため、動的インポートや文字列パス参照など自動更新対象外が明確な箇所のみ必要最小限で更新すること。"
         )
         format_lines.append(
-            "- 階層変更時の出力形式: モードE（`移動: old/dir/file.py -> new/dir/file.py`）を使用し、移動後の内容修正が必要な場合は直後に移動先パスの置換ブロックを記述すること。"
+            "- 階層変更時の出力形式: モードE（`移動: old/dir/file.py -> new/dir/file.py`）を使用し、移動後の内容修正や自動更新対象外の参照修正が必要な場合のみ置換ブロックを記述すること。"
         )
     else:
         prohibited_lines.append("- 階層変更（別ディレクトリへの移動）は禁止。")
