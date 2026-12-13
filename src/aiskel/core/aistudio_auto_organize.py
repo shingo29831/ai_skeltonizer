@@ -1,4 +1,13 @@
 """Module: @role: 自動階層整理モード向けの過密ディレクトリ抽出・対象検証・リネーム制約検証・プロンプト統合の公開ファサードを提供する。"""
+from .aistudio_auto_organize_phases import (
+    build_organize_phase_sequence,
+    extract_organize_phase_from_payload,
+    extract_split_target_paths,
+    is_split_phase_active,
+    mark_split_analyzed_files,
+    record_split_analyzed_for_no_patch,
+    resolve_next_organize_phase,
+)
 from .aistudio_auto_organize_policy import (
     validate_patch_against_organize_options,
     validate_patch_against_rename_policy,
@@ -59,6 +68,13 @@ __all__ = [
     "ORGANIZE_PHASE_OTHER",
     "normalize_organize_phase",
     "resolve_phase_organize_options",
+    "build_organize_phase_sequence",
+    "resolve_next_organize_phase",
+    "extract_organize_phase_from_payload",
+    "is_split_phase_active",
+    "extract_split_target_paths",
+    "mark_split_analyzed_files",
+    "record_split_analyzed_for_no_patch",
     "build_split_single_responsibility_guidance_section",
     "build_organize_options_rules_and_format_section",
     "build_organize_combined_text",

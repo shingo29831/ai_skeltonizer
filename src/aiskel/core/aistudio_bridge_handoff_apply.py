@@ -2,10 +2,19 @@
 import sys
 from datetime import datetime
 from http import HTTPStatus
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from ..prompt_constraints import OrganizeOptions
 from .aistudio_auto_apply import AutoApplyOutcome, execute_auto_check_patch_detailed
+from .aistudio_auto_organize_phases import (
+    extract_organize_phase_from_payload,
+    extract_split_target_paths,
+    is_split_phase_active,
+    mark_split_analyzed_files,
+    record_split_analyzed_for_no_patch,
+    resolve_next_organize_phase,
+)
+from .aistudio_auto_organize_prompts import resolve_phase_organize_options
 from .aistudio_auto_version import (
     attach_auto_version_to_response,
     is_auto_version_enabled,
@@ -245,12 +254,24 @@ def run_terminal_auto_apply(
             phase=TaskCheckpointPhase.APPLYING.value,
             output_dir=bridge_output_dir,
         )
+    organize_phase = extract_organize_phase_from_payload(payload)
+    effective_organize_options = (
+        resolve_phase_organize_options(organize_options, organize_phase)
+        if organize_options is not None and organize_phase is not None
+        else organize_options
+    )
+    # フェーズ分離時は解決済みオプションの allow_rename を優先し制約上書きを防ぐ
+    effective_allow_rename = (
+        effective_organize_options.allow_rename
+        if (organize_phase is not None and effective_organize_options is not None)
+        else allow_rename
+    )
     try:
         policy_violation = validate_handoff_patch_policy(
             target_patch,
             bridge.project_root,
-            allow_rename=allow_rename,
-            organize_options=organize_options,
+            allow_rename=effective_allow_rename,
+            organize_options=effective_organize_options,
             config_infer_target=config_infer_target,
         )
     except Exception as e:
@@ -302,6 +323,7 @@ def run_terminal_auto_apply(
     next_task_info: Dict[str, object] = {}
     recovery_state: Optional[Dict[str, object]] = None
     auto_version_info: Optional[Dict[str, object]] = None
+    split_analyzed_files: List[str] = []
     if applied:
         if project_root is not None:
             record_checkpoint_applied_result(
@@ -318,6 +340,21 @@ def run_terminal_auto_apply(
             if hasattr(bridge._handoff_manager, "get_tab_mode")
             else None
         )
+        if project_root is not None and is_split_phase_active(
+            organize_options=organize_options,
+            organize_phase=organize_phase,
+            tab_mode=tab_mode,
+        ):
+            split_targets = extract_split_target_paths(payload, patch_text=target_patch)
+            if split_targets:
+                try:
+                    split_analyzed_files = mark_split_analyzed_files(
+                        project_root,
+                        split_targets,
+                        output_dir=bridge_output_dir,
+                    )
+                except Exception:
+                    split_analyzed_files = []
         if should_advance_discovery_task_for_tab(
             bridge,
             tab_id=req_tab_id,
@@ -480,6 +517,15 @@ def run_terminal_auto_apply(
         "apply_test_failed": apply_test_failed,
         "message": success_message if applied else apply_message,
     }
+    if organize_phase is not None:
+        resp_body["organize_phase"] = organize_phase
+        if organize_options is not None:
+            resp_body["next_organize_phase"] = resolve_next_organize_phase(
+                organize_options,
+                organize_phase,
+            )
+    if split_analyzed_files:
+        resp_body["split_analyzed_files"] = split_analyzed_files
     if next_task_info.get("advanced"):
         resp_body["next_task_handoff"] = True
         resp_body["handoff_id"] = next_task_info.get("handoff_id")

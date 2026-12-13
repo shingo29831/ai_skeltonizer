@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from ..prompt_constraints import OrganizeOptions
+from .aistudio_auto_organize_prompts import resolve_phase_organize_options
 from .patch.parser import parse_patch_chunks
 
 def _format_rel_or_abs(path: Path, resolved_root: Path) -> str:
@@ -59,6 +60,7 @@ def validate_patch_against_organize_options(
     allow_move: Optional[bool] = None,
     allow_split: Optional[bool] = None,
     organize_options: Optional[OrganizeOptions] = None,
+    phase: Optional[str] = None,
 ) -> Optional[Tuple[str, str]]:
     """ファイル名変更・階層移動ポリシーに対してパッチ内の移動・リネーム操作を検証する。"""
     if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
@@ -71,9 +73,14 @@ def validate_patch_against_organize_options(
         raise ValueError("allow_move を真偽値で指定してください")
 
     if organize_options is not None:
-        eff_split = allow_split if allow_split is not None else organize_options.allow_split
-        eff_rename = allow_rename if allow_rename is not None else organize_options.allow_rename
-        eff_move = allow_move if allow_move is not None else organize_options.allow_move
+        effective_options = (
+            resolve_phase_organize_options(organize_options, phase)
+            if phase is not None
+            else organize_options
+        )
+        eff_split = allow_split if allow_split is not None else effective_options.allow_split
+        eff_rename = allow_rename if allow_rename is not None else effective_options.allow_rename
+        eff_move = allow_move if allow_move is not None else effective_options.allow_move
         if not (eff_split or eff_rename or eff_move):
             return (
                 "自動整理オプション未選択エラー: 有効なオプションがありません",

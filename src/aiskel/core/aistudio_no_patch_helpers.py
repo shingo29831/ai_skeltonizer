@@ -281,13 +281,33 @@ def _handle_no_patch_completion_mode(
         tab_organize_opts=tab_organize_opts,
         payload=payload,
     ):
+        from ..prompt_constraints import OrganizeOptions
+        from .aistudio_auto_organize_phases import (
+            extract_organize_phase_from_payload,
+            record_split_analyzed_for_no_patch,
+            resolve_next_organize_phase,
+        )
+
         outcome_kind = "skipped" if effective_mode == "skip" else "no_change"
+        resolved_opts = tab_organize_opts if isinstance(tab_organize_opts, OrganizeOptions) else None
+        organize_phase = extract_organize_phase_from_payload(payload)
+        split_analyzed_files = (
+            record_split_analyzed_for_no_patch(
+                bridge,
+                payload=payload,
+                tab_mode=tab_mode,
+                organize_options=resolved_opts,
+                organize_phase=organize_phase,
+            )
+            if outcome_kind == "no_change"
+            else []
+        )
         timestamp = datetime.now().strftime("%H:%M:%S")
         print(
             f"\n[{timestamp}] ✅ 自動整理タスク1件を変更なし完了（{outcome_kind}）-> 次の対象へ継続可能",
             flush=True,
         )
-        return int(HTTPStatus.OK), {
+        resp_body: Dict[str, object] = {
             "ok": True,
             "action": "organize_task_completed",
             "skipped": False,
@@ -307,6 +327,16 @@ def _handle_no_patch_completion_mode(
                 else "変更不要のため自動整理タスク1件を完了しました（次の対象へ継続します）"
             ),
         }
+        if organize_phase is not None:
+            resp_body["organize_phase"] = organize_phase
+            if resolved_opts is not None:
+                resp_body["next_organize_phase"] = resolve_next_organize_phase(
+                    resolved_opts,
+                    organize_phase,
+                )
+        if split_analyzed_files:
+            resp_body["split_analyzed_files"] = split_analyzed_files
+        return int(HTTPStatus.OK), resp_body
     return int(HTTPStatus.OK), {
         "ok": True,
         "action": "no_op",
