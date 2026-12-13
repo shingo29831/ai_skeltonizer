@@ -18,6 +18,58 @@ from .organize_context_summary import (
 DEFAULT_ORGANIZE_DIR_CONTEXT_MAX_CHARS = 6000
 DEFAULT_ORGANIZE_FILE_CONTEXT_MAX_CHARS = 3500
 
+ORGANIZE_PHASE_SPLIT = "split"
+ORGANIZE_PHASE_OTHER = "other"
+_VALID_ORGANIZE_PHASES = {ORGANIZE_PHASE_SPLIT, ORGANIZE_PHASE_OTHER, "organize"}
+
+def normalize_organize_phase(phase: Optional[str]) -> Optional[str]:
+    """フェーズ指定文字列を 'split' / 'other' / None へ正規化する。"""
+    if phase is None:
+        return None
+    if not isinstance(phase, str):
+        raise ValueError("自動整理フェーズは文字列で指定してください")
+    normalized = phase.strip().lower()
+    if not normalized:
+        return None
+    if normalized not in _VALID_ORGANIZE_PHASES:
+        raise ValueError(f"未対応の自動整理フェーズです: {phase}")
+    if normalized == "organize":
+        return ORGANIZE_PHASE_OTHER
+    return normalized
+
+def resolve_phase_organize_options(
+    options: OrganizeOptions,
+    phase: Optional[str] = None,
+) -> OrganizeOptions:
+    """フェーズ指定に応じてコード分割とその他整理のオプションを分離して返す。"""
+    if not isinstance(options, OrganizeOptions):
+        raise ValueError("options を OrganizeOptions 型で指定してください")
+    normalized_phase = normalize_organize_phase(phase)
+    if normalized_phase is None:
+        return options
+    if normalized_phase == ORGANIZE_PHASE_SPLIT:
+        return OrganizeOptions(
+            allow_split=options.allow_split,
+            allow_rename=False,
+            allow_move=False,
+        )
+    return OrganizeOptions(
+        allow_split=False,
+        allow_rename=options.allow_rename,
+        allow_move=options.allow_move,
+    )
+
+def build_split_single_responsibility_guidance_section() -> str:
+    """コード分割フェーズ向けの単一責任（SRP）判定ルールセクションを返す。"""
+    return "\n".join(
+        [
+            "=== コード分割の単一責任（SRP）判定ルール ===",
+            "- 単一責任の原則（SRP）に沿っていない（複数の異なる責務・レイヤー・関心事が混在している）と判断された場合は、文字数や行数のしきい値を超えていなくても凝集度の高いモジュールへ分割すること。",
+            "- 分割時は元ファイルの公開インターフェース（再エクスポートまたは呼び出し元importの整合更新）を維持すること。",
+            "- 単一責任が保たれており分割不要と判断した場合は、無理に分割せずダミーパッチも出力せず `[AISKEL-NO-DEFECTS]` のみを出力すること。",
+        ]
+    )
+
 def _format_target_dir_files_section(rel_dir: str, direct_files: List[Tuple[str, int, int]]) -> str:
     prefix = "" if rel_dir == "." else f"{rel_dir}/"
     lines = [f"=== 整理対象ディレクトリ直下のファイル一覧 ({rel_dir}: {len(direct_files)} ファイル) ==="]
@@ -78,7 +130,7 @@ def build_organize_options_rules_and_format_section(options: OrganizeOptions) ->
     if options.allow_split:
         enabled_labels.append("コード分割")
         rule_lines.append(
-            "- 【コード分割】責務が肥大化・混在しているコードは凝集度の高いモジュールへ分割し、元ファイルの公開インターフェース（再エクスポートまたはimport更新）を維持すること。"
+            "- 【コード分割】単一責任の原則（SRP）に沿っていないと判断された場合は、文字数や行数をオーバーしていなくても凝集度の高いモジュールへ分割し、元ファイルの公開インターフェース（再エクスポートまたはimport更新）を維持すること。"
         )
         format_lines.append(
             "- コード分割時の出力形式: 新規ファイル作成はモードB（`ファイルパス: path/to/new_module.py` の直後に空の `<<<< ==== >>>>` ブロック）、元ファイルの更新・import調整はモードA（差分置換）で出力すること。"
@@ -211,6 +263,7 @@ def build_organize_combined_text(
     allow_move: Optional[bool] = None,
     organize_options: Optional[OrganizeOptions] = None,
     include_dependency_context: bool = True,
+    phase: Optional[str] = None,
 ) -> str:
     """対象ディレクトリ1件の階層整理指示プロンプト・最新要約バンドル・直下ファイル一覧を統合する。"""
     for name, val in (
@@ -254,6 +307,7 @@ def build_organize_combined_text(
             )
         )
     )
+    normalized_phase = normalize_organize_phase(phase)
     resolved_opts, resolved_split, resolved_move = _resolve_target_info_organize_options(
         target_info,
         organize_options=organize_options,
@@ -262,6 +316,15 @@ def build_organize_combined_text(
         allow_move=allow_move,
         allow_reorganize=resolved_allow_reorganize,
     )
+    if normalized_phase is not None:
+        if resolved_opts is None and normalized_phase == ORGANIZE_PHASE_SPLIT:
+            resolved_opts = OrganizeOptions(allow_split=True, allow_rename=False, allow_move=False)
+        elif resolved_opts is not None:
+            resolved_opts = resolve_phase_organize_options(resolved_opts, normalized_phase)
+        if resolved_opts is not None:
+            resolved_split = resolved_opts.allow_split
+            resolved_move = resolved_opts.allow_move
+            resolved_allow_reorganize = resolved_opts.allows_reorganize
     resolved_allow_rename = (
         resolved_opts.allow_rename
         if resolved_opts is not None
@@ -296,6 +359,9 @@ def build_organize_combined_text(
     if resolved_opts is not None and resolved_opts.any_enabled:
         options_section = build_organize_options_rules_and_format_section(resolved_opts)
         organize_prompt = f"{organize_prompt}\n\n{options_section}"
+        if resolved_opts.allow_split:
+            srp_section = build_split_single_responsibility_guidance_section()
+            organize_prompt = f"{organize_prompt}\n\n{srp_section}"
     low_token_section = build_organize_low_token_guidance_section()
     organize_prompt = f"{organize_prompt}\n\n{low_token_section}"
     prompt_and_summary = format_summary_prompt_text(organize_prompt, summary_text)
@@ -325,8 +391,10 @@ def build_organize_file_combined_text(
     allow_rename: Optional[bool] = None,
     allow_move: Optional[bool] = None,
     include_dependency_context: bool = True,
+    phase: Optional[str] = None,
 ) -> str:
     """選択された単一ファイルに対する自動整理指示・オプション別ルール/出力形式・要約・本文を統合する。"""
+    normalized_phase = normalize_organize_phase(phase)
     resolved_opts, _, _ = _resolve_target_info_organize_options(
         target_info,
         organize_options=organize_options,
@@ -335,6 +403,8 @@ def build_organize_file_combined_text(
         allow_move=allow_move,
         allow_reorganize=False,
     )
+    if resolved_opts is not None and normalized_phase is not None:
+        resolved_opts = resolve_phase_organize_options(resolved_opts, normalized_phase)
     if resolved_opts is None or not resolved_opts.any_enabled:
         raise ValueError("自動整理オプション（コード分割・ファイル名変更・階層変更）を1つ以上選択してください")
 
@@ -351,14 +421,36 @@ def build_organize_file_combined_text(
         organize_options=resolved_opts,
     )
     options_section = build_organize_options_rules_and_format_section(resolved_opts)
-    task_header = (
-        f"=== 単一ファイル自動整理タスク ({file_index}/{total_files}) ===\n"
-        f"- 対象ファイル: {rel_path} ({lines} lines, {chars:,} chars)\n"
-        "- 指示: 上記対象ファイル1件のみを起点として、有効化されたオプションの範囲内で整理パッチを出力すること。"
-        "変更不要と判断した場合はダミーパッチを出さず `[AISKEL-NO-DEFECTS]` を出力すること。"
+    is_split_only_phase = normalized_phase == ORGANIZE_PHASE_SPLIT or (
+        resolved_opts.allow_split and not resolved_opts.allow_rename and not resolved_opts.allow_move
     )
+    if is_split_only_phase:
+        task_header = (
+            f"=== 単一ファイルコード分割フェーズ ({file_index}/{total_files}) ===\n"
+            f"- 対象ファイル: {rel_path} ({lines} lines, {chars:,} chars)\n"
+            "- 指示: 上記対象ファイル1件のコード分割のみに専念すること（ファイル名変更や他階層への移動は行わないこと）。"
+            "単一責任に沿っていない場合は文字数や行数をオーバーしていなくても分割し、分割不要と判断した場合はダミーパッチを出さず `[AISKEL-NO-DEFECTS]` を出力すること。"
+        )
+    elif normalized_phase == ORGANIZE_PHASE_OTHER or not resolved_opts.allow_split:
+        task_header = (
+            f"=== 単一ファイル自動整理フェーズ ({file_index}/{total_files}) ===\n"
+            f"- 対象ファイル: {rel_path} ({lines} lines, {chars:,} chars)\n"
+            "- 指示: 上記対象ファイル1件のみを起点として、コード分割を除く有効化された整理オプションの範囲内でパッチを出力すること。"
+            "変更不要と判断した場合はダミーパッチを出さず `[AISKEL-NO-DEFECTS]` を出力すること。"
+        )
+    else:
+        task_header = (
+            f"=== 単一ファイル自動整理タスク ({file_index}/{total_files}) ===\n"
+            f"- 対象ファイル: {rel_path} ({lines} lines, {chars:,} chars)\n"
+            "- 指示: 上記対象ファイル1件のみを起点として、有効化されたオプションの範囲内で整理パッチを出力すること。"
+            "変更不要と判断した場合はダミーパッチを出さず `[AISKEL-NO-DEFECTS]` を出力すること。"
+        )
     low_token_section = build_organize_low_token_guidance_section()
-    full_prompt = f"{default_prompt}\n\n{task_header}\n\n{options_section}\n\n{low_token_section}"
+    prompt_sections = [default_prompt, task_header, options_section]
+    if resolved_opts.allow_split:
+        prompt_sections.append(build_split_single_responsibility_guidance_section())
+    prompt_sections.append(low_token_section)
+    full_prompt = "\n\n".join(prompt_sections)
     prompt_and_summary = format_summary_prompt_text(full_prompt, summary_text)
     context_section = ""
     if include_dependency_context:
@@ -385,8 +477,41 @@ def build_auto_organize_combined_text(
     allow_reorganize: Optional[bool] = None,
     target_paths: Optional[Sequence[str]] = None,
     include_dependency_context: bool = True,
+    phase: Optional[str] = None,
 ) -> str:
     """自動整理オプション（コード分割・ファイル名変更・ファイル階層変更）付きプロンプトと最新要約バンドルを統合する。"""
+    normalized_phase = normalize_organize_phase(phase)
+    effective_opts = organize_options
+    effective_split = allow_split
+    effective_rename = allow_rename
+    effective_move = allow_move
+    effective_reorg = allow_reorganize
+    has_explicit_opts = (
+        organize_options is not None
+        or allow_split is not None
+        or allow_rename is not None
+        or allow_move is not None
+    )
+    if normalized_phase is not None:
+        if has_explicit_opts:
+            base_opts = resolve_organize_options(
+                organize_options,
+                allow_split=allow_split,
+                allow_rename=allow_rename,
+                allow_move=allow_move,
+                allow_reorganize=allow_reorganize,
+            )
+            effective_opts = resolve_phase_organize_options(base_opts, normalized_phase)
+        elif normalized_phase == ORGANIZE_PHASE_SPLIT:
+            effective_opts = OrganizeOptions(allow_split=True, allow_rename=False, allow_move=False)
+        else:
+            base_opts = resolve_organize_options(allow_reorganize=allow_reorganize)
+            effective_opts = resolve_phase_organize_options(base_opts, normalized_phase)
+        effective_split = effective_opts.allow_split
+        effective_rename = effective_opts.allow_rename
+        effective_move = effective_opts.allow_move
+        effective_reorg = effective_opts.allows_reorganize
+
     default_prompt = load_default_prompt(
         project_root,
         output_dir=output_dir,
@@ -394,14 +519,22 @@ def build_auto_organize_combined_text(
     )
     organize_prompt = build_auto_organize_prompt(
         default_prompt,
-        organize_options=organize_options,
-        allow_split=allow_split,
-        allow_rename=allow_rename,
-        allow_move=allow_move,
-        allow_reorganize=allow_reorganize,
+        organize_options=effective_opts,
+        allow_split=effective_split,
+        allow_rename=effective_rename,
+        allow_move=effective_move,
+        allow_reorganize=effective_reorg,
         project_root=project_root,
         output_dir=output_dir,
     )
+    split_enabled = bool(
+        effective_split
+        if effective_split is not None
+        else (effective_opts.allow_split if effective_opts is not None else False)
+    )
+    if split_enabled:
+        srp_section = build_split_single_responsibility_guidance_section()
+        organize_prompt = f"{organize_prompt}\n\n{srp_section}"
     low_token_section = build_organize_low_token_guidance_section()
     organize_prompt = f"{organize_prompt}\n\n{low_token_section}"
     prompt_and_summary = format_summary_prompt_text(organize_prompt, summary_text)

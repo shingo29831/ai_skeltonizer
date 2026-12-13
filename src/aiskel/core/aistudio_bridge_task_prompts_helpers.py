@@ -3,12 +3,27 @@ from http import HTTPStatus
 from typing import Any, Dict, Optional, Tuple
 
 from ..prompt_constraints import OrganizeOptions, resolve_organize_options
+from .aistudio_auto_organize_prompts import normalize_organize_phase
 from .aistudio_bridge_types import normalize_new_chat_url
 from .organize_context_summary import (
     OrganizeContextLimits as OrganizeContextLimits,
     build_import_relations_snippet as build_import_relations_snippet,
     build_organize_context_summary as build_organize_context_summary,
 )
+
+def extract_organize_phase_from_payload(payload: Dict[str, object]) -> Tuple[Optional[str], Optional[str]]:
+    """リクエストペイロードから自動整理フェーズ指定（split / other）を抽出・検証する。"""
+    raw_phase = payload.get("organize_phase")
+    if raw_phase is None:
+        raw_phase = payload.get("phase")
+    if raw_phase is None:
+        return None, None
+    if not isinstance(raw_phase, str):
+        return None, "organize_phase を文字列で指定してください"
+    try:
+        return normalize_organize_phase(raw_phase), None
+    except ValueError as e:
+        return None, str(e)
 
 def extract_source_notice(payload: Dict[str, object]) -> Tuple[str, bool]:
     """ペイロードから引き継ぎ元コマンド通知文言とエラーフラグを抽出・正規化する。"""

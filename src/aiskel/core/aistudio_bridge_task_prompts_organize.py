@@ -1,8 +1,9 @@
 """Module: @role: ブリッジ経由の自動階層整理対象ディレクトリ抽出およびプロンプト／引き継ぎハンドラを提供する。"""
 from datetime import datetime
 from http import HTTPStatus
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
+from ..prompt_constraints import OrganizeOptions
 from .aistudio_auto_organize import (
     build_organize_combined_text,
     collect_organize_targets_sorted_by_count,
@@ -16,7 +17,11 @@ from .aistudio_auto_organize_file_targets import (
     format_organize_candidate_files_payload,
     validate_organize_file_request,
 )
-from .aistudio_auto_organize_prompts import build_organize_file_combined_text
+from .aistudio_auto_organize_prompts import (
+    ORGANIZE_PHASE_SPLIT,
+    build_organize_file_combined_text,
+    resolve_phase_organize_options,
+)
 from .aistudio_bridge_handoff_site import (
     create_handoff_with_site,
     extract_handoff_site_fields,
@@ -24,6 +29,7 @@ from .aistudio_bridge_handoff_site import (
 )
 from .aistudio_bridge_task_prompts_helpers import (
     attach_organize_options_to_response,
+    extract_organize_phase_from_payload,
     extract_source_notice,
     extract_target_info_organize_options,
     reset_tab_state_for_handoff,
@@ -133,6 +139,10 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             "message": f"対象ディレクトリ直下に整理対象ファイルが残っていません: {target_info['rel_dir']}",
         }
 
+    phase, phase_err = extract_organize_phase_from_payload(payload)
+    if phase_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": phase_err}
+
     allow_rename = bool(target_info["allow_rename"])
     allow_reorganize = bool(target_info.get("allow_reorganize", resolve_bridge_allow_reorganize(bridge)))
     organize_opts = extract_target_info_organize_options(
@@ -140,6 +150,19 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         default_allow_rename=allow_rename,
         default_allow_move=allow_reorganize,
     )
+    if phase is not None:
+        if organize_opts is None and phase == ORGANIZE_PHASE_SPLIT:
+            organize_opts = OrganizeOptions(allow_split=True, allow_rename=False, allow_move=False)
+        elif organize_opts is not None:
+            organize_opts = resolve_phase_organize_options(organize_opts, phase)
+            if not organize_opts.any_enabled:
+                return int(HTTPStatus.BAD_REQUEST), {
+                    "ok": False,
+                    "message": f"指定フェーズ({phase})で有効な自動整理オプションがありません",
+                }
+        if organize_opts is not None:
+            allow_rename = organize_opts.allow_rename
+            allow_reorganize = organize_opts.allows_reorganize
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
@@ -151,6 +174,7 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
                 output_dir=bridge_output_dir,
                 allow_reorganize=allow_reorganize,
                 organize_options=organize_opts,
+                phase=phase,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
@@ -179,9 +203,11 @@ def handle_organize_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         "max_files": target_info["max_files"],
         "batch_index": target_info["batch_index"],
         "allow_rename": allow_rename,
-        "allow_reorganize": bool(target_info["allow_reorganize"]),
+        "allow_reorganize": allow_reorganize,
         "combined_text": combined_text,
     }
+    if phase is not None:
+        resp["organize_phase"] = phase
     attach_organize_options_to_response(resp, organize_opts, include_allow_rename=False)
     return int(HTTPStatus.OK), resp
 
@@ -289,9 +315,11 @@ def handle_organize_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[in
         "max_files": target_info["max_files"],
         "batch_index": target_info["batch_index"],
         "allow_rename": allow_rename,
-        "allow_reorganize": bool(target_info["allow_reorganize"]),
+        "allow_reorganize": allow_reorganize,
         "message": "階層整理の次ステップを新規タブへ引き継ぎます",
     }
+    if phase is not None:
+        resp["organize_phase"] = phase
     attach_organize_options_to_response(resp, organize_opts, include_allow_rename=False)
     return int(HTTPStatus.OK), resp
 
@@ -349,7 +377,18 @@ def handle_organize_file_prompt(bridge: Any, payload: Dict[str, object]) -> Tupl
             body["skipped"] = True
         return int(HTTPStatus.BAD_REQUEST), body
 
+    phase, phase_err = extract_organize_phase_from_payload(payload)
+    if phase_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": phase_err}
+
     organize_opts = extract_target_info_organize_options(target_info)
+    if organize_opts is not None and phase is not None:
+        organize_opts = resolve_phase_organize_options(organize_opts, phase)
+        if not organize_opts.any_enabled:
+            return int(HTTPStatus.BAD_REQUEST), {
+                "ok": False,
+                "message": f"指定フェーズ({phase})で有効な自動整理オプションがありません",
+            }
     with bridge._exec_lock:
         try:
             summary_text = load_project_summary_text(bridge.project_root)
@@ -359,6 +398,7 @@ def handle_organize_file_prompt(bridge: Any, payload: Dict[str, object]) -> Tupl
                 summary_text,
                 output_dir=bridge_output_dir,
                 organize_options=organize_opts,
+                phase=phase,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
@@ -369,7 +409,7 @@ def handle_organize_file_prompt(bridge: Any, payload: Dict[str, object]) -> Tupl
             bridge,
             req_tab_id,
             mode=HandoffKind.DIR_ORGANIZE.value,
-            organize_policy=bool(target_info["allow_rename"]),
+            organize_policy=bool(organize_opts.allow_rename if organize_opts is not None else target_info["allow_rename"]),
             organize_opts=organize_opts,
         )
 
@@ -381,9 +421,13 @@ def handle_organize_file_prompt(bridge: Any, payload: Dict[str, object]) -> Tupl
         "file_index": target_info["file_index"],
         "total_files": target_info["total_files"],
         "remaining_files": target_info["remaining_files"],
-        "allow_reorganize": bool(target_info["allow_reorganize"]),
+        "allow_reorganize": bool(
+            organize_opts.allows_reorganize if organize_opts is not None else target_info["allow_reorganize"]
+        ),
         "combined_text": combined_text,
     }
+    if phase is not None:
+        resp["organize_phase"] = phase
     attach_organize_options_to_response(resp, organize_opts, include_allow_rename=True)
     return int(HTTPStatus.OK), resp
 
@@ -412,7 +456,18 @@ def handle_organize_file_handoff(bridge: Any, payload: Dict[str, object]) -> Tup
         tab_id=req_tab_id,
         record_tab_site=True,
     )
+    phase, phase_err = extract_organize_phase_from_payload(payload)
+    if phase_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": phase_err}
+
     organize_opts = extract_target_info_organize_options(target_info)
+    if organize_opts is not None and phase is not None:
+        organize_opts = resolve_phase_organize_options(organize_opts, phase)
+        if not organize_opts.any_enabled:
+            return int(HTTPStatus.BAD_REQUEST), {
+                "ok": False,
+                "message": f"指定フェーズ({phase})で有効な自動整理オプションがありません",
+            }
     with bridge._exec_lock:
         try:
             summary_text = load_project_summary_text(bridge.project_root)
@@ -422,6 +477,7 @@ def handle_organize_file_handoff(bridge: Any, payload: Dict[str, object]) -> Tup
                 summary_text,
                 output_dir=bridge_output_dir,
                 organize_options=organize_opts,
+                phase=phase,
             )
         except (OSError, ValueError, RuntimeError) as e:
             return int(HTTPStatus.INTERNAL_SERVER_ERROR), {
@@ -442,7 +498,9 @@ def handle_organize_file_handoff(bridge: Any, payload: Dict[str, object]) -> Tup
             "raw_combined_text": combined_text,
             "source_command_notice": source_notice,
             "source_command_is_error": source_is_error,
-            "allow_rename": bool(target_info["allow_rename"]),
+            "allow_rename": bool(
+                organize_opts.allow_rename if organize_opts is not None else target_info["allow_rename"]
+            ),
             "source_site": source_site,
             "source_url": source_url,
         }
@@ -467,8 +525,12 @@ def handle_organize_file_handoff(bridge: Any, payload: Dict[str, object]) -> Tup
         "file_index": target_info["file_index"],
         "total_files": target_info["total_files"],
         "remaining_files": target_info["remaining_files"],
-        "allow_reorganize": bool(target_info["allow_reorganize"]),
+        "allow_reorganize": bool(
+            organize_opts.allows_reorganize if organize_opts is not None else target_info["allow_reorganize"]
+        ),
         "message": "次の選択ファイルの自動整理を新規タブへ引き継ぎます",
     }
+    if phase is not None:
+        resp["organize_phase"] = phase
     attach_organize_options_to_response(resp, organize_opts, include_allow_rename=True)
     return int(HTTPStatus.OK), resp

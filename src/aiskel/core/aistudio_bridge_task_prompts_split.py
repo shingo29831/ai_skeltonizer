@@ -3,6 +3,8 @@ from datetime import datetime
 from http import HTTPStatus
 from typing import Any, Dict, Tuple
 
+from ..prompt_constraints import OrganizeOptions
+from .aistudio_auto_organize_prompts import ORGANIZE_PHASE_SPLIT
 from .aistudio_auto_split import (
     build_split_combined_text,
     collect_bloat_targets_sorted_by_size,
@@ -17,6 +19,7 @@ from .aistudio_bridge_handoff_site import (
 )
 from .aistudio_bridge_task_prompts_helpers import (
     attach_organize_options_to_response,
+    extract_organize_phase_from_payload,
     extract_source_notice,
     extract_target_info_organize_options,
     reset_tab_state_for_handoff,
@@ -106,12 +109,25 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
             body["skipped"] = True
         return int(HTTPStatus.BAD_REQUEST), body
 
+    phase, phase_err = extract_organize_phase_from_payload(payload)
+    if phase_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": phase_err}
+    if phase is not None and phase != ORGANIZE_PHASE_SPLIT:
+        return int(HTTPStatus.BAD_REQUEST), {
+            "ok": False,
+            "message": f"コード分割エンドポイントではフェーズ '{phase}' を指定できません",
+        }
+
     allow_reorganize = bool(target_info.get("allow_reorganize", resolve_bridge_allow_reorganize(bridge)))
     organize_opts = extract_target_info_organize_options(
         target_info,
         default_allow_rename=allow_reorganize,
         default_allow_move=allow_reorganize,
     )
+    if phase == ORGANIZE_PHASE_SPLIT:
+        # 自動整理のコード分割フェーズではリネーム・階層移動を混在させない
+        allow_reorganize = False
+        organize_opts = OrganizeOptions(allow_split=True, allow_rename=False, allow_move=False)
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:
@@ -146,9 +162,11 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
     resp: Dict[str, object] = {
         "ok": True,
         "target_file": target_info["rel_path"],
-        "allow_reorganize": bool(target_info["allow_reorganize"]),
+        "allow_reorganize": allow_reorganize,
         "combined_text": combined_text,
     }
+    if phase is not None:
+        resp["organize_phase"] = phase
     attach_organize_options_to_response(resp, organize_opts, include_allow_rename=True)
     return int(HTTPStatus.OK), resp
 
@@ -240,8 +258,10 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
         "source_site": handoff_site,
         "source_url": handoff_url,
         "target_file": target_info["rel_path"],
-        "allow_reorganize": bool(target_info["allow_reorganize"]),
+        "allow_reorganize": allow_reorganize,
         "message": "次ファイルの自動分割を新規タブへ引き継ぎます",
     }
+    if phase is not None:
+        resp["organize_phase"] = phase
     attach_organize_options_to_response(resp, organize_opts, include_allow_rename=True)
     return int(HTTPStatus.OK), resp

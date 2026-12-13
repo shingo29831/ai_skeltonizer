@@ -16,6 +16,7 @@ from .aistudio_bridge_types import (
     extract_target_selection_filter,
     normalize_target_rel_path,
 )
+from .aistudio_auto_organize_prompts import build_split_single_responsibility_guidance_section
 from .aistudio_handoff import format_summary_prompt_text
 from .aistudio_prompts import build_file_split_prompt, load_default_prompt
 from .bloat_detector import (
@@ -405,10 +406,10 @@ def build_split_combined_text(
         allow_reorganize=resolved_allow_reorganize,
         organize_options=resolved_opts,
     )
+    srp_section = build_split_single_responsibility_guidance_section()
     guidance_section = build_split_low_token_guidance_section()
-    split_prompt_with_guidance = (
-        f"{split_prompt}\n\n{guidance_section}" if split_prompt else guidance_section
-    )
+    prompt_parts = [p for p in (split_prompt, srp_section, guidance_section) if p]
+    split_prompt_with_guidance = "\n\n".join(prompt_parts)
     prompt_and_summary = format_summary_prompt_text(split_prompt_with_guidance, summary_text)
     pre_fetched_context = _build_pre_fetched_split_context_section(
         project_root,

@@ -14,12 +14,17 @@ from .aistudio_auto_organize_file_targets import (
     validate_organize_file_request,
 )
 from .aistudio_auto_organize_prompts import (
+    ORGANIZE_PHASE_OTHER,
+    ORGANIZE_PHASE_SPLIT,
     _format_target_dir_files_section,
     _resolve_target_info_organize_options,
     build_auto_organize_combined_text,
     build_organize_combined_text,
     build_organize_file_combined_text,
     build_organize_options_rules_and_format_section,
+    build_split_single_responsibility_guidance_section,
+    normalize_organize_phase,
+    resolve_phase_organize_options,
 )
 from .aistudio_auto_organize_targets import (
     _META_DIR_NAMES,
@@ -50,6 +55,11 @@ __all__ = [
     "format_organize_candidate_files_payload",
     "build_organize_file_queue",
     "validate_organize_file_request",
+    "ORGANIZE_PHASE_SPLIT",
+    "ORGANIZE_PHASE_OTHER",
+    "normalize_organize_phase",
+    "resolve_phase_organize_options",
+    "build_split_single_responsibility_guidance_section",
     "build_organize_options_rules_and_format_section",
     "build_organize_combined_text",
     "build_organize_file_combined_text",
