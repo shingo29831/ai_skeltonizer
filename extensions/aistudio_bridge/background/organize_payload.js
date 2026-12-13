@@ -1,4 +1,4 @@
-import { attachSenderSiteMetadata, formatTabId, getSenderTabId } from './tabs.js';
+import { attachSenderSiteMetadata, formatTabId, getSenderTabId } from './tab_utils.js';
 
 const ORGANIZE_OPTION_TOKEN_MAP = {
   split: 'allow_split',

@@ -1,9 +1,6 @@
-import {
-  BRIDGE_PASTE_IDLE_POLL_MS,
-  BRIDGE_PASTE_POLL_MS,
-  bridgeRequest,
-} from './config.js';
-import { backgroundState } from './state.js';
+import { AISTUDIO_TAB_PATTERNS, BRIDGE_PASTE_IDLE_POLL_MS, BRIDGE_PASTE_POLL_MS } from './constants.js';
+import { bgState } from './runtime_state.js';
+import { bridgeRequest } from './bridge_client.js';
 
 export function isGeminiUrl(urlStr) {
   if (typeof urlStr !== 'string') return false;
@@ -23,6 +20,13 @@ export function isAiStudioUrl(urlStr) {
   } catch (_e) {
     return /^https:\/\/aistudio\.google\.com(?:\/|$)/i.test(urlStr);
   }
+}
+
+export function isSupportedAiTabUrl(urlStr) {
+  return Boolean(
+    typeof urlStr === 'string' &&
+    (isAiStudioUrl(urlStr) || isGeminiUrl(urlStr))
+  );
 }
 
 export function isDefaultAiStudioNewChatUrl(urlStr) {
@@ -322,13 +326,13 @@ export async function sendPasteToTabWithRetry(numericTabId, paste) {
 }
 
 export async function drainPendingBridgePastes(hintTabId) {
-  if (backgroundState.bridgePasteDrainInFlight) return;
-  backgroundState.bridgePasteDrainInFlight = true;
+  if (bgState.bridgePasteDrainInFlight) return;
+  bgState.bridgePasteDrainInFlight = true;
   try {
     let targetTabId = typeof hintTabId === 'string' && hintTabId.trim() ? hintTabId.trim() : '';
     if (!targetTabId) {
       const statusRes = await bridgeRequest('/api/paste/status', 'GET');
-      backgroundState.bridgePasteReachable = Boolean(statusRes && statusRes.reachable);
+      bgState.bridgePasteReachable = Boolean(statusRes && statusRes.reachable);
       if (!statusRes.connected || !statusRes.data || !statusRes.data.has_pending_paste) {
         return;
       }
@@ -341,7 +345,7 @@ export async function drainPendingBridgePastes(hintTabId) {
 
     for (let i = 0; i < 5; i += 1) {
       const claimRes = await bridgeRequest('/api/paste/claim', 'POST', { tab_id: targetTabId });
-      backgroundState.bridgePasteReachable = Boolean(claimRes && claimRes.reachable);
+      bgState.bridgePasteReachable = Boolean(claimRes && claimRes.reachable);
       if (!claimRes.connected || !claimRes.data || !claimRes.data.has_paste || !claimRes.data.paste) {
         break;
       }
@@ -354,22 +358,22 @@ export async function drainPendingBridgePastes(hintTabId) {
       }
     }
   } catch (_err) {
-    backgroundState.bridgePasteReachable = false;
+    bgState.bridgePasteReachable = false;
   } finally {
-    backgroundState.bridgePasteDrainInFlight = false;
+    bgState.bridgePasteDrainInFlight = false;
   }
 }
 
 export function scheduleBridgePastePoll(delayMs) {
-  if (backgroundState.bridgePastePollTimer !== null) {
-    clearTimeout(backgroundState.bridgePastePollTimer);
-    backgroundState.bridgePastePollTimer = null;
+  if (bgState.bridgePastePollTimer !== null) {
+    clearTimeout(bgState.bridgePastePollTimer);
+    bgState.bridgePastePollTimer = null;
   }
   const waitMs = typeof delayMs === 'number' && delayMs >= 100
     ? delayMs
-    : (backgroundState.bridgePasteReachable ? BRIDGE_PASTE_POLL_MS : BRIDGE_PASTE_IDLE_POLL_MS);
-  backgroundState.bridgePastePollTimer = setTimeout(() => {
-    backgroundState.bridgePastePollTimer = null;
+    : (bgState.bridgePasteReachable ? BRIDGE_PASTE_POLL_MS : BRIDGE_PASTE_IDLE_POLL_MS);
+  bgState.bridgePastePollTimer = setTimeout(() => {
+    bgState.bridgePastePollTimer = null;
     drainPendingBridgePastes('')
       .catch(() => {})
       .finally(() => {
@@ -417,4 +421,127 @@ export function resolveTargetTab(message, sender, cb) {
   } catch (_e) {
     cb(sender && sender.tab ? sender.tab : { id: explicitId, title: message.tab_title || '', url: message.tab_url || '' });
   }
+}
+
+export function sendRuntimeMessageSafe(msgPayload) {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+      const maybePromise = chrome.runtime.sendMessage(msgPayload, () => {
+        if (typeof chrome !== 'undefined' && chrome.runtime) {
+          void chrome.runtime.lastError;
+        }
+      });
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {});
+      }
+      return;
+    }
+    if (typeof browser !== 'undefined' && browser.runtime && typeof browser.runtime.sendMessage === 'function') {
+      Promise.resolve(browser.runtime.sendMessage(msgPayload)).catch(() => {});
+    }
+  } catch (_e) {}
+}
+
+export function sendMessageToTabSafe(numericTabId, message) {
+  return new Promise((resolve) => {
+    if (typeof numericTabId !== 'number' || !Number.isInteger(numericTabId) || numericTabId < 0) {
+      resolve({ ok: false, error: '有効なタブIDを指定してください' });
+      return;
+    }
+    const formatTabSendError = (rawErr) => {
+      const detail = String(rawErr || '対象タブへ送信できませんでした');
+      return '対象タブへ送信できませんでした。ページを再読み込みしてからお試しください (' + detail + ')';
+    };
+    const dispatchToTab = () => {
+      let settled = false;
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        resolve(res);
+      };
+      try {
+        const hasChromeTabs = typeof chrome !== 'undefined' && chrome.tabs && typeof chrome.tabs.sendMessage === 'function';
+        const hasBrowserTabs = typeof browser !== 'undefined' && browser.tabs && typeof browser.tabs.sendMessage === 'function';
+        if (!hasChromeTabs && hasBrowserTabs) {
+          Promise.resolve(browser.tabs.sendMessage(numericTabId, message))
+            .then((resp) => {
+              if (resp && typeof resp === 'object') {
+                finish(Object.assign({ ok: resp.ok !== false }, resp));
+                return;
+              }
+              finish({ ok: false, error: '対象タブのコンテンツスクリプトから応答がありませんでした' });
+            })
+            .catch((err) => {
+              finish({ ok: false, unreachable_tab: true, error: formatTabSendError(err && err.message ? err.message : err) });
+            });
+          return;
+        }
+        if (!hasChromeTabs) {
+          finish({ ok: false, error: 'tabs.sendMessage API が利用できません' });
+          return;
+        }
+        const maybePromise = chrome.tabs.sendMessage(numericTabId, message, (resp) => {
+          const lastErr = typeof chrome !== 'undefined' && chrome.runtime ? chrome.runtime.lastError : null;
+          if (lastErr) {
+            finish({ ok: false, unreachable_tab: true, error: formatTabSendError(lastErr.message) });
+            return;
+          }
+          if (resp && typeof resp === 'object') {
+            finish(Object.assign({ ok: resp.ok !== false }, resp));
+            return;
+          }
+          finish({ ok: false, error: '対象タブのコンテンツスクリプトから応答がありませんでした' });
+        });
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise
+            .then((resp) => {
+              if (resp && typeof resp === 'object') {
+                finish(Object.assign({ ok: resp.ok !== false }, resp));
+                return;
+              }
+              finish({ ok: false, error: '対象タブのコンテンツスクリプトから応答がありませんでした' });
+            })
+            .catch((err) => {
+              finish({ ok: false, unreachable_tab: true, error: formatTabSendError(err && err.message ? err.message : err) });
+            });
+        }
+      } catch (err) {
+        finish({ ok: false, unreachable_tab: true, error: formatTabSendError(err && err.message ? err.message : err) });
+      }
+    };
+    if (typeof chrome !== 'undefined' && chrome.tabs && typeof chrome.tabs.get === 'function') {
+      getTabStatusSafe(numericTabId)
+        .then((tab) => {
+          if (!tab) {
+            resolve({ ok: false, tab_missing: true, error: '対象タブが見つかりません（閉じられた可能性があります）' });
+            return;
+          }
+          dispatchToTab();
+        })
+        .catch(() => dispatchToTab());
+      return;
+    }
+    dispatchToTab();
+  });
+}
+
+export function queryAiTabsSafe(extraQuery) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.tabs || typeof chrome.tabs.query !== 'function') {
+        resolve([]);
+        return;
+      }
+      const queryInfo = Object.assign({ url: AISTUDIO_TAB_PATTERNS }, extraQuery || {});
+      chrome.tabs.query(queryInfo, (tabs) => {
+        if ((chrome.runtime && chrome.runtime.lastError) || !Array.isArray(tabs)) {
+          resolve([]);
+          return;
+        }
+        resolve(tabs.filter((t) => t && t.id != null));
+      });
+    } catch (_e) {
+      resolve([]);
+    }
+  });
 }

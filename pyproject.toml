@@ -68,12 +68,27 @@ aiskel = [
     "extensions/aistudio_bridge/popup.js",
 ]
 "share/aiskel/extensions/aistudio_bridge/background" = [
-    "extensions/aistudio_bridge/background/config.js",
-    "extensions/aistudio_bridge/background/execution.js",
-    "extensions/aistudio_bridge/background/organize_options.js",
-    "extensions/aistudio_bridge/background/state.js",
-    "extensions/aistudio_bridge/background/state_sync.js",
-    "extensions/aistudio_bridge/background/tabs.js",
+    "extensions/aistudio_bridge/background/app_mode_sync.js",
+    "extensions/aistudio_bridge/background/auto_version_sync.js",
+    "extensions/aistudio_bridge/background/bootstrap.js",
+    "extensions/aistudio_bridge/background/bridge_client.js",
+    "extensions/aistudio_bridge/background/constants.js",
+    "extensions/aistudio_bridge/background/execution_tracker.js",
+    "extensions/aistudio_bridge/background/interrupted_task_sync.js",
+    "extensions/aistudio_bridge/background/latest_intent_sync.js",
+    "extensions/aistudio_bridge/background/organize_payload.js",
+    "extensions/aistudio_bridge/background/reorganize_sync.js",
+    "extensions/aistudio_bridge/background/runtime_state.js",
+    "extensions/aistudio_bridge/background/tab_utils.js",
+]
+"share/aiskel/extensions/aistudio_bridge/background/handlers" = [
+    "extensions/aistudio_bridge/background/handlers/binding_handlers.js",
+    "extensions/aistudio_bridge/background/handlers/command_handlers.js",
+    "extensions/aistudio_bridge/background/handlers/handoff_handlers.js",
+    "extensions/aistudio_bridge/background/handlers/intent_handlers.js",
+    "extensions/aistudio_bridge/background/handlers/mode_reorganize_handlers.js",
+    "extensions/aistudio_bridge/background/handlers/prompt_handlers.js",
+    "extensions/aistudio_bridge/background/handlers/version_config_handlers.js",
 ]
 "share/aiskel/extensions/aistudio_bridge/content" = [
     "extensions/aistudio_bridge/content/binding_transport.js",

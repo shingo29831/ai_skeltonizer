@@ -1,10 +1,9 @@
-import {
-  AISTUDIO_TAB_PATTERNS,
-  bridgeRequest,
-  getBaseActionTitle,
-} from './config.js';
-import { backgroundState } from './state.js';
-import { formatTabId } from './tabs.js';
+import { AISTUDIO_TAB_PATTERNS } from './constants.js';
+import { bgState } from './runtime_state.js';
+import { bridgeRequest } from './bridge_client.js';
+import { formatTabId } from './tab_utils.js';
+import { applyLatestIntentFieldsToData, syncLatestIntentFromBridgeData } from './latest_intent_sync.js';
+import { syncInterruptedTaskFromBridgeStatus, updateInterruptedTaskBadge } from './interrupted_task_sync.js';
 
 export function parseTimestampMs(value) {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
@@ -136,7 +135,7 @@ export function isCompatibleCommandKind(localKind, bridgeKind) {
 
 export function getMergedExecutionState() {
   const now = Date.now();
-  const localItems = Array.from(backgroundState.activeLocalCommands.values()).map((item) => ({
+  const localItems = Array.from(bgState.activeLocalCommands.values()).map((item) => ({
     command: item.command,
     kind: item.kind,
     tab_id: item.tab_id,
@@ -144,8 +143,8 @@ export function getMergedExecutionState() {
     elapsed_ms: Math.max(0, now - item.started_at),
     source: 'extension',
   }));
-  const bridgeItems = (backgroundState.bridgeExecutionState && backgroundState.bridgeExecutionState.running && Array.isArray(backgroundState.bridgeExecutionState.commands))
-    ? backgroundState.bridgeExecutionState.commands.map((item) => ({
+  const bridgeItems = (bgState.bridgeExecutionState && bgState.bridgeExecutionState.running && Array.isArray(bgState.bridgeExecutionState.commands))
+    ? bgState.bridgeExecutionState.commands.map((item) => ({
       command: item.command,
       kind: item.kind,
       tab_id: item.tab_id,
@@ -241,7 +240,6 @@ export function formatActionElapsed(ms) {
 
 export function updateExecutionBadge(execution) {
   const state = execution || getMergedExecutionState();
-  const baseTitle = getBaseActionTitle();
   try {
     if (!chrome.action) return;
     if (state.running) {
@@ -253,11 +251,14 @@ export function updateExecutionBadge(execution) {
       }
       const elapsedText = formatActionElapsed(state.elapsed_ms || 0);
       chrome.action.setTitle({
-        title: baseTitle + ' - 実行中 (' + elapsedText + '): ' + (state.command || 'aiskel'),
+        title: bgState.baseActionTitle + ' - 実行中 (' + elapsedText + '): ' + (state.command || 'aiskel'),
       }, () => { void chrome.runtime.lastError; });
+    } else if (typeof updateInterruptedTaskBadge === 'function') {
+      // 非実行遷移時に中断タスク通知バッジ(!)を上書き消去しないよう復元を委譲
+      updateInterruptedTaskBadge(null, state);
     } else {
       chrome.action.setBadgeText({ text: '' }, () => { void chrome.runtime.lastError; });
-      chrome.action.setTitle({ title: baseTitle }, () => { void chrome.runtime.lastError; });
+      chrome.action.setTitle({ title: bgState.baseActionTitle }, () => { void chrome.runtime.lastError; });
     }
   } catch (_e) {}
 }
@@ -288,20 +289,20 @@ export function broadcastExecutionUpdated(execution) {
 }
 
 export function ensureExecutionTickTimer(isRunning) {
-  if (isRunning && backgroundState.executionTickTimer === null) {
-    backgroundState.executionTickTimer = setInterval(() => {
+  if (isRunning && bgState.executionTickTimer === null) {
+    bgState.executionTickTimer = setInterval(() => {
       const current = getMergedExecutionState();
       if (!current.running) {
-        clearInterval(backgroundState.executionTickTimer);
-        backgroundState.executionTickTimer = null;
+        clearInterval(bgState.executionTickTimer);
+        bgState.executionTickTimer = null;
         updateExecutionBadge(current);
         return;
       }
       updateExecutionBadge(current);
     }, 1000);
-  } else if (!isRunning && backgroundState.executionTickTimer !== null) {
-    clearInterval(backgroundState.executionTickTimer);
-    backgroundState.executionTickTimer = null;
+  } else if (!isRunning && bgState.executionTickTimer !== null) {
+    clearInterval(bgState.executionTickTimer);
+    bgState.executionTickTimer = null;
   }
 }
 
@@ -309,29 +310,43 @@ export function refreshExecutionIndicators(forceBroadcast) {
   const state = getMergedExecutionState();
   updateExecutionBadge(state);
   ensureExecutionTickTimer(state.running);
-  const changed = state.running !== backgroundState.lastBroadcastRunning
-    || state.command !== backgroundState.lastBroadcastCommand;
+  const changed = state.running !== bgState.lastBroadcastRunning || state.command !== bgState.lastBroadcastCommand;
   if (forceBroadcast || changed) {
-    backgroundState.lastBroadcastRunning = state.running;
-    backgroundState.lastBroadcastCommand = state.command;
+    bgState.lastBroadcastRunning = state.running;
+    bgState.lastBroadcastCommand = state.command;
     broadcastExecutionUpdated(state);
   }
 }
 
-export function syncBridgeExecutionState(reachable, data) {
+export function syncBridgeExecutionState(reachable, data, options) {
   if (!reachable || !data) {
-    backgroundState.bridgeExecutionState = { running: false, commands: [] };
+    bgState.bridgeExecutionState = { running: false, commands: [] };
   } else {
-    backgroundState.bridgeExecutionState = extractBridgeExecutionState(data);
+    bgState.bridgeExecutionState = extractBridgeExecutionState(data);
   }
   refreshExecutionIndicators(false);
+  const intentSyncPromise = typeof syncLatestIntentFromBridgeData === 'function'
+    ? syncLatestIntentFromBridgeData(Boolean(reachable), reachable ? data : null, options).catch(() => null)
+    : Promise.resolve(null);
+  if (typeof syncInterruptedTaskFromBridgeStatus === 'function') {
+    const hasInterruptedPayload = Boolean(
+      data && typeof data === 'object' && (
+        Object.prototype.hasOwnProperty.call(data, 'has_interrupted_task') ||
+        Object.prototype.hasOwnProperty.call(data, 'interrupted_task')
+      )
+    );
+    if (!reachable || hasInterruptedPayload) {
+      syncInterruptedTaskFromBridgeStatus(Boolean(reachable), reachable ? data : null).catch(() => {});
+    }
+  }
+  return intentSyncPromise;
 }
 
 export function beginLocalCommand(meta) {
-  const id = 'local-' + String(backgroundState.nextLocalCommandSeq++);
+  const id = 'local-' + String(bgState.nextLocalCommandSeq++);
   const rawCmd = String((meta && meta.command) || 'aiskel').trim();
   const boundedCmd = rawCmd.length > 240 ? (rawCmd.slice(0, 237) + '...') : rawCmd;
-  backgroundState.activeLocalCommands.set(id, {
+  bgState.activeLocalCommands.set(id, {
     id,
     command: boundedCmd || 'aiskel',
     kind: String((meta && meta.kind) || 'command'),
@@ -343,12 +358,12 @@ export function beginLocalCommand(meta) {
 }
 
 export function endLocalCommand(id) {
-  if (!backgroundState.activeLocalCommands.has(id)) return;
-  backgroundState.activeLocalCommands.delete(id);
-  const hadBridgeRunning = Boolean(backgroundState.bridgeExecutionState && backgroundState.bridgeExecutionState.running);
-  if (backgroundState.activeLocalCommands.size === 0 && hadBridgeRunning) {
+  if (!bgState.activeLocalCommands.has(id)) return;
+  bgState.activeLocalCommands.delete(id);
+  const hadBridgeRunning = Boolean(bgState.bridgeExecutionState && bgState.bridgeExecutionState.running);
+  if (bgState.activeLocalCommands.size === 0 && hadBridgeRunning) {
     // ローカル実行完了直後の古いブリッジ状態残存を防ぐため即座にクリアし再同期する
-    backgroundState.bridgeExecutionState = { running: false, commands: [] };
+    bgState.bridgeExecutionState = { running: false, commands: [] };
     refreshExecutionIndicators(true);
     bridgeRequest('/api/binding', 'GET')
       .then((res) => syncBridgeExecutionState(res.reachable, res.connected ? res.data : null))
@@ -363,6 +378,9 @@ export function enrichBindingData(data, currentTabId, isConnected) {
   copy.current_tab_id = currentTabId || '';
   copy.is_current_tab_bound = Boolean(isConnected && copy.bound && currentTabId && copy.tab_id === currentTabId);
   copy.execution = getMergedExecutionState();
+  if (isConnected && typeof applyLatestIntentFieldsToData === 'function') {
+    return applyLatestIntentFieldsToData(copy);
+  }
   return copy;
 }
 

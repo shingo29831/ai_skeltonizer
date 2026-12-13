@@ -39,7 +39,7 @@ from .ui import (
 from ..aistudio_monitor_script import build_monitor_core_js
 
 FIREFOX_GECKO_ID_PREFIX = "aiskel-aistudio-bridge"
-FIREFOX_MIN_VERSION = "109.0"
+FIREFOX_MIN_VERSION = "112.0"
 
 __all__ = [
     "BRIDGE_CONFIG_FILENAME",
@@ -135,11 +135,13 @@ def build_manifest_json(
         }
         manifest["background"] = {
             "scripts": ["background.js"],
+            "type": "module",
         }
     else:
         manifest["options_page"] = "options.html"
         manifest["background"] = {
             "service_worker": "background.js",
+            "type": "module",
         }
     manifest["content_scripts"] = [
         {
