@@ -34,6 +34,7 @@ from .aistudio_command_tokens import (
     _tokenize_command_line,
     _unwrap_single_outer_backtick,
     normalize_subcommand_kind,
+    split_chained_aiskel_commands,
 )
 from .aistudio_command_validate import (
     DEFAULT_TIER1_PREFIXES,
@@ -46,6 +47,7 @@ from .aistudio_command_validate import (
     _validate_path_within_root,
     _validate_spec_within_root,
     build_safe_command_argv,
+    build_safe_command_argv_list,
     build_safe_copy_argv,
     classify_command_tier,
     parse_aiskel_copy_placeholder_args,
@@ -63,10 +65,12 @@ __all__ = [
     "DEFAULT_TIER3_PATTERNS",
     "classify_command_tier",
     "normalize_subcommand_kind",
+    "split_chained_aiskel_commands",
     "find_task_handoff_line_indices",
     "extract_aiskel_commands",
     "extract_aiskel_copy_commands",
     "build_safe_command_argv",
+    "build_safe_command_argv_list",
     "build_safe_copy_argv",
     "parse_aiskel_copy_placeholder_args",
 ]

@@ -57,7 +57,7 @@ from .aistudio_bridge_types import (
 )
 from .aistudio_command import (
     CommandValidationError,
-    build_safe_command_argv,
+    build_safe_command_argv_list,
     extract_aiskel_commands,
 )
 from .aistudio_discovery_handoff import capture_task_handoff_xml_from_response
@@ -182,7 +182,7 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         )
 
     try:
-        argv, display_cmd = build_safe_command_argv(
+        argv_list = build_safe_command_argv_list(
             commands,
             project_root=bridge.project_root,
             no_focus=effective_no_focus,
@@ -229,6 +229,9 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
             recovery=recovery_state if isinstance(recovery_state, dict) else None,
         )
 
+    is_chained_multi = len(argv_list) > 1
+    argv = argv_list[0][0] if not is_chained_multi else [tok for cmd_argv, _ in argv_list for tok in cmd_argv]
+    display_cmd = " && ".join(disp for _, disp in argv_list)
     force_exec = (payload.get("force") is True) or (payload.get("reverify") is True)
     # タブ切替直後の同一ターン位置・同一コマンドの誤スキップを防ぐためtab_idで重複キーを分離
     dedup_key = f"{req_tab_id}::{turn_id}::{display_cmd}" if turn_id else ""
@@ -288,27 +291,88 @@ def handle_execute_command(bridge: Any, payload: Dict[str, object]) -> Tuple[int
         ):
             with contextlib.redirect_stdout(tee_stdout), contextlib.redirect_stderr(tee_stderr):
                 try:
-                    if bridge.structured_command_runner is not None:
-                        raw_res = bridge.structured_command_runner(
-                            argv,
-                            focus_browser=focus_browser,
-                            allowed_title_keywords=target_title_keywords,
-                        )
-                    else:
-                        raw_res = bridge.command_runner(argv)
+                    if not is_chained_multi:
+                        if bridge.structured_command_runner is not None:
+                            raw_res = bridge.structured_command_runner(
+                                argv,
+                                focus_browser=focus_browser,
+                                allowed_title_keywords=target_title_keywords,
+                            )
+                        else:
+                            raw_res = bridge.command_runner(argv)
 
-                    if isinstance(raw_res, int):
-                        exit_code = int(raw_res)
+                        if isinstance(raw_res, int):
+                            exit_code = int(raw_res)
+                        else:
+                            exit_code = int(getattr(raw_res, "exit_code", 1))
+                            exec_pasted = bool(getattr(raw_res, "pasted", False))
+                            exec_paste_reason = str(getattr(raw_res, "paste_reason", "") or "")
+                            exec_error_message = str(getattr(raw_res, "error_message", "") or "").strip()
+                            exec_paste_text = str(
+                                getattr(raw_res, "clipboard_text", "")
+                                or getattr(raw_res, "output_text", "")
+                                or ""
+                            )
                     else:
-                        exit_code = int(getattr(raw_res, "exit_code", 1))
-                        exec_pasted = bool(getattr(raw_res, "pasted", False))
-                        exec_paste_reason = str(getattr(raw_res, "paste_reason", "") or "")
-                        exec_error_message = str(getattr(raw_res, "error_message", "") or "").strip()
-                        exec_paste_text = str(
-                            getattr(raw_res, "clipboard_text", "")
-                            or getattr(raw_res, "output_text", "")
-                            or ""
-                        )
+                        # 連結コマンド時は途中貼り付けを抑止し、全成功後に結合テキストを一括コピー・貼り付けする
+                        exit_code = 0
+                        collected_outputs: List[str] = []
+                        for sub_argv, _ in argv_list:
+                            run_argv = list(sub_argv)
+                            if "--no-focus" not in run_argv:
+                                run_argv.append("--no-focus")
+                            if "--no-paste" not in run_argv:
+                                run_argv.append("--no-paste")
+                            if bridge.structured_command_runner is not None:
+                                sub_res = bridge.structured_command_runner(
+                                    run_argv,
+                                    focus_browser=False,
+                                    allowed_title_keywords=target_title_keywords,
+                                )
+                            else:
+                                sub_res = bridge.command_runner(run_argv)
+
+                            if isinstance(sub_res, int):
+                                sub_code = int(sub_res)
+                                sub_text = ""
+                                sub_err = ""
+                            else:
+                                sub_code = int(getattr(sub_res, "exit_code", 1))
+                                sub_text = str(
+                                    getattr(sub_res, "clipboard_text", "")
+                                    or getattr(sub_res, "output_text", "")
+                                    or ""
+                                )
+                                sub_err = str(getattr(sub_res, "error_message", "") or "").strip()
+
+                            if sub_code != 0:
+                                exit_code = sub_code
+                                exec_error_message = sub_err
+                                if sub_text:
+                                    exec_paste_text = sub_text
+                                break
+                            if sub_text.strip():
+                                collected_outputs.append(sub_text.rstrip())
+
+                        if exit_code == 0 and collected_outputs:
+                            exec_paste_text = "\n\n".join(collected_outputs)
+                            clip_writer = getattr(bridge, "clipboard_writer", None)
+                            if callable(clip_writer):
+                                try:
+                                    clip_writer(exec_paste_text)
+                                except Exception:
+                                    pass
+                            if not (effective_no_focus or effective_no_paste):
+                                from ..cli_copy import focus_and_paste_clipboard
+
+                                exec_pasted, exec_paste_reason = focus_and_paste_clipboard(
+                                    no_focus=effective_no_focus,
+                                    no_paste=effective_no_paste,
+                                    focus_browser=focus_browser,
+                                    allowed_title_keywords=target_title_keywords,
+                                    paste_text=exec_paste_text,
+                                    project_root=bridge.project_root,
+                                )
                 except SystemExit as e:
                     # argparse等のSystemExitでブリッジワーカーループが崩壊するのを防止
                     exit_code = normalize_system_exit_code(e)

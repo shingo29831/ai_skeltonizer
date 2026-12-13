@@ -27,6 +27,7 @@ from .aistudio_command_tokens import (
     _tokenize_command_line,
     _unwrap_single_outer_backtick,
     normalize_subcommand_kind,
+    split_chained_aiskel_commands,
 )
 from .code_extractor_target import SELECTOR_KIND_WILDCARD, parse_structured_target_spec
 
@@ -48,17 +49,24 @@ def _resolve_full_file_spec_rel_path(spec: str, resolved_root: Path) -> Optional
     resolved = _safe_resolve_path(candidate, parsed.path)
     return resolved.relative_to(resolved_root).as_posix()
 
+def _expand_chained_commands(commands: List[str]) -> List[str]:
+    expanded: List[str] = []
+    for raw_cmd in commands:
+        expanded.extend(split_chained_aiskel_commands(raw_cmd))
+    return expanded
+
 def extract_copy_full_file_paths(commands: List[str], project_root: Path) -> List[str]:
     """copy系コマンド群から全文取得対象となる正規化済み相対ファイルパス一覧を抽出する。"""
     if not commands:
         return []
+    expanded_commands = _expand_chained_commands(commands)
     resolved_root = _safe_resolve_path(project_root, str(project_root))
     full_paths: List[str] = []
     seen: Set[str] = set()
-    for raw_cmd in commands:
+    for raw_cmd in expanded_commands:
         cmd_kind, _ = _tokenize_validated_header(raw_cmd)
         if cmd_kind != "copy":
-            return []
+            continue
         specs, _, _, _, _, _ = _parse_copy_command(raw_cmd, project_root)
         for spec in specs:
             rel_path = _resolve_full_file_spec_rel_path(spec, resolved_root)
@@ -222,28 +230,25 @@ def _parse_copy_command(
 
     return specs, with_deps, common.max_chars, common.no_focus, common.no_paste, common.no_error_clipboard
 
-def build_safe_command_argv(
-    commands: List[str],
+def _validate_total_full_files_limit(
+    unique_full_paths: Set[str],
+    max_full_files: Optional[int],
+) -> None:
+    if max_full_files is not None and max_full_files > 0 and len(unique_full_paths) > max_full_files:
+        raise CommandValidationError(
+            f"全文取得のファイル数が上限（{max_full_files}件）を超えています（{len(unique_full_paths)}件）。"
+            "インポート確認や構造把握には `aiskel refs` / `aiskel deps` / `aiskel outline` を使うか、"
+            f"全文取得は {max_full_files} ファイル以内またはシンボル/行範囲指定に絞ってください。"
+        )
+
+def _build_single_kind_command_argv(
+    cmd_kind: str,
+    tokenized_commands: List[Tuple[Tuple[str, List[str]], str]],
     project_root: Path,
-    no_focus: bool = False,
-    no_paste: bool = False,
-    no_error_clipboard: bool = False,
+    base_common: _CommonFlags,
     *,
     max_full_files: Optional[int] = None,
 ) -> Tuple[List[str], str]:
-    """検証済みのaiskelコマンド群（c/deps/find/refs/outline）を安全なCLI引数リストと表示文字列へ統合する。"""
-    if not commands:
-        raise CommandValidationError("実行するコマンドが空です")
-
-    base_common = _CommonFlags(None, no_focus, no_paste, no_error_clipboard)
-    tokenized_commands = [(_tokenize_validated_header(cmd), cmd) for cmd in commands]
-    kinds = {kind for (kind, _), _ in tokenized_commands}
-    if len(kinds) > 1:
-        raise CommandValidationError(
-            "異なる種類の aiskel コマンドを同時に自動実行することはできません（1コマンドに絞ってください）"
-        )
-
-    cmd_kind = next(iter(kinds))
     if cmd_kind == "copy":
         merged_specs: List[str] = []
         seen_specs: Set[str] = set()
@@ -266,12 +271,7 @@ def build_safe_command_argv(
                 for spec in merged_specs
                 if (rel_path := _resolve_full_file_spec_rel_path(spec, resolved_root)) is not None
             }
-            if len(unique_full_paths) > max_full_files:
-                raise CommandValidationError(
-                    f"全文取得のファイル数が上限（{max_full_files}件）を超えています（{len(unique_full_paths)}件）。"
-                    "インポート確認や構造把握には `aiskel refs` / `aiskel deps` / `aiskel outline` を使うか、"
-                    f"全文取得は {max_full_files} ファイル以内またはシンボル/行範囲指定に絞ってください。"
-                )
+            _validate_total_full_files_limit(unique_full_paths, max_full_files)
 
         argv: List[str] = ["copy", "--dir", str(resolved_root)]
         display_parts: List[str] = ["aiskel", "c"]
@@ -289,6 +289,84 @@ def build_safe_command_argv(
         project_root,
         base_common,
         validate_path=_validate_path_within_root,
+    )
+
+def build_safe_command_argv_list(
+    commands: List[str],
+    project_root: Path,
+    no_focus: bool = False,
+    no_paste: bool = False,
+    no_error_clipboard: bool = False,
+    *,
+    max_full_files: Optional[int] = None,
+) -> List[Tuple[List[str], str]]:
+    """&& 連結を含む検証済みaiskelコマンド群を、安全なCLI引数リストと表示文字列の列へ変換する。"""
+    if not commands:
+        raise CommandValidationError("実行するコマンドが空です")
+
+    expanded_commands = _expand_chained_commands(commands)
+    if not expanded_commands:
+        raise CommandValidationError("実行するコマンドが空です")
+
+    base_common = _CommonFlags(None, no_focus, no_paste, no_error_clipboard)
+    tokenized_commands = [(_tokenize_validated_header(cmd), cmd) for cmd in expanded_commands]
+
+    # 分断されたcopyグループ間で全文取得上限を回避できないよう全体合算で検証する
+    if max_full_files is not None and max_full_files > 0:
+        all_full_paths = set(extract_copy_full_file_paths(expanded_commands, project_root))
+        _validate_total_full_files_limit(all_full_paths, max_full_files)
+
+    grouped: List[Tuple[str, List[Tuple[Tuple[str, List[str]], str]]]] = []
+    for item in tokenized_commands:
+        kind = item[0][0]
+        if grouped and grouped[-1][0] == kind and kind in ("copy", "deps", "outline"):
+            grouped[-1][1].append(item)
+        else:
+            grouped.append((kind, [item]))
+
+    return [
+        _build_single_kind_command_argv(
+            kind,
+            group_items,
+            project_root,
+            base_common,
+            max_full_files=max_full_files,
+        )
+        for kind, group_items in grouped
+    ]
+
+def build_safe_command_argv(
+    commands: List[str],
+    project_root: Path,
+    no_focus: bool = False,
+    no_paste: bool = False,
+    no_error_clipboard: bool = False,
+    *,
+    max_full_files: Optional[int] = None,
+) -> Tuple[List[str], str]:
+    """検証済みのaiskelコマンド群（c/deps/find/refs/outline）を安全なCLI引数リストと表示文字列へ統合する。"""
+    if not commands:
+        raise CommandValidationError("実行するコマンドが空です")
+
+    expanded_commands = _expand_chained_commands(commands)
+    if not expanded_commands:
+        raise CommandValidationError("実行するコマンドが空です")
+
+    base_common = _CommonFlags(None, no_focus, no_paste, no_error_clipboard)
+    tokenized_commands = [(_tokenize_validated_header(cmd), cmd) for cmd in expanded_commands]
+    kinds = {kind for (kind, _), _ in tokenized_commands}
+    if len(kinds) > 1:
+        raise CommandValidationError(
+            "異なる種類の aiskel コマンドを同時に自動実行することはできません（1コマンドに絞ってください）"
+        )
+
+    cmd_kind = next(iter(kinds))
+    return _build_single_kind_command_argv(
+        cmd_kind,
+        tokenized_commands,
+        project_root,
+        base_common,
+        max_full_files=max_full_files,
     )
 
 def build_safe_copy_argv(

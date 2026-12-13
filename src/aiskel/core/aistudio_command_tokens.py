@@ -130,6 +130,62 @@ def _scan_command_tokens(
 
     return tokens
 
+def split_chained_aiskel_commands(command_line: str) -> List[str]:
+    """クォート外の厳密な && のみを区切りとしてコマンド文字列を分割する。"""
+    if "\r" in command_line or "\n" in command_line:
+        raise CommandValidationError(f"複数行コマンドは許可されていません: {command_line}")
+
+    segments: List[str] = []
+    buf: List[str] = []
+    in_quote: Optional[str] = None
+    i = 0
+    n = len(command_line)
+
+    while i < n:
+        ch = command_line[i]
+        if in_quote is not None:
+            buf.append(ch)
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+
+        if ch in ("'", '"'):
+            in_quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+
+        # クォート外の空白直後の # 以降を行末コメントとして扱う
+        if ch == "#" and (not buf or buf[-1].isspace()):
+            break
+
+        # 3連続以上の & や単一 & は分割せず後段の危険記号検証で確実に拒否する
+        if ch == "&" and i + 1 < n and command_line[i + 1] == "&":
+            prev_is_amp = i > 0 and command_line[i - 1] == "&"
+            next_is_amp = i + 2 < n and command_line[i + 2] == "&"
+            if not prev_is_amp and not next_is_amp:
+                seg = "".join(buf).strip()
+                if not seg:
+                    raise CommandValidationError(f"&& の前後に有効なコマンドが必要です: {command_line}")
+                segments.append(seg)
+                buf = []
+                i += 2
+                continue
+
+        buf.append(ch)
+        i += 1
+
+    if in_quote is not None:
+        raise CommandValidationError(f"コマンドのクォートが閉じられていません: {command_line}")
+
+    tail = "".join(buf).strip()
+    if segments and not tail:
+        raise CommandValidationError(f"&& の後に有効なコマンドが必要です: {command_line}")
+    if tail:
+        segments.append(tail)
+    return segments
+
 def _tokenize_command_line(command_line: str, *, allow_outer_backtick: bool = False) -> List[str]:
     return _scan_command_tokens(command_line, strict=True, allow_outer_backtick=allow_outer_backtick)
 

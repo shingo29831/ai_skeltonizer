@@ -9,10 +9,12 @@ from .aistudio_command_tokens import (
     _PROMPT_PREFIX_RE,
     _SUBCOMMAND_BOOL_FLAGS,
     _SUBCOMMAND_VALUE_FLAGS,
+    CommandValidationError,
     _format_display_token,
     _scan_command_tokens,
     _unwrap_single_outer_backtick,
     normalize_subcommand_kind,
+    split_chained_aiskel_commands,
 )
 
 _UNWRAP_INLINE_BACKTICK_RE = re.compile(r"^`([^`\r\n]+)`$")
@@ -307,8 +309,31 @@ def extract_aiskel_commands(text: str) -> List[str]:
                     break
                 cleaned = cleaned[:-1].rstrip() + " " + next_raw
                 idx = next_idx
-            cleaned = _trim_trailing_prose_from_command(cleaned)
-        if cleaned and _has_valid_command_arguments(cleaned) and cleaned not in seen:
+            if "&&" in cleaned:
+                try:
+                    chained_segments = split_chained_aiskel_commands(cleaned)
+                except CommandValidationError:
+                    chained_segments = []
+                if len(chained_segments) > 1:
+                    # 各セグメントを個別にトリム・検証し、全セグメント有効時のみ連結コマンドとして採用する
+                    normalized_segments: List[str] = []
+                    all_valid = True
+                    for seg in chained_segments:
+                        seg_clean = _trim_trailing_prose_from_command(
+                            _PROMPT_PREFIX_RE.sub("", seg).strip()
+                        )
+                        if not seg_clean or not _has_valid_command_arguments(seg_clean):
+                            all_valid = False
+                            break
+                        normalized_segments.append(seg_clean)
+                    cleaned = " && ".join(normalized_segments) if all_valid else ""
+                else:
+                    cleaned = _trim_trailing_prose_from_command(cleaned)
+            else:
+                cleaned = _trim_trailing_prose_from_command(cleaned)
+        if cleaned and (
+            (" && " in cleaned) or _has_valid_command_arguments(cleaned)
+        ) and cleaned not in seen:
             seen.add(cleaned)
             commands.append(cleaned)
         idx += 1
