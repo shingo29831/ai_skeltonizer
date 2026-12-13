@@ -1,7 +1,8 @@
 """Module: @role: インメモリ仮想バッファによるトランザクション保証付きファイル置換・新規ノード挿入・コードおよびファイル削除を実行する。"""
 
+import ast
 from pathlib import Path
-from typing import Dict, Optional, Sequence, Union
+from typing import Dict, List, Optional, Sequence, Union
 
 from ...config import (
     WritePathPolicy,
@@ -11,6 +12,7 @@ from ..block_patcher import (
     apply_block_replacement,
     replace_blocks_in_lines,
 )
+from ..import_rewriter import rewrite_imports_for_moves
 from .applier_content import (
     apply_block_deletion_chunk,
     apply_empty_search_chunk,
@@ -78,6 +80,127 @@ _is_within_project = is_within_project
 _is_under_extra_allowed_dirs = is_under_extra_allowed_dirs
 _check_path_with_dynamic_dirs = check_path_with_dynamic_dirs
 _check_move_destination_policy = check_move_destination_policy
+
+def _to_rel_posix(
+    path: Path,
+    project_root: Path,
+    resolved_root: Path,
+    *,
+    preserve_case: bool = False,
+) -> Optional[str]:
+    if preserve_case:
+        for base in (project_root, resolved_root):
+            try:
+                return path.relative_to(base).as_posix()
+            except ValueError:
+                continue
+    try:
+        return path.resolve().relative_to(resolved_root).as_posix()
+    except ValueError:
+        try:
+            return path.relative_to(project_root).as_posix()
+        except ValueError:
+            return None
+
+def _has_valid_python_syntax_if_py(path: Path, content: Optional[str]) -> bool:
+    if path.suffix.lower() != ".py" or content is None:
+        return True
+    try:
+        ast.parse(content, filename=str(path))
+        return True
+    except SyntaxError:
+        return False
+
+def _apply_auto_import_rewrites(
+    state: PatchApplyState,
+    project_root: Path,
+    write_policy: WritePathPolicy,
+) -> List[Path]:
+    """移動チャンクが含まれる場合、仮想バッファを統合してインポート参照を自動更新する。"""
+    if not state.move_sources and not state.case_rename_targets:
+        return []
+
+    resolved_root = project_root.resolve()
+    move_map: Dict[str, str] = {}
+    for dst_path, src_path in state.move_sources.items():
+        # コミット時に構文エラーでロールバックされる移動先は他ファイルの参照を書き換えない
+        if not _has_valid_python_syntax_if_py(dst_path, state.file_contents.get(dst_path)):
+            continue
+        old_rel = _to_rel_posix(src_path, project_root, resolved_root)
+        new_rel = _to_rel_posix(dst_path, project_root, resolved_root)
+        if old_rel and new_rel and old_rel != new_rel:
+            move_map[old_rel] = new_rel
+
+    for dst_path in state.case_rename_targets:
+        if not dst_path.exists():
+            continue
+        if not _has_valid_python_syntax_if_py(dst_path, state.file_contents.get(dst_path)):
+            continue
+        old_rel = _to_rel_posix(dst_path, project_root, resolved_root, preserve_case=False)
+        new_rel = _to_rel_posix(dst_path, project_root, resolved_root, preserve_case=True)
+        if old_rel and new_rel and old_rel != new_rel:
+            move_map[old_rel] = new_rel
+
+    if not move_map:
+        return []
+
+    virtual_files: Dict[str, Optional[str]] = {}
+    existing_key_by_rel: Dict[str, Path] = {}
+    for path, content in state.file_contents.items():
+        # ケースのみリネーム先はresolve()が旧ケースを返すため新ケースを保持する
+        rel = _to_rel_posix(
+            path,
+            project_root,
+            resolved_root,
+            preserve_case=(path in state.case_rename_targets),
+        )
+        if not rel:
+            continue
+        existing_key_by_rel[rel] = path
+        if path in state.files_to_delete:
+            virtual_files[rel] = None
+        else:
+            virtual_files[rel] = content
+
+    for del_path in state.files_to_delete:
+        rel = _to_rel_posix(del_path, project_root, resolved_root)
+        if rel:
+            virtual_files[rel] = None
+
+    rewrite_result = rewrite_imports_for_moves(
+        project_root,
+        move_map,
+        virtual_files=virtual_files,
+    )
+    if not rewrite_result.has_changes:
+        return []
+
+    updated_paths: List[Path] = []
+    updated_rels: List[str] = []
+    applied_rewrites = 0
+
+    for rel_path in rewrite_result.updated_files:
+        change = rewrite_result.changes[rel_path]
+        # 既存バッファのPathキーを優先利用し、同一パッチ内手動編集との重複キーを防ぐ
+        target_path = existing_key_by_rel.get(rel_path, project_root / rel_path)
+        allowed, _ = check_path_with_dynamic_dirs(write_policy, target_path, state.extra_allowed_dirs)
+        if not allowed:
+            print(f"⏭ インポート自動更新スキップ (書き込みポリシー対象外): {rel_path}")
+            continue
+        state.original_contents.setdefault(target_path, change.original_content)
+        state.file_contents[target_path] = change.updated_content
+        state.modified_files.add(target_path)
+        updated_paths.append(target_path)
+        updated_rels.append(rel_path)
+        applied_rewrites += change.rewrite_count
+
+    if updated_paths:
+        print(
+            f"🔄 インポート自動更新: {len(updated_paths)}ファイル ({applied_rewrites}箇所): "
+            f"{', '.join(updated_rels)}"
+        )
+
+    return updated_paths
 
 def apply_patch(
     patch_text: str,
@@ -224,6 +347,8 @@ def apply_patch(
         else:
             apply_new_file_chunk(state, current_file, disp_path, replace_lines, revert=revert)
 
+    auto_updated_imports = _apply_auto_import_rewrites(state, project_root, write_policy)
+
     commit_kwargs: Dict[str, object] = {}
     if not show_diff:
         commit_kwargs["show_diff"] = False
@@ -237,6 +362,8 @@ def apply_patch(
         commit_kwargs["extra_allowed_dirs"] = sorted(state.extra_allowed_dirs)
     if state.case_rename_targets:
         commit_kwargs["case_rename_targets"] = sorted(state.case_rename_targets)
+    if auto_updated_imports:
+        commit_kwargs["auto_updated_imports"] = auto_updated_imports
     return commit_patch_transaction(
         file_contents=state.file_contents,
         original_contents=state.original_contents,

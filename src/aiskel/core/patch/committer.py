@@ -102,6 +102,7 @@ def commit_patch_transaction(
     move_sources: Optional[Dict[Path, Path]] = None,
     extra_allowed_dirs: Optional[Sequence[Path]] = None,
     case_rename_targets: Optional[Sequence[Path]] = None,
+    auto_updated_imports: Optional[Sequence[Path]] = None,
 ) -> PatchResult:
     """構文検証・ドライラン出力・ディスクへのトランザクションコミットを一括実行する。"""
     write_policy = (
@@ -167,6 +168,10 @@ def commit_patch_transaction(
         and p not in syntax_error_files
         and (p in bin_map or (p in file_contents and file_contents[p] is not None))
     ]
+    final_auto_updated_imports = [
+        p for p in (auto_updated_imports or ())
+        if p in modified_files and p not in syntax_error_files and p not in files_to_delete
+    ]
     created_top_dirs = find_new_top_directories(write_targets, project_root)
 
     if dry_run:
@@ -194,6 +199,7 @@ def commit_patch_transaction(
             failed_details,
             created_dirs=created_top_dirs,
             policy_added_dirs=policy_added_dirs,
+            auto_updated_imports=final_auto_updated_imports,
         )
 
     rollback_snapshot: Dict[Path, Optional[bytes]] = {}
@@ -290,4 +296,5 @@ def commit_patch_transaction(
         created_dirs=created_top_dirs,
         policy_added_dirs=policy_added_dirs,
         rollback_snapshot=rollback_snapshot,
+        auto_updated_imports=final_auto_updated_imports,
     )
