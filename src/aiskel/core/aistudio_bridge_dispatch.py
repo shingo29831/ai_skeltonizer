@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from .aistudio_bridge_execution import (
     handle_execute_command,
+    handle_run_command_with_approval,
     handle_run_shell_command,
     handle_trigger_run,
 )
