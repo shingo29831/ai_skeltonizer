@@ -154,6 +154,7 @@ class CachedFileSummary:
     skeleton_chars: int = 0
     skeleton_tokens: int = 0
     updated_at: float = 0.0
+    split_analyzed: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -173,6 +174,7 @@ class CachedFileSummary:
             "skeleton_chars": self.skeleton_chars,
             "skeleton_tokens": self.skeleton_tokens,
             "updated_at": self.updated_at,
+            "split_analyzed": self.split_analyzed,
         }
 
     @classmethod
@@ -204,6 +206,7 @@ class CachedFileSummary:
             skeleton_chars=_safe_int(raw.get("skeleton_chars")),
             skeleton_tokens=_safe_int(raw.get("skeleton_tokens")),
             updated_at=_safe_float(raw.get("updated_at")),
+            split_analyzed=bool(raw.get("split_analyzed", False)),
         )
 
 @dataclass
@@ -446,6 +449,154 @@ class SummaryCacheStore:
         for rel_path in removed:
             target_data.entries.pop(rel_path, None)
         return removed
+
+    def is_split_analyzed(
+        self,
+        file_path: Union[Path, str],
+        *,
+        data: Optional[SummaryCacheData] = None,
+        verify_hash: bool = True,
+    ) -> bool:
+        """指定ファイルが現行内容のハッシュ値で分割分析済みかを判定する。"""
+        target_data = data if data is not None else self.data
+        try:
+            rel_path = self.normalize_rel_path(file_path)
+        except ValueError:
+            return False
+
+        entry = target_data.entries.get(rel_path)
+        if entry is None or not entry.split_analyzed or not entry.content_hash:
+            return False
+
+        if not verify_hash:
+            return True
+
+        resolved_src = (
+            file_path
+            if isinstance(file_path, Path) and file_path.is_absolute()
+            else (self.project_root / rel_path)
+        )
+        try:
+            current_hash = compute_file_hash(resolved_src)
+        except OSError:
+            return False
+        return current_hash == entry.content_hash
+
+    def mark_split_analyzed(
+        self,
+        file_path: Union[Path, str],
+        *,
+        analyzed: bool = True,
+        content_hash: Optional[str] = None,
+        data: Optional[SummaryCacheData] = None,
+        save: bool = False,
+    ) -> bool:
+        """指定ファイルの分割分析済みフラグを現在ハッシュ値と共に記録・更新する。"""
+        target_data = data if data is not None else self.data
+        try:
+            rel_path = self.normalize_rel_path(file_path)
+        except ValueError:
+            return False
+
+        resolved_src = (
+            file_path
+            if isinstance(file_path, Path) and file_path.is_absolute()
+            else (self.project_root / rel_path)
+        )
+        resolved_hash = content_hash.strip() if isinstance(content_hash, str) else None
+        file_size: Optional[int] = None
+        mtime_ns: Optional[int] = None
+        if not resolved_hash:
+            try:
+                stat_res = resolved_src.stat()
+                file_size = stat_res.st_size
+                mtime_ns = stat_res.st_mtime_ns
+                resolved_hash = compute_file_hash(resolved_src)
+            except OSError:
+                resolved_hash = None
+
+        if analyzed and not resolved_hash:
+            return False
+
+        entry = target_data.entries.get(rel_path)
+        if entry is None:
+            if not analyzed or not resolved_hash:
+                return False
+            target_data.entries[rel_path] = CachedFileSummary(
+                rel_path=rel_path,
+                content_hash=resolved_hash,
+                file_size=file_size or 0,
+                mtime_ns=mtime_ns or 0,
+                updated_at=time.time(),
+                split_analyzed=True,
+            )
+        else:
+            if resolved_hash and resolved_hash != entry.content_hash:
+                # ハッシュ更新時に旧スケルトンが未変更扱いになるのを防ぐため再解析を強制する
+                entry.content_hash = resolved_hash
+                entry.config_fingerprint = ""
+                entry.is_binary = False
+                entry.skeleton_code = None
+                entry.roles = []
+                entry.dependency = None
+            if file_size is not None:
+                entry.file_size = file_size
+            if mtime_ns is not None:
+                entry.mtime_ns = mtime_ns
+            entry.split_analyzed = bool(analyzed)
+            entry.updated_at = time.time()
+
+        if save:
+            self.save(target_data)
+        return True
+
+    def invalidate_split_analyzed(
+        self,
+        file_paths: Iterable[Union[Path, str]],
+        *,
+        data: Optional[SummaryCacheData] = None,
+        force: bool = False,
+        save: bool = True,
+    ) -> List[str]:
+        """変更・削除でハッシュ値が変化したファイルの分割分析済みフラグをリセットする。"""
+        target_data = data if data is not None else self.data
+        invalidated: List[str] = []
+        seen: Set[str] = set()
+
+        for file_path in file_paths:
+            try:
+                rel_path = self.normalize_rel_path(file_path)
+            except ValueError:
+                continue
+            if rel_path in seen:
+                continue
+            seen.add(rel_path)
+
+            entry = target_data.entries.get(rel_path)
+            if entry is None or not entry.split_analyzed:
+                continue
+
+            should_reset = force
+            if not should_reset:
+                resolved_src = (
+                    file_path
+                    if isinstance(file_path, Path) and file_path.is_absolute()
+                    else (self.project_root / rel_path)
+                )
+                try:
+                    current_hash = compute_file_hash(resolved_src)
+                    should_reset = current_hash != entry.content_hash
+                except OSError:
+                    should_reset = True
+
+            if should_reset:
+                entry.split_analyzed = False
+                entry.updated_at = time.time()
+                invalidated.append(rel_path)
+
+        if invalidated and save:
+            self.save(target_data)
+        return invalidated
 
     def clear(self) -> bool:
         """メモリ上および永続化済みの要約キャッシュをすべて消去する。"""

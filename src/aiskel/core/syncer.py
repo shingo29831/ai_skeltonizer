@@ -375,6 +375,13 @@ class ProjectSyncer:
 
             content_hash = diff_result.computed_hashes.get(rel_path)
             if content_hash:
+                # ハッシュ変化時のみ分析済みフラグをリセットし、設定変更等の再解析時は維持する
+                prev_entry = cache_data.entries.get(rel_path)
+                preserved_split_analyzed = bool(
+                    prev_entry is not None
+                    and prev_entry.content_hash == content_hash
+                    and prev_entry.split_analyzed
+                )
                 cache_store.upsert_entry(
                     CachedFileSummary(
                         rel_path=rel_path,
@@ -392,6 +399,7 @@ class ProjectSyncer:
                         raw_tokens=raw_tokens,
                         skeleton_chars=skeleton_chars,
                         skeleton_tokens=skeleton_tokens,
+                        split_analyzed=preserved_split_analyzed,
                     ),
                     data=cache_data,
                 )

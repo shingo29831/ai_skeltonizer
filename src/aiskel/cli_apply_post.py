@@ -3,7 +3,7 @@ import inspect
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from .cli_apply_io import (
     _format_command_summary,
@@ -19,12 +19,32 @@ from .cli_interaction import (
     rollback_modified_files,
 )
 from .core.clipboard import set_clipboard_text
+from .core.summary_cache import SummaryCacheStore
 from .core.test_runner import (
     run_preflight_validation,
     run_static_analysis,
     run_validation_test,
 )
 
+
+def reset_split_analyzed_for_modified_files(
+    project_root: Path,
+    modified_files: Iterable[Path],
+    *,
+    output_dir: Optional[Path] = None,
+) -> List[str]:
+    """パッチ適用で変更されたファイルのハッシュ変化を検知し、分割分析済みフラグをリセットする。"""
+    targets = list(modified_files)
+    if not targets:
+        return []
+    try:
+        cache_store = SummaryCacheStore(project_root, output_dir)
+        if not cache_store.cache_file.is_file():
+            return []
+        cache_data = cache_store.load()
+        return cache_store.invalidate_split_analyzed(targets, data=cache_data, save=True)
+    except OSError:
+        return []
 
 def try_revert_last_commit(
     project_root: Path,
@@ -265,6 +285,9 @@ def finalize_apply_commit(
     confirm = confirm_fn or prompt_user_confirmation
     commit_exec = commit_fn or execute_git_commit
     rollback = rollback_fn or rollback_modified_files
+
+    # --no-sync時でもパッチ適用によるファイル変更で分析済みフラグを確実に無効化する
+    reset_split_analyzed_for_modified_files(project_root, total_modified_files)
 
     commit_msg = initial_commit_msg or "chore: apply patch"
     # -y指定時はcommitタグ不在でもデフォルトメッセージで自動コミットを成立させる
