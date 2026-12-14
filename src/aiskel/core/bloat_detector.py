@@ -83,6 +83,29 @@ def is_bloated_metrics(
     """行数・文字数が肥大化閾値以上かを判定する。"""
     return lines >= max_lines or chars >= max_chars
 
+def sort_bloated_files(
+    bloated: List[BloatFileInfo],
+    *,
+    max_lines: int = DEFAULT_BLOAT_MAX_LINES,
+    max_chars: int = DEFAULT_BLOAT_MAX_CHARS,
+    by_size: bool = False,
+) -> List[BloatFileInfo]:
+    """肥大化ファイル一覧を決定論的な優先順（降順・同率時は相対パス昇順）でソートして返す。"""
+    if by_size:
+        return sorted(bloated, key=lambda x: (-x.chars, -x.lines, x.rel_path.lower(), x.rel_path))
+    safe_lines = max(max_lines, 1)
+    safe_chars = max(max_chars, 1)
+    return sorted(
+        bloated,
+        key=lambda x: (
+            -(x.lines / safe_lines + x.chars / safe_chars),
+            -x.chars,
+            -x.lines,
+            x.rel_path.lower(),
+            x.rel_path,
+        ),
+    )
+
 def is_file_bloated(
     file_path: Path,
     project_root: Path,
@@ -172,11 +195,13 @@ def scan_project_files(
         if is_target:
             bloated.append(info)
 
-    if sort_by_chars_desc:
-        bloated.sort(key=lambda x: (-x.chars, -x.lines, x.rel_path.lower()))
-    else:
-        # なぜ必要か: より重篤な肥大化ファイルから優先して分割対処させるため
-        bloated.sort(key=lambda x: (x.lines / max(max_lines, 1) + x.chars / max(max_chars, 1)), reverse=True)
+    # なぜ必要か: より重篤な肥大化ファイルから決定論的な順序で分割対処させるため
+    bloated = sort_bloated_files(
+        bloated,
+        max_lines=max_lines,
+        max_chars=max_chars,
+        by_size=sort_by_chars_desc,
+    )
     return bloated, all_files
 
 def detect_bloated_files(

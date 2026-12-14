@@ -6,6 +6,7 @@ from typing import Any, Dict, Tuple
 from ..prompt_constraints import OrganizeOptions
 from .aistudio_auto_organize_prompts import ORGANIZE_PHASE_SPLIT
 from .aistudio_auto_split import (
+    NO_BLOATED_SPLIT_TARGETS_MESSAGE,
     build_split_combined_text,
     collect_bloat_targets_sorted_by_size,
     filter_bloat_targets_by_selection,
@@ -105,7 +106,7 @@ def handle_split_prompt(bridge: Any, payload: Dict[str, object]) -> Tuple[int, D
     )
     if target_err is not None or target_info is None:
         body: Dict[str, object] = {"ok": False, "message": target_err or "対象ファイル指定が不正です"}
-        if target_err == EMPTY_SPLIT_SELECTION_MESSAGE:
+        if target_err in (EMPTY_SPLIT_SELECTION_MESSAGE, NO_BLOATED_SPLIT_TARGETS_MESSAGE):
             body["skipped"] = True
         return int(HTTPStatus.BAD_REQUEST), body
 
@@ -184,9 +185,18 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
     )
     if target_err is not None or target_info is None:
         body: Dict[str, object] = {"ok": False, "message": target_err or "対象ファイル指定が不正です"}
-        if target_err == EMPTY_SPLIT_SELECTION_MESSAGE:
+        if target_err in (EMPTY_SPLIT_SELECTION_MESSAGE, NO_BLOATED_SPLIT_TARGETS_MESSAGE):
             body["skipped"] = True
         return int(HTTPStatus.BAD_REQUEST), body
+
+    phase, phase_err = extract_organize_phase_from_payload(payload)
+    if phase_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": phase_err}
+    if phase is not None and phase != ORGANIZE_PHASE_SPLIT:
+        return int(HTTPStatus.BAD_REQUEST), {
+            "ok": False,
+            "message": f"コード分割エンドポイントではフェーズ '{phase}' を指定できません",
+        }
 
     source_site, source_url, new_chat_url = resolve_bridge_handoff_target(
         bridge,
@@ -200,6 +210,10 @@ def handle_split_handoff(bridge: Any, payload: Dict[str, object]) -> Tuple[int, 
         default_allow_rename=allow_reorganize,
         default_allow_move=allow_reorganize,
     )
+    if phase == ORGANIZE_PHASE_SPLIT:
+        # 自動整理のコード分割フェーズではリネーム・階層移動を混在させない
+        allow_reorganize = False
+        organize_opts = OrganizeOptions(allow_split=True, allow_rename=False, allow_move=False)
     bridge_output_dir = getattr(bridge, "output_dir", None)
     with bridge._exec_lock:
         try:

@@ -24,12 +24,16 @@ from .bloat_detector import (
     DEFAULT_BLOAT_MAX_LINES,
     BloatFileInfo,
     count_file_metrics,
+    is_bloated_metrics,
+    is_path_excluded,
     scan_project_files,
+    sort_bloated_files,
 )
 from .code_extractor import detect_language
 from .organize_context_summary import OrganizeContextLimits, build_organize_context_summary
 
 DEFAULT_SPLIT_CONTEXT_MAX_CHARS = 4500
+NO_BLOATED_SPLIT_TARGETS_MESSAGE = "選択されたファイルに肥大化対象がありません"
 
 def build_split_low_token_guidance_section() -> str:
     """自動分割時のファサード維持優先と過剰な全文取得抑止ルールを返す。"""
@@ -113,7 +117,12 @@ def collect_bloat_targets_sorted_by_size(
     )
     if selected_files is not None:
         bloated = filter_bloat_targets_by_selection(bloated, selected_files, project_root=resolved_root)
-    bloated.sort(key=lambda item: (item.chars, item.lines), reverse=True)
+    bloated = sort_bloated_files(
+        bloated,
+        max_lines=max_lines,
+        max_chars=max_chars,
+        by_size=True,
+    )
     return bloated, max_lines, max_chars
 
 def format_bloat_targets_payload(
@@ -158,6 +167,7 @@ def validate_split_target_request(
     output_dir: Optional[Path] = None,
     *,
     default_allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
+    require_bloated: bool = True,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """分割リクエスト内の対象ファイルパスと各種メトリクスを検証・正規化する。"""
     reorg_opt, reorg_err = extract_allow_reorganize_option(
@@ -181,9 +191,25 @@ def validate_split_target_request(
     if selection.is_empty_selection:
         return None, EMPTY_SPLIT_SELECTION_MESSAGE
 
+    resolved_root = project_root.resolve()
+    bloated_order_paths: Optional[List[str]] = None
+    if selection.provided and selection.items:
+        # 選択済みファイルのうち肥大化対象のみを肥大化順で抽出し、順序と総数の基準にする
+        bloated_targets, _, _ = collect_bloat_targets_sorted_by_size(
+            resolved_root,
+            output_dir=output_dir,
+            selected_files=selection.items,
+        )
+        bloated_order_paths = [item.rel_path for item in bloated_targets]
+
     raw_target = payload.get("target_file")
     if raw_target is None and selection.provided and selection.items:
-        raw_target = selection.items[0]
+        if require_bloated:
+            if not bloated_order_paths:
+                return None, NO_BLOATED_SPLIT_TARGETS_MESSAGE
+            raw_target = bloated_order_paths[0]
+        else:
+            raw_target = bloated_order_paths[0] if bloated_order_paths else selection.items[0]
     if not isinstance(raw_target, str) or not raw_target.strip():
         return None, "target_file を文字列で指定してください"
     if "\x00" in raw_target or "\n" in raw_target or "\r" in raw_target:
@@ -194,7 +220,6 @@ def validate_split_target_request(
     if candidate_input.is_absolute():
         return None, "target_file はプロジェクトルートからの相対パスで指定してください"
 
-    resolved_root = project_root.resolve()
     try:
         resolved_target = (resolved_root / candidate_input).resolve()
     except OSError:
@@ -211,7 +236,7 @@ def validate_split_target_request(
 
     metrics = count_file_metrics(resolved_target)
 
-    meta_lines, meta_chars, _ = load_bloat_config_from_meta(resolved_root, output_dir)
+    meta_lines, meta_chars, meta_excludes = load_bloat_config_from_meta(resolved_root, output_dir)
     default_max_lines = _resolve_positive_threshold(meta_lines, DEFAULT_BLOAT_MAX_LINES)
     default_max_chars = _resolve_positive_threshold(meta_chars, DEFAULT_BLOAT_MAX_CHARS)
 
@@ -223,12 +248,22 @@ def validate_split_target_request(
         chars = _parse_positive_int(payload.get("chars"), 1)
     max_lines = _parse_positive_int(payload.get("max_lines"), default_max_lines)
     max_chars = _parse_positive_int(payload.get("max_chars"), default_max_chars)
-    default_total_files = len(selection.items) if selection.provided else 1
-    default_file_index = (
-        selection.items.index(rel_path) + 1
-        if (selection.provided and rel_path in selection.items)
-        else 1
-    )
+    if require_bloated:
+        if meta_excludes and is_path_excluded(resolved_target, resolved_root, meta_excludes):
+            return None, f"肥大化分割の除外対象ファイルです: {rel_path}"
+        if not is_bloated_metrics(lines, chars, max_lines=max_lines, max_chars=max_chars):
+            return None, f"肥大化基準を満たしていないファイルはコード分割対象外です: {rel_path}"
+
+    if bloated_order_paths is not None and rel_path in bloated_order_paths:
+        default_total_files = len(bloated_order_paths)
+        default_file_index = bloated_order_paths.index(rel_path) + 1
+    else:
+        default_total_files = len(selection.items) if selection.provided else 1
+        default_file_index = (
+            selection.items.index(rel_path) + 1
+            if (selection.provided and rel_path in selection.items)
+            else 1
+        )
     total_files = _parse_positive_int(payload.get("total_files"), default_total_files)
     file_index = max(1, min(total_files, _parse_positive_int(payload.get("file_index"), default_file_index)))
 
