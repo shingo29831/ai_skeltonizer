@@ -84,6 +84,15 @@
           advancePastEmptyOrganizeTarget(splitState, options, finish);
           return;
         }
+        // 409(タブ不整合)を除く肥大化対象0件(skipped)は正常終了として扱う
+        if (!isOrganize && res && res.status !== 409 && data.skipped) {
+          const skipMsg = (data && data.message) || 'aiskel b: 肥大化ファイルは検出されませんでした';
+          clearAutoSplitState();
+          syncAutoSplitUiState();
+          showToast(skipMsg, false);
+          finish(true, '');
+          return;
+        }
         if (!res || !res.connected || !data.ok || !data.combined_text) {
           const errMsg = (data && data.message) || (res && res.error) || (modeLabel + 'プロンプトの取得に失敗しました');
           clearAutoSplitState();
@@ -194,6 +203,15 @@
         advancePastEmptyOrganizeTarget(splitState, options, finish);
         return;
       }
+      // 409(タブ不整合)を除く肥大化対象0件(skipped)は正常終了として扱う
+      if (!isOrganize && res && res.status !== 409 && data.skipped) {
+        const skipMsg = (data && data.message) || 'aiskel b: 肥大化ファイルは検出されませんでした';
+        clearAutoSplitState();
+        syncAutoSplitUiState();
+        showToast(skipMsg, false);
+        finish(true, '');
+        return;
+      }
       if (!res || !res.connected || !data.ok) {
         const errMsg = (data && data.message) || (res && res.error) || '次対象の新規タブ引き継ぎに失敗しました';
         clearAutoSplitState();
@@ -297,7 +315,10 @@
         if (!files.length) {
           clearAutoSplitState();
           syncAutoSplitUiState();
-          showToast('aiskel b: 肥大化ファイルは検出されませんでした', false);
+          const emptyMsg = hasSelectedFiles
+            ? 'aiskel b: 選択されたファイルに肥大化ファイルは検出されませんでした'
+            : 'aiskel b: 肥大化ファイルは検出されませんでした';
+          showToast(emptyMsg, false);
           finish();
           return;
         }
