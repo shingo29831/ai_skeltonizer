@@ -123,9 +123,9 @@ def build_continuation_prompt(
 ) -> str:
     """AI応答またはコードブロックが途中停止・途切れた際の復旧用継続プロンプトを生成する。"""
     patch_format = (
-        "`移動:` / `名前変更:` または `ファイルパス:` / `<<<<`・`====`・`>>>>` / `<commit>` 形式"
+        "`移動:` / `名前変更:` または `ファイルパス:` / `<<<< [R|D|W|A|P|B]`〜`>>>>` / `<commit>` 形式（削除は `<<<< D`）"
         if tab_mode == HandoffKind.DIR_ORGANIZE.value
-        else "`ファイルパス:` / `<<<<`・`====`・`>>>>` / `<commit>` 形式"
+        else "`ファイルパス:` / `<<<< [R|D|W|A|P|B]`〜`>>>>` / `<commit>` 形式（削除は `<<<< D`）"
     )
     tail_preview = ""
     stripped = (partial_response or "").strip()
@@ -168,7 +168,7 @@ def build_no_patch_recovery_prompt(
             "現在は**1度目探索フェーズ（タスク分割・対象選定）**です。"
             "このフェーズでは `aiskel a` パッチや `aiskel c` コマンドは実行・出力しません。\n"
             f"{missing_detail}\n"
-            "- 修正パッチ（`<<<<`・`====`・`>>>>`）や `aiskel c` コマンドは出力せず、"
+            "- 修正パッチ（`<<<< ... >>>>`）や `aiskel c` コマンドは出力せず、"
             "先の `<ai_directory_index>` に記載された実在ディレクトリ・ファイルパスを指定して "
             "`<task>...</task>` と `<dirs>...</dirs>` の組を出力してください。\n"
             "- `...` や `path/to/dir1` などのダミーパスは使用しないでください。\n"
@@ -179,7 +179,7 @@ def build_no_patch_recovery_prompt(
     if has_pending_patch:
         return (
             "=== パッチ未出力エラー（レビュー応答） ===\n"
-            "先のパッチに対するレビュー応答に、修正パッチ（コードブロック内の `ファイルパス:` / `<<<<`・`====`・`>>>>` / `<commit>`）"
+            "先のパッチに対するレビュー応答に、修正パッチ（コードブロック内の `ファイルパス:` / `<<<< [R|D|W|A|P|B]`〜`>>>>` / `<commit>`、削除は `<<<< D`）"
             f"も完了合図（`{PATCH_HANDOFF_STOP_SIGNAL}`）も含まれていませんでした。\n"
             "- 修正が必要な場合は、現行コードベースへ単体適用できる修正パッチをコードブロックで出力してください。\n"
             f"- 修正が不要な場合は、コードブロック外の単独行に `{PATCH_HANDOFF_STOP_SIGNAL}` を出力してください。"
@@ -188,14 +188,14 @@ def build_no_patch_recovery_prompt(
         return (
             f"=== パッチ未出力エラー ({config_infer_target}) ===\n"
             f"`{config_infer_target}` に対する適用可能なパッチが出力されませんでした。\n"
-            "コードブロック内に `ファイルパス:` / `<<<<`・`====`・`>>>>` / `<commit>` 形式でパッチを出力するか、"
+            "コードブロック内に `ファイルパス:` / `<<<< W`（または `<<<< R`＋`====`）〜`>>>>` / `<commit>` 形式でパッチを出力するか、"
             f"変更不要の場合のみコードブロック外に `{PATCH_HANDOFF_STOP_SIGNAL}` を単独行で出力してください。"
         )
 
     patch_format_note = (
-        "`移動:` / `名前変更:` または `ファイルパス:` / `<<<<`・`====`・`>>>>` / `<commit>` 形式のパッチ"
+        "`移動:` / `名前変更:` または `ファイルパス:` / `<<<< [R|D|W|A|P|B]`〜`>>>>` / `<commit>` 形式のパッチ（削除は `<<<< D`）"
         if tab_mode == HandoffKind.DIR_ORGANIZE.value
-        else "`ファイルパス:` / `<<<<`・`====`・`>>>>` / `<commit>` 形式のパッチ"
+        else "`ファイルパス:` / `<<<< [R|D|W|A|P|B]`〜`>>>>` / `<commit>` 形式のパッチ（削除は `<<<< D`）"
     )
     if has_apply_command_mention:
         return (
@@ -208,7 +208,7 @@ def build_no_patch_recovery_prompt(
     if analysis is not None and analysis.is_truncated:
         return (
             f"=== 出力途中停止エラー{task_hint} ===\n"
-            "応答のコードブロックまたはパッチ区切り（`<<<<`・`====`・`>>>>`）が途中で途切れて完結していませんでした。\n"
+            "応答のコードブロックまたはパッチ区切り（`<<<< ... >>>>`）が途中で途切れて完結していませんでした。\n"
             f"- 省略や途中からの断片ではなく、閉じたコードブロック内に {patch_format_note} の完全版を最初から最後まで出力してください。\n"
             "- 追加調査が必要な場合は、1行ワンライナーの `aiskel c ...` コマンドのみを出力してください。\n"
             f"- 変更不要で終了する場合のみ、コードブロック外の単独行に `{PATCH_HANDOFF_STOP_SIGNAL}` を出力してください。"
