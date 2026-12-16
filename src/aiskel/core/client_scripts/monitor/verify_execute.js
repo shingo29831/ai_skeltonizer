@@ -179,11 +179,16 @@
     }
     // 自動送信ON時または手動再検証時は置換コード・終了合図検知で引き継ぎ/適用を起動
     if ((autoRunEnabledNow || forceReverify) && hasHandoffTransport && (hasPatchBlock || stopHandoffRequested)) {
+      const explicitOpenNewTab = typeof opts.openNewTab === 'boolean'
+        ? opts.openNewTab
+        : (typeof opts.patchHandoffOpenNewTab === 'boolean' ? opts.patchHandoffOpenNewTab : undefined);
       triggerPatchHandoff(ctx, finishedRunSeq, stopHandoffRequested, {
         hasPatchBlock,
         forceReverify,
         expectedUrl: verificationExpectedUrl,
         sourceSite: verificationSite || undefined,
+        newChatUrl: (typeof opts.newChatUrl === 'string' && opts.newChatUrl.trim()) ? opts.newChatUrl.trim() : opts.new_chat_url,
+        openNewTab: explicitOpenNewTab,
         onDone: notifyResult,
       });
       return;

@@ -53,7 +53,8 @@
     return origin + basePath;
   }
 
-  function buildDispatchSiteMetadata(sourceUrl, fallbackUrl) {
+  function buildDispatchSiteMetadata(sourceUrl, fallbackUrl, options) {
+    const opts = options || {};
     const currentUrl = typeof window !== 'undefined' && window.location && typeof window.location.href === 'string'
       ? window.location.href.trim()
       : '';
@@ -68,9 +69,13 @@
       .map((v) => v.trim());
     const effectiveUrl = candidates.find((v) => inferDispatchSiteFromUrl(v)) || candidates[0] || '';
     const sourceSite = inferDispatchSiteFromUrl(effectiveUrl) || hostSite;
-    let newChatUrl = typeof buildSameAccountNewChatUrl === 'function' && effectiveUrl
-      ? buildSameAccountNewChatUrl(effectiveUrl)
-      : '';
+    const explicitNewChatUrl = [opts.newChatUrl, opts.new_chat_url]
+      .find((v) => typeof v === 'string' && v.trim());
+    let newChatUrl = explicitNewChatUrl && (!sourceSite || inferDispatchSiteFromUrl(explicitNewChatUrl) === sourceSite)
+      ? explicitNewChatUrl.trim()
+      : (typeof buildSameAccountNewChatUrl === 'function' && effectiveUrl
+        ? buildSameAccountNewChatUrl(effectiveUrl)
+        : '');
     // buildSameAccountNewChatUrl未定義やサイト不一致URL返却時も現在サイトとアカウント情報を維持
     if (sourceSite && (!newChatUrl || inferDispatchSiteFromUrl(newChatUrl) !== sourceSite)) {
       newChatUrl = buildDispatchSameSiteNewChatUrl(effectiveUrl, sourceSite);
@@ -81,6 +86,37 @@
       tab_url: effectiveUrl || undefined,
       new_chat_url: newChatUrl || undefined,
     };
+  }
+
+  function navigateToSameTabNewChatForHandoff(data, dispatchSiteMeta) {
+    const handoffId = String((data && data.handoff_id) || '').trim();
+    if (handoffId) {
+      if (typeof savePendingHandoffIdFallback === 'function') {
+        savePendingHandoffIdFallback(handoffId);
+      } else {
+        try {
+          window.sessionStorage.setItem('aiskel_ext_pending_handoff_id', handoffId);
+        } catch (_e) {}
+      }
+    }
+    const siteHint = (dispatchSiteMeta && dispatchSiteMeta.source_site) || '';
+    const rawTarget = (
+      (data && typeof data.new_chat_url === 'string' && data.new_chat_url.trim()) ||
+      (dispatchSiteMeta && typeof dispatchSiteMeta.new_chat_url === 'string' && dispatchSiteMeta.new_chat_url.trim()) ||
+      buildDispatchSameSiteNewChatUrl(window.location.href, siteHint)
+    );
+    if (!rawTarget) return false;
+    // コールバック完了とトースト表示を待ってから同一タブで新規チャットへ遷移する
+    window.setTimeout(() => {
+      try {
+        if (window.location.href === rawTarget) {
+          window.location.reload();
+        } else {
+          window.location.assign(rawTarget);
+        }
+      } catch (_e) {}
+    }, 150);
+    return true;
   }
 
   function createDispatchThreadSnapshot(ctx) {
@@ -441,6 +477,9 @@
           detail: trackDetail,
         })
       : 0;
+    const explicitOpenNewTab = typeof opts.openNewTab === 'boolean'
+      ? opts.openNewTab
+      : (typeof opts.patchHandoffOpenNewTab === 'boolean' ? opts.patchHandoffOpenNewTab : undefined);
     const handoffPayload = {
       turn_id: turnId,
       response_text: responseText,
@@ -448,6 +487,7 @@
       source_url: dispatchSiteMeta.source_url,
       tab_url: dispatchSiteMeta.tab_url,
       new_chat_url: dispatchSiteMeta.new_chat_url,
+      patch_handoff_open_new_tab: explicitOpenNewTab,
       stop_handoff: isStopRequested,
       force: forceReverify,
       discovery_mode: isDiscoveryMode,
@@ -541,10 +581,21 @@
                 resetAutoApplyErrorRetries();
                 if (typeof refreshBindingStatus === 'function') refreshBindingStatus();
                 if (typeof clearErrorPanel === 'function') clearErrorPanel();
+                const isSameTabNewChat = Boolean(data.same_tab_new_chat || data.open_new_tab === false);
                 const remainNote = typeof data.remaining_auto_tabs === 'number'
-                  ? (' (新規タブ残り回数: ' + data.remaining_auto_tabs + ')')
+                  ? (' (検証残り回数: ' + data.remaining_auto_tabs + ')')
                   : '';
-                if (data.check_attempted && !data.check_passed) {
+                if (isSameTabNewChat) {
+                  if (data.check_attempted && !data.check_passed) {
+                    showToast(
+                      'aiskel a --check エラー検出 -> 同一タブの新規チャットへ引き継ぎます' + remainNote,
+                      true
+                    );
+                  } else {
+                    showToast('aiskel パッチを検知 -> 同一タブの新規チャットへ要約とともに引き継ぎます' + remainNote, false);
+                  }
+                  navigateToSameTabNewChatForHandoff(data, dispatchSiteMeta);
+                } else if (data.check_attempted && !data.check_passed) {
                   showToast(
                     'aiskel a --check エラー検出 -> エラー結果を含めて新規タブへ引き継ぎます' + remainNote,
                     true

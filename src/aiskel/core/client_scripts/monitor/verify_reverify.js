@@ -330,10 +330,17 @@
         if (typeof resetAutoApplyErrorRetries === 'function') {
           resetAutoApplyErrorRetries();
         }
+        const explicitOpenNewTab = typeof opts.openNewTab === 'boolean'
+          ? opts.openNewTab
+          : (typeof opts.patchHandoffOpenNewTab === 'boolean'
+            ? opts.patchHandoffOpenNewTab
+            : (typeof opts.open_new_tab === 'boolean' ? opts.open_new_tab : undefined));
         executeResponseVerification(ctx, currentSig, currentRunSeq, {
           forceReverify: true,
           expectedUrl: startUrl,
           sourceSite: opts.sourceSite || opts.source_site,
+          newChatUrl: (typeof opts.newChatUrl === 'string' && opts.newChatUrl.trim()) ? opts.newChatUrl.trim() : opts.new_chat_url,
+          openNewTab: explicitOpenNewTab,
           onComplete: (res) => {
             const resData = (res && res.data && typeof res.data === 'object') ? res.data : null;
             const handledAction = Boolean(

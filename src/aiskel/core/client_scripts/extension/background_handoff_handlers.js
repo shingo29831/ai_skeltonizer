@@ -89,10 +89,12 @@
             autoOpenOnNew: false,
           }).catch(() => {});
         }
+        const isSameTabNewChat = Boolean(data.same_tab_new_chat || data.open_new_tab === false);
         const shouldOpenTab = Boolean(
           res.connected &&
           data.ok &&
           data.handoff_id &&
+          !isSameTabNewChat &&
           (data.next_task_handoff || (!data.skipped && !data.stop_signal_detected && !payload.stop_handoff))
         );
         if (!shouldOpenTab) {
