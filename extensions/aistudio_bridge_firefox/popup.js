@@ -1,5 +1,7 @@
 'use strict';
 
+const OPEN_NEW_TAB_STORAGE_KEY = "aiskel_verify_open_new_tab";
+const OPEN_NEW_TAB_DIRTY_KEY = "aiskel_verify_open_new_tab_dirty";
 const ALLOW_REORGANIZE_STORAGE_KEY = "aiskel_allow_reorganize";
 const ALLOW_REORGANIZE_DIRTY_KEY = "aiskel_allow_reorganize_dirty";
 const APP_MODE_STORAGE_KEY = "aiskel_app_mode";
@@ -38,6 +40,8 @@ const remainTabsLabel = document.getElementById('remain-tabs-label');
 const maxTabsDecBtn = document.getElementById('max-tabs-dec');
 const maxTabsInput = document.getElementById('max-tabs-input');
 const maxTabsIncBtn = document.getElementById('max-tabs-inc');
+const openNewTabCheckbox = document.getElementById('open-new-tab-checkbox');
+const openNewTabStatus = document.getElementById('open-new-tab-status');
 const allowReorganizeCheckbox = document.getElementById('allow-reorganize-checkbox');
 const allowReorganizeStatus = document.getElementById('allow-reorganize-status');
 const autoVersionEnabledCheckbox = document.getElementById('auto-version-enabled-checkbox');
@@ -61,6 +65,8 @@ const autoOrganizeRunBtn = document.getElementById('auto-organize-run-btn');
 const autoOrganizeCancelBtn = document.getElementById('auto-organize-cancel-btn');
 let currentMaxAutoTabs = 1;
 let maxTabsUpdating = false;
+let currentOpenNewTab = true;
+let openNewTabUpdating = false;
 let currentAllowReorganize = false;
 let allowReorganizeUpdating = false;
 let currentAutoVersionEnabled = Boolean(DEFAULT_AUTO_VERSION_ENABLED);
@@ -340,6 +346,76 @@ function sendRuntimeMessage(msg) {
       });
     } catch (err) {
       resolve({ ok: false, error: String(err) });
+    }
+  });
+}
+
+function readStoredOpenNewTabState() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve({ hasStored: false, value: true, dirty: false });
+        return;
+      }
+      chrome.storage.local.get([OPEN_NEW_TAB_STORAGE_KEY, OPEN_NEW_TAB_DIRTY_KEY], (items) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve({ hasStored: false, value: true, dirty: false });
+          return;
+        }
+        const val = items && items[OPEN_NEW_TAB_STORAGE_KEY];
+        const hasStored = typeof val === 'boolean';
+        resolve({
+          hasStored,
+          value: hasStored ? val : true,
+          dirty: Boolean(items && items[OPEN_NEW_TAB_DIRTY_KEY]),
+        });
+      });
+    } catch (_err) {
+      resolve({ hasStored: false, value: true, dirty: false });
+    }
+  });
+}
+
+function readStoredOpenNewTab() {
+  return readStoredOpenNewTabState().then((state) => (state.hasStored ? state.value : undefined));
+}
+
+function writeStoredOpenNewTab(value, dirty) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      const payload = {};
+      payload[OPEN_NEW_TAB_STORAGE_KEY] = Boolean(value);
+      if (typeof dirty === 'boolean') {
+        payload[OPEN_NEW_TAB_DIRTY_KEY] = dirty;
+      }
+      chrome.storage.local.set(payload, () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+function restoreStoredOpenNewTabState(prevState) {
+  if (prevState && prevState.hasStored) {
+    return writeStoredOpenNewTab(Boolean(prevState.value), Boolean(prevState.dirty));
+  }
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      chrome.storage.local.remove([OPEN_NEW_TAB_STORAGE_KEY, OPEN_NEW_TAB_DIRTY_KEY], () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
     }
   });
 }
@@ -1082,6 +1158,73 @@ function updateMaxTabsControls(connected, binding) {
   maxTabsIncBtn.disabled = disabled || currentMaxAutoTabs >= 999;
 }
 
+function updateOpenNewTabControls(connected, binding, storedVal) {
+  popupConnected = Boolean(connected);
+  if (!openNewTabCheckbox || !openNewTabStatus) return;
+  const bindingVal = (connected && binding)
+    ? (typeof binding.patch_handoff_open_new_tab === 'boolean'
+      ? binding.patch_handoff_open_new_tab
+      : (typeof binding.open_new_tab === 'boolean' ? binding.open_new_tab : undefined))
+    : undefined;
+  if (typeof bindingVal === 'boolean') {
+    currentOpenNewTab = bindingVal;
+  } else if (typeof storedVal === 'boolean') {
+    currentOpenNewTab = storedVal;
+  }
+  if (!openNewTabUpdating) {
+    openNewTabCheckbox.checked = Boolean(currentOpenNewTab);
+  }
+  openNewTabCheckbox.disabled = openNewTabUpdating;
+  if (openNewTabUpdating) {
+    openNewTabStatus.textContent = '更新中...';
+  } else if (!connected) {
+    openNewTabStatus.textContent = currentOpenNewTab ? '新タブ (未接続)' : '同一タブ (未接続)';
+  } else {
+    openNewTabStatus.textContent = currentOpenNewTab ? '新タブ' : '同一タブ';
+  }
+}
+
+async function submitOpenNewTab(nextChecked) {
+  if (openNewTabUpdating) return;
+  openNewTabUpdating = true;
+  // 先行refresh結果による切替直後のUI上書きを防止
+  ++refreshSeq;
+  const nextValue = Boolean(nextChecked);
+  const prevValue = currentOpenNewTab;
+  currentOpenNewTab = nextValue;
+  updateOpenNewTabControls(popupConnected, { patch_handoff_open_new_tab: nextValue });
+  const prevStored = await readStoredOpenNewTabState();
+  await writeStoredOpenNewTab(nextValue, true);
+  const res = await sendRuntimeMessage({
+    type: 'AISKEL_SET_HANDOFF_OPEN_NEW_TAB',
+    patch_handoff_open_new_tab: nextValue,
+    open_new_tab: nextValue,
+    prev_stored: prevStored,
+  });
+  openNewTabUpdating = false;
+  let hadError = false;
+  if (res && res.connected) {
+    const confirmed = (res.data && typeof res.data.patch_handoff_open_new_tab === 'boolean')
+      ? res.data.patch_handoff_open_new_tab
+      : ((res.data && typeof res.data.open_new_tab === 'boolean') ? res.data.open_new_tab : nextValue);
+    currentOpenNewTab = confirmed;
+    await writeStoredOpenNewTab(confirmed, false);
+    updateOpenNewTabControls(true, Object.assign({}, res.data || {}, { patch_handoff_open_new_tab: confirmed }));
+  } else if (res && res.reachable && !res.connected) {
+    hadError = true;
+    await restoreStoredOpenNewTabState(prevStored);
+    const restoredVal = await readStoredOpenNewTab();
+    const rollbackVal = typeof restoredVal === 'boolean' ? restoredVal : prevValue;
+    currentOpenNewTab = rollbackVal;
+    updateOpenNewTabControls(false, {}, rollbackVal);
+    errorBox.hidden = false;
+    errorBox.textContent = (res && res.error) ? String(res.error) : '新タブ開閉設定の更新に失敗しました';
+  } else {
+    updateOpenNewTabControls(false, {}, nextValue);
+  }
+  await refresh({ preserveError: hadError });
+}
+
 function updateAllowReorganizeControls(connected, binding, storedVal) {
   popupConnected = Boolean(connected);
   if (connected && binding && typeof binding.allow_reorganize === 'boolean') {
@@ -1301,7 +1444,7 @@ async function submitMaxAutoTabs(rawValue) {
   if (!res || !res.connected) {
     hadError = true;
     errorBox.hidden = false;
-    errorBox.textContent = (res && res.error) ? String(res.error) : '自動新タブ回数の更新に失敗しました';
+    errorBox.textContent = (res && res.error) ? String(res.error) : '検証回数の更新に失敗しました';
   }
   await refresh({ preserveError: hadError });
 }
@@ -1404,6 +1547,7 @@ async function confirmDiscardInterruptedTask() {
 async function refresh(options) {
   const mySeq = ++refreshSeq;
   refreshBtn.disabled = true;
+  const storedOpenNewTab = await readStoredOpenNewTab();
   const storedAllowReorg = await readStoredAllowReorganize();
   const initialStoredAppModeState = await readStoredAppModeState();
   const initialStoredAppMode = initialStoredAppModeState.hasStored ? initialStoredAppModeState.value : undefined;
@@ -1418,6 +1562,9 @@ async function refresh(options) {
   }
   if (!popupConnected && mySeq === refreshSeq && initialStoredIntentState && !(typeof isIntentPopupOpening === 'function' && isIntentPopupOpening()) && typeof renderLatestIntentState === 'function') {
     renderLatestIntentState(initialStoredIntentState);
+  }
+  if (!popupConnected && mySeq === refreshSeq && typeof storedOpenNewTab === 'boolean' && !openNewTabUpdating) {
+    updateOpenNewTabControls(popupConnected, {}, storedOpenNewTab);
   }
   if (!popupConnected && mySeq === refreshSeq && typeof storedAllowReorg === 'boolean' && !allowReorganizeUpdating) {
     updateAllowReorganizeControls(popupConnected, {}, storedAllowReorg);
@@ -1440,6 +1587,21 @@ async function refresh(options) {
   const binding = (res && res.binding) || {};
   renderExecutionState((res && res.execution) || binding.execution || { running: false });
   updateMaxTabsControls(connected, binding);
+  if (!openNewTabUpdating) {
+    const bindingOpenNewTab = (connected && binding)
+      ? (typeof binding.patch_handoff_open_new_tab === 'boolean'
+        ? binding.patch_handoff_open_new_tab
+        : (typeof binding.open_new_tab === 'boolean' ? binding.open_new_tab : undefined))
+      : undefined;
+    if (connected && typeof bindingOpenNewTab === 'boolean') {
+      updateOpenNewTabControls(true, binding);
+    } else {
+      const offlineOpenNewTab = typeof (res && res.stored_open_new_tab) === 'boolean'
+        ? res.stored_open_new_tab
+        : storedOpenNewTab;
+      updateOpenNewTabControls(connected, binding, offlineOpenNewTab);
+    }
+  }
   if (!appModeUpdating) {
     const modeSource = (res && res.mode_status && typeof res.mode_status === 'object')
       ? res.mode_status
@@ -2058,6 +2220,9 @@ function openExtensionOptionsPage() {
 maxTabsDecBtn.addEventListener('click', () => submitMaxAutoTabs(currentMaxAutoTabs - 1));
 maxTabsIncBtn.addEventListener('click', () => submitMaxAutoTabs(currentMaxAutoTabs + 1));
 maxTabsInput.addEventListener('change', () => submitMaxAutoTabs(maxTabsInput.value));
+if (openNewTabCheckbox) {
+  openNewTabCheckbox.addEventListener('change', () => submitOpenNewTab(openNewTabCheckbox.checked));
+}
 allowReorganizeCheckbox.addEventListener('change', () => submitAllowReorganize(allowReorganizeCheckbox.checked));
 if (modePrevBtn) modePrevBtn.addEventListener('click', () => submitAppModeCycle(-1));
 if (modeNextBtn) modeNextBtn.addEventListener('click', () => submitAppModeCycle(1));
@@ -2122,6 +2287,9 @@ try {
       }
       if (typeof msg.binding.patch_handoff_max_tabs === 'number' && !maxTabsUpdating) {
         updateMaxTabsControls(true, msg.binding);
+      }
+      if ((typeof msg.binding.patch_handoff_open_new_tab === 'boolean' || typeof msg.binding.open_new_tab === 'boolean') && !openNewTabUpdating) {
+        updateOpenNewTabControls(true, msg.binding);
       }
       if (typeof msg.binding.allow_reorganize === 'boolean' && !allowReorganizeUpdating) {
         updateAllowReorganizeControls(true, msg.binding);
@@ -2189,6 +2357,12 @@ try {
         !(typeof isIntentPopupOpening === 'function' && isIntentPopupOpening())
       ) {
         renderLatestIntentState(changes[LATEST_INTENT_STORAGE_KEY].newValue);
+      }
+      if (changes[OPEN_NEW_TAB_STORAGE_KEY]) {
+        const nextVal = changes[OPEN_NEW_TAB_STORAGE_KEY].newValue;
+        if (typeof nextVal === 'boolean' && !openNewTabUpdating) {
+          updateOpenNewTabControls(popupConnected, {}, nextVal);
+        }
       }
       if (changes[ALLOW_REORGANIZE_STORAGE_KEY]) {
         const nextVal = changes[ALLOW_REORGANIZE_STORAGE_KEY].newValue;

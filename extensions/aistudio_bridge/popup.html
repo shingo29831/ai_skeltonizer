@@ -447,7 +447,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   </div>
   <div class='settings-bar'>
     <div class='settings-label'>
-      <span>自動新タブ回数</span>
+      <span>検証回数</span>
       <span id='remain-tabs-label' class='settings-remain'></span>
     </div>
     <div class='stepper'>
@@ -455,6 +455,13 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
       <input id='max-tabs-input' type='number' class='num-input' min='0' max='999' step='1' value='1' disabled>
       <button id='max-tabs-inc' type='button' class='step-btn' disabled>+</button>
     </div>
+  </div>
+  <div class='settings-bar'>
+    <label class='settings-check-label' for='open-new-tab-checkbox'>
+      <input id='open-new-tab-checkbox' type='checkbox' class='settings-checkbox' checked>
+      <span>検証時に新しいタブを開く</span>
+    </label>
+    <span id='open-new-tab-status' class='settings-remain'></span>
   </div>
   <div class='settings-bar'>
     <label class='settings-check-label' for='allow-reorganize-checkbox'>

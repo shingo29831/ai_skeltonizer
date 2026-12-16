@@ -115,11 +115,16 @@ export function handleHandoffMessage(message, sender, sendResponse) {
             autoOpenOnNew: false,
           }).catch(() => {});
         }
+        const useSameTab = Boolean(
+          data.open_new_tab === false ||
+          data.patch_handoff_open_new_tab === false ||
+          data.same_tab_new_chat === true
+        );
         const shouldOpenTab = Boolean(
           res.connected &&
           data.ok &&
           data.handoff_id &&
-          (data.next_task_handoff || (!data.skipped && !data.stop_signal_detected && !payload.stop_handoff))
+          (data.next_task_handoff || (!useSameTab && !data.skipped && !data.stop_signal_detected && !payload.stop_handoff))
         );
         if (!shouldOpenTab) {
           sendResponse(res);

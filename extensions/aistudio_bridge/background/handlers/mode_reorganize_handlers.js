@@ -412,6 +412,28 @@ export function handleModeReorganizeMessage(message, sender, sendResponse) {
       });
     return true;
   }
+  if (message.type === 'AISKEL_SET_HANDOFF_OPEN_NEW_TAB') {
+    const currentTabId = message.tabId != null ? formatTabId(message.tabId) : (getSenderTabId(sender) || '');
+    const openNewTabVal = typeof message.patch_handoff_open_new_tab === 'boolean'
+      ? message.patch_handoff_open_new_tab
+      : (typeof message.open_new_tab === 'boolean' ? message.open_new_tab : true);
+    const body = { patch_handoff_open_new_tab: openNewTabVal };
+    if (currentTabId) {
+      body.tab_id = currentTabId;
+    }
+    bridgeRequest('/api/handoff/max_tabs', 'POST', body)
+      .then((res) => {
+        syncBridgeExecutionState(res.reachable, res.connected ? res.data : null);
+        const rawData = res.data;
+        if (res.connected && rawData) {
+          broadcastBindingUpdated(rawData);
+        }
+        res.data = enrichBindingData(rawData, currentTabId, res.connected);
+        sendResponse(res);
+      })
+      .catch((err) => sendResponse({ reachable: false, connected: false, status: 0, data: {}, error: String(err) }));
+    return true;
+  }
   if (message.type === 'AISKEL_SET_HANDOFF_MAX_TABS') {
     const currentTabId = message.tabId != null ? formatTabId(message.tabId) : (getSenderTabId(sender) || '');
     const body = { patch_handoff_max_tabs: message.patch_handoff_max_tabs };
