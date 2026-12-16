@@ -6,15 +6,24 @@ from pathlib import Path
 import re
 from typing import List, Optional, Tuple
 
+from .applier_types import (
+    PATCH_OP_FLAG_MAP,
+    SINGLE_SECTION_OP_MODES,
+    PatchOpMode,
+)
 from ..block_patcher import FILE_HEADER_PATTERN
 from ..syntax_block_editor import (
     DELETE_DIRECTIVE_PATTERN,
     DELETE_FILE_DIRECTIVE_PATTERN,
 )
 
-DELIMITER_START = re.compile(r"^[ \t]*<{4,}\s*$", re.MULTILINE)
-DELIMITER_MID = re.compile(r"^[ \t]*={4,}\s*$", re.MULTILINE)
-DELIMITER_END = re.compile(r"^[ \t]*>{4,}\s*$", re.MULTILINE)
+# なぜ必要か: gitコンフリクトマーカー等を誤検出せず既知の最小フラグのみ安全に受理するため
+DELIMITER_START = re.compile(
+    r"^[ \t]*(?P<marks><{4,})(?:[ \t]+(?P<flag>-{0,2}(?:[rdwapb]|replace|del(?:ete)?|write|new|create|append|prepend|block)))?[ \t]*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+DELIMITER_MID = re.compile(r"^[ \t]*(?P<marks>={4,})\s*$", re.MULTILINE)
+DELIMITER_END = re.compile(r"^[ \t]*(?P<marks>>{4,})\s*$", re.MULTILINE)
 _INVISIBLE_DELIMITER_CHARS = "\ufeff\u200b\u200c\u200d"
 _INVISIBLE_DELIMITER_TRANS = str.maketrans("", "", _INVISIBLE_DELIMITER_CHARS)
 _INLINE_DELIMITER_MID_RE = re.compile(r"[ \t]+={4,}[ \t]")
@@ -37,7 +46,14 @@ class PatchChunk:
     del_node_name: Optional[str] = None
     is_file_move: bool = False
     move_target_path: Optional[Path] = None
+    op_mode: PatchOpMode = PatchOpMode.AUTO
 
+def parse_op_mode(raw_flag: Optional[str]) -> PatchOpMode:
+    """開始区切り行のフラグ文字列を PatchOpMode へ正規化する。"""
+    if not raw_flag:
+        return PatchOpMode.AUTO
+    normalized = raw_flag.strip().lstrip("-").lower()
+    return PATCH_OP_FLAG_MAP.get(normalized, PatchOpMode.AUTO)
 
 def clean_delimiter_line(line: str) -> str:
     """区切り記号行の判定に影響するBOM・ゼロ幅文字を除去する"""
@@ -68,19 +84,25 @@ def _split_inline_mid_delimiter(search_lines: List[str]) -> Optional[Tuple[List[
     return new_search, new_replace
 
 def check_and_warn_delimiter(line: str, line_no: int) -> None:
-    # なぜ必要か: AIが標準仕様(4文字)と異なる文字数の区切りを出力した際にユーザーに注意喚起するため
-    stripped = clean_delimiter_line(line).strip()
-    if len(stripped) != 4:
-        print(f"⚠ 警告: 区切り記号の長さが標準(4文字)と異なります (行 {line_no}: '{stripped}' -> 補正して継続)")
+    # なぜ必要か: フラグ付き開始行で誤警告せず区切り記号本体(4文字)の長さのみ検証するため
+    cleaned = clean_delimiter_line(line)
+    m = DELIMITER_START.match(cleaned) or DELIMITER_MID.match(cleaned) or DELIMITER_END.match(cleaned)
+    marks = m.group("marks") if m else cleaned.strip()
+    if len(marks) != 4:
+        print(f"⚠ 警告: 区切り記号の長さが標準(4文字)と異なります (行 {line_no}: '{marks}' -> 補正して継続)")
 
 def has_patch_delimiters(patch_text: str) -> bool:
-    """パッチテキストに置換ブロックの区切り記号が全て揃っているか判定する"""
+    """パッチテキストに有効なパッチブロック区切り記号が揃っているか判定する"""
     normalized = patch_text.translate(_INVISIBLE_DELIMITER_TRANS)
-    return bool(
-        DELIMITER_START.search(normalized)
-        and DELIMITER_MID.search(normalized)
-        and DELIMITER_END.search(normalized)
-    )
+    if not DELIMITER_END.search(normalized):
+        return False
+    has_mid = bool(DELIMITER_MID.search(normalized))
+    for match in DELIMITER_START.finditer(normalized):
+        if has_mid:
+            return True
+        if parse_op_mode(match.group("flag")) in SINGLE_SECTION_OP_MODES:
+            return True
+    return False
 
 
 def _strip_path_wrappers(raw: str) -> str:
@@ -223,8 +245,10 @@ def parse_patch_chunks(
             i += 1
             continue
 
-        if DELIMITER_START.match(clean_delimiter_line(line)):
+        start_match = DELIMITER_START.match(clean_delimiter_line(line))
+        if start_match:
             block_line_no = i + 1
+            op_mode = parse_op_mode(start_match.group("flag"))
             check_and_warn_delimiter(line, block_line_no)
             if not current_file:
                 print(f"⚠ 警告: ファイルパスが指定されていないため、ブロックをスキップします (行: {i+1})")
@@ -273,20 +297,32 @@ def parse_patch_chunks(
                     i += 1
             else:
                 has_end_delimiter = i < len(lines) and bool(DELIMITER_END.match(clean_delimiter_line(lines[i])))
-                recovered = _split_inline_mid_delimiter(search_lines) if has_end_delimiter else None
-                if recovered is not None:
-                    print(f"⚠ 警告: 同一行に連結された中央区切り記号 (====) を検出したため分割して継続します (ブロック開始行: {block_line_no})")
-                    search_lines, replace_lines = recovered
-                else:
+                if has_end_delimiter and op_mode in SINGLE_SECTION_OP_MODES:
+                    # なぜ必要か: D/W/A/P/B の単一セクション形式では ==== を省略してトークンを削減するため
+                    if op_mode != PatchOpMode.DELETE:
+                        replace_lines = search_lines
+                        search_lines = []
+                elif not has_end_delimiter and op_mode in SINGLE_SECTION_OP_MODES:
                     failed_details.append(
-                        f"行 {block_line_no}: 中央区切り行 (====) が見つからないためブロックをスキップしました"
+                        f"行 {block_line_no}: 終了区切り行 (>>>>) が見つからないためブロックをスキップしました"
                     )
                     fail_count += 1
-                    if has_end_delimiter:
-                        while i + 1 < len(lines) and DELIMITER_END.match(clean_delimiter_line(lines[i + 1])):
-                            i += 1
-                        i += 1
                     continue
+                else:
+                    recovered = _split_inline_mid_delimiter(search_lines) if has_end_delimiter else None
+                    if recovered is not None:
+                        print(f"⚠ 警告: 同一行に連結された中央区切り記号 (====) を検出したため分割して継続します (ブロック開始行: {block_line_no})")
+                        search_lines, replace_lines = recovered
+                    else:
+                        failed_details.append(
+                            f"行 {block_line_no}: 中央区切り行 (====) が見つからないためブロックをスキップしました"
+                        )
+                        fail_count += 1
+                        if has_end_delimiter:
+                            while i + 1 < len(lines) and DELIMITER_END.match(clean_delimiter_line(lines[i + 1])):
+                                i += 1
+                            i += 1
+                        continue
 
             if i < len(lines) and DELIMITER_END.match(clean_delimiter_line(lines[i])):
                 check_and_warn_delimiter(lines[i], i + 1)
@@ -327,6 +363,7 @@ def parse_patch_chunks(
                     replace_lines=replace_lines,
                     block_line_no=block_line_no,
                     del_node_name=del_node,
+                    op_mode=op_mode,
                 )
             )
             i += 1
