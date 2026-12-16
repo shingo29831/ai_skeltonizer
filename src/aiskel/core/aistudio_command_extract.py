@@ -16,6 +16,8 @@ from .aistudio_command_tokens import (
     normalize_subcommand_kind,
     split_chained_aiskel_commands,
 )
+from .patch.applier_types import SINGLE_SECTION_OP_MODES
+from .patch.parser import DELIMITER_START, clean_delimiter_line, parse_op_mode
 
 _UNWRAP_INLINE_BACKTICK_RE = re.compile(r"^`([^`\r\n]+)`$")
 _PROSE_PUNCT_RE = re.compile(r"[。、！？「」『』（）]")
@@ -32,22 +34,29 @@ _TASK_HANDOFF_INLINE_RE = re.compile(
 )
 
 def _find_valid_patch_line_indices(lines: List[str]) -> Set[int]:
-    """<<<<〜====〜>>>> が完結するパッチブロック行のみを除外対象として特定する。"""
+    """完結するパッチブロック行（====省略可能な単一セクション形式を含む）を除外対象として特定する。"""
     excluded: Set[int] = set()
     total = len(lines)
     i = 0
     while i < total:
-        if _PATCH_START_RE.match(lines[i]):
+        cleaned_start = clean_delimiter_line(lines[i])
+        start_match = DELIMITER_START.match(cleaned_start)
+        if start_match or _PATCH_START_RE.match(cleaned_start):
+            allow_single_section = bool(
+                start_match
+                and parse_op_mode(start_match.group("flag")) in SINGLE_SECTION_OP_MODES
+            )
             has_mid = False
             end_idx = -1
             for j in range(i + 1, total):
-                if _PATCH_START_RE.match(lines[j]):
+                cleaned_line = clean_delimiter_line(lines[j])
+                if DELIMITER_START.match(cleaned_line) or _PATCH_START_RE.match(cleaned_line):
                     break
-                if _PATCH_MID_RE.match(lines[j]):
+                if _PATCH_MID_RE.match(cleaned_line):
                     has_mid = True
                     continue
-                if _PATCH_END_RE.match(lines[j]):
-                    if has_mid:
+                if _PATCH_END_RE.match(cleaned_line):
+                    if has_mid or allow_single_section:
                         end_idx = j
                     break
             if end_idx != -1:

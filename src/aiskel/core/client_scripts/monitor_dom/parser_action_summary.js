@@ -109,7 +109,7 @@
         }
         continue;
       }
-      if (PATCH_START_RE.test(cleaned)) {
+      if (matchPatchStartLine(cleaned)) {
         inUnclosed = true;
         unclosedLimit = getEnclosingFenceEnd(i);
         excluded.add(i);

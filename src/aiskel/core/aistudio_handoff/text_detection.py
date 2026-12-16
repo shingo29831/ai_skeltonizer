@@ -4,6 +4,7 @@ from typing import List, Optional, Set, Tuple
 
 from ..aistudio_command import find_task_handoff_line_indices
 from ..aistudio_prompts import STOP_SIGNALS
+from ..patch.applier_types import SINGLE_SECTION_OP_MODES
 from ..patch.parser import (
     DELIMITER_END,
     DELIMITER_MID,
@@ -13,6 +14,7 @@ from ..patch.parser import (
     has_patch_delimiters,
     is_file_deletion_patch,
     is_file_move_patch,
+    parse_op_mode,
 )
 
 _COMMIT_TAG_OPEN = "<" + "commit>"
@@ -49,7 +51,11 @@ def _find_valid_patch_line_indices(lines: List[str]) -> Set[int]:
     total = len(lines)
     i = 0
     while i < total:
-        if DELIMITER_START.match(clean_delimiter_line(lines[i])):
+        start_match = DELIMITER_START.match(clean_delimiter_line(lines[i]))
+        if start_match:
+            allow_single_section = (
+                parse_op_mode(start_match.group("flag")) in SINGLE_SECTION_OP_MODES
+            )
             has_mid = False
             end_idx = -1
             for j in range(i + 1, total):
@@ -60,7 +66,7 @@ def _find_valid_patch_line_indices(lines: List[str]) -> Set[int]:
                     has_mid = True
                     continue
                 if DELIMITER_END.match(cleaned_line):
-                    if has_mid:
+                    if has_mid or allow_single_section:
                         end_idx = j
                     break
             if end_idx != -1:

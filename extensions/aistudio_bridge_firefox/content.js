@@ -1834,22 +1834,45 @@
   );
   const HANDOFF_STOP_EXAMPLE_HINT_RE = /(?:出力してください|出力せよ|記述せよ|ではなく|例[:：])/;
   const HANDOFF_FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+  const PATCH_START_WITH_FLAG_RE = /^[ \t]*<{4,}(?:[ \t]+(-{0,2}(?:[rdwapb]|replace|del(?:ete)?|write|new|create|append|prepend|block)))?[ \t]*$/i;
+  const PATCH_INVISIBLE_CHARS_RE = /[\ufeff\u200b\u200c\u200d]/g;
+  const SINGLE_SECTION_PATCH_FLAGS = new Set([
+    'd', 'del', 'delete',
+    'w', 'write', 'new', 'create',
+    'a', 'append',
+    'p', 'prepend',
+    'b', 'block',
+  ]);
+
+  function matchPatchStartLine(line) {
+    if (!line) return null;
+    const cleaned = String(line).replace(PATCH_INVISIBLE_CHARS_RE, '');
+    const m = PATCH_START_WITH_FLAG_RE.exec(cleaned);
+    if (!m) return null;
+    const flag = m[1] ? m[1].replace(/^-+/, '').toLowerCase() : '';
+    return {
+      flag,
+      allowSingleSection: SINGLE_SECTION_PATCH_FLAGS.has(flag),
+    };
+  }
 
   function findValidPatchLineIndices(lines) {
     const excluded = new Set();
     let i = 0;
     while (i < lines.length) {
-      if (PATCH_START_RE.test(lines[i])) {
+      const startInfo = matchPatchStartLine(lines[i]);
+      if (startInfo) {
         let hasMid = false;
         let endIdx = -1;
         for (let j = i + 1; j < lines.length; j += 1) {
-          if (PATCH_START_RE.test(lines[j])) break;
-          if (PATCH_MID_RE.test(lines[j])) {
+          if (matchPatchStartLine(lines[j])) break;
+          const cleanedLine = lines[j] ? String(lines[j]).replace(PATCH_INVISIBLE_CHARS_RE, '') : '';
+          if (PATCH_MID_RE.test(cleanedLine)) {
             hasMid = true;
             continue;
           }
-          if (PATCH_END_RE.test(lines[j])) {
-            if (hasMid) endIdx = j;
+          if (PATCH_END_RE.test(cleanedLine)) {
+            if (hasMid || startInfo.allowSingleSection) endIdx = j;
             break;
           }
         }
@@ -1965,9 +1988,10 @@
     const lines = text.split(/\r?\n/);
     let inPatchBlock = false;
     for (const line of lines) {
-      if (PATCH_START_RE.test(line)) {
+      const cleaned = line ? String(line).replace(PATCH_INVISIBLE_CHARS_RE, '') : '';
+      if (matchPatchStartLine(cleaned)) {
         inPatchBlock = true;
-      } else if (PATCH_END_RE.test(line)) {
+      } else if (PATCH_END_RE.test(cleaned)) {
         inPatchBlock = false;
       }
     }
@@ -2179,7 +2203,7 @@
         }
         continue;
       }
-      if (PATCH_START_RE.test(cleaned)) {
+      if (matchPatchStartLine(cleaned)) {
         inUnclosed = true;
         unclosedLimit = getEnclosingFenceEnd(i);
         excluded.add(i);

@@ -6,6 +6,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from .patch.parser import DELIMITER_END, DELIMITER_START, clean_delimiter_line
+
 DEFAULT_INTENT_TITLE = "AIの実行内容"
 MAX_INTENT_REASON_CHARS = 8000
 MAX_INTENT_TARGET_FILES = 200
@@ -110,11 +112,12 @@ def _strip_code_and_patch_blocks(text: str) -> str:
             fence_len = len(marker)
             continue
 
+        cleaned_delim = clean_delimiter_line(line)
         if in_hunk:
-            if stripped == ">>>>":
+            if DELIMITER_END.match(cleaned_delim):
                 in_hunk = False
             continue
-        if stripped == "<<<<":
+        if DELIMITER_START.match(cleaned_delim):
             in_hunk = True
             continue
 
@@ -206,11 +209,12 @@ def extract_target_files_from_patch_text(patch_text: str) -> List[str]:
                 in_commit = True
             continue
         # 置換コード本文内の文字列リテラル等を誤検出しないようハンク内部を除外する
+        cleaned_delim = clean_delimiter_line(line)
         if in_hunk:
-            if stripped == ">>>>":
+            if DELIMITER_END.match(cleaned_delim):
                 in_hunk = False
             continue
-        if stripped == "<<<<":
+        if DELIMITER_START.match(cleaned_delim):
             in_hunk = True
             continue
 
