@@ -48,6 +48,9 @@
         syncAutoSplitUiState();
         if (typeof clearErrorPanel === 'function') clearErrorPanel();
         showToast('aiskel 自動分割: 全 ' + splitState.files.length + ' 件の分割・適用が完了しました！', false);
+        if (data.all_tasks_completed && typeof showTaskCompletionPopup === 'function') {
+          showTaskCompletionPopup(data);
+        }
         return true;
       }
       autoSplitAdvanceInFlight = true;

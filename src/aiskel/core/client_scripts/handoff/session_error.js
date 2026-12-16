@@ -236,6 +236,9 @@
             'aiskel 分割タスク: 全 ' + (data.total_tasks || 0) + ' 件の実装・適用が完了しました！',
             false
           );
+          if (typeof showTaskCompletionPopup === 'function') {
+            showTaskCompletionPopup(data);
+          }
         } else if (data.next_task_error) {
           reportHandoffSessionError('aiskel 次タスク引き継ぎエラー', String(data.next_task_error), String(data.next_task_error), { alsoToast: true });
         }
@@ -265,6 +268,9 @@
         'aiskel 分割タスク: 全 ' + (data.total_tasks || 0) + ' 件が完了しました！',
         false
       );
+      if (typeof showTaskCompletionPopup === 'function') {
+        showTaskCompletionPopup(data);
+      }
       return;
     }
     if (data.next_task_error) {

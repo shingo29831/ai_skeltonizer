@@ -263,6 +263,9 @@
       if (typeof clearErrorPanel === 'function') clearErrorPanel();
       const applyMsg = String(data.apply_message || 'aiskel a で設定を更新しました');
       showToast(applyMsg + ' [' + targetFile + ']', false);
+      if (data.all_tasks_completed && typeof showTaskCompletionPopup === 'function') {
+        showTaskCompletionPopup(data);
+      }
       return true;
     }
     const nextRetry = Number(inferState.applyRetryCount || 0) + 1;

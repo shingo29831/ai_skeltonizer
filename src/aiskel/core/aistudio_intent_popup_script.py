@@ -15,4 +15,5 @@ def build_intent_popup_ui_js() -> str:
         ).rstrip("\r\n")
         + "\n"
     )
-    return format_js + popup_js
+    completion_js = load_client_script("monitor/completion_popup.js").rstrip("\r\n") + "\n"
+    return format_js + popup_js + completion_js

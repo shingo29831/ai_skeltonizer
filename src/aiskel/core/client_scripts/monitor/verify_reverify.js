@@ -105,6 +105,9 @@
         if (connected && data.ok && data.all_tasks_completed) {
           const msg = String(data.message || 'すべてのタスクが完了しています');
           if (typeof showToast === 'function') showToast('aiskel タスク継続: ' + msg, false);
+          if (typeof showTaskCompletionPopup === 'function') {
+            showTaskCompletionPopup(data);
+          }
           if (typeof refreshBindingStatus === 'function') refreshBindingStatus();
           finishResume({
             ok: true,
