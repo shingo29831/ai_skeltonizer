@@ -5,6 +5,117 @@ from typing import List, Tuple, Optional
 
 from ..syntax_block_editor import clean_excessive_blank_lines
 
+def diagnose_search_mismatch(content_lines: List[str], core_search: List[str]) -> str:
+    """照合失敗時の詳細な不一致箇所または類似候補の診断メッセージを返す。"""
+    non_empty_content = [(idx, line.strip()) for idx, line in enumerate(content_lines) if line.strip()]
+    non_empty_search = [s.strip() for s in core_search if s.strip()]
+    ne_search_len = len(non_empty_search)
+
+    best_match_count = 0
+    best_match_line = ""
+    best_match_file_lineno = -1
+    best_match_file_line = ""
+    for i in range(len(non_empty_content)):
+        match_count = 0
+        while i + match_count < len(non_empty_content) and match_count < ne_search_len:
+            if non_empty_content[i + match_count][1] == non_empty_search[match_count]:
+                match_count += 1
+            else:
+                break
+        if match_count > best_match_count:
+            best_match_count = match_count
+            if match_count < ne_search_len:
+                best_match_line = non_empty_search[match_count]
+                if i + match_count < len(non_empty_content):
+                    best_match_file_lineno = non_empty_content[i + match_count][0] + 1
+                    best_match_file_line = non_empty_content[i + match_count][1]
+
+    if best_match_count > 0:
+        file_hint = f" (ファイル行 {best_match_file_lineno})" if best_match_file_lineno > 0 else ""
+        diff_detail = f"\n    検索指定: '{best_match_line}'"
+        if best_match_file_line:
+            diff_detail += f"\n    ファイル: '{best_match_file_line}'"
+        return f"途中まで一致しましたが、以下の行がファイル内の記述と異なります{file_hint}:{diff_detail}"
+
+    target_search_line = non_empty_search[0] if non_empty_search else (core_search[0] if core_search else "")
+    best_sim_ratio = 0.0
+    best_sim_lineno = -1
+    best_sim_line = ""
+    for idx, line_str in non_empty_content:
+        ratio = difflib.SequenceMatcher(None, target_search_line, line_str).ratio()
+        if ratio > best_sim_ratio:
+            best_sim_ratio = ratio
+            best_sim_lineno = idx + 1
+            best_sim_line = line_str
+
+    if best_sim_ratio >= 0.6 and best_sim_lineno > 0:
+        return (
+            f"検索テキストがファイル内に見つかりませんでした:\n"
+            f"    検索指定: '{target_search_line}'\n"
+            f"    類似候補 (ファイル行 {best_sim_lineno}): '{best_sim_line}'"
+        )
+
+    if target_search_line:
+        return f"検索テキストがファイル内に見つかりませんでした:\n    検索指定: '{target_search_line}'"
+
+    return "検索テキストがファイル内に見つかりませんでした。"
+
+def find_and_delete_strict(
+    content: str,
+    search_lines: List[str],
+) -> Tuple[Optional[str], str, Optional[Tuple[int, int]], bool]:
+    """ファジー一致を排し、一意な厳密一致のみを対象として安全にコードを削除する。"""
+    if not search_lines:
+        return None, "削除対象ブロックが空です。", None, False
+
+    s_start, s_end, core_search = normalize_search_bounds(search_lines)
+    if s_start >= s_end:
+        return None, "削除対象ブロックに有効なテキストが含まれていません。", None, False
+
+    content_normalized = content.replace("\r\n", "\n")
+    content_lines = content_normalized.splitlines()
+
+    strict_matches = find_strict_matches(content_lines, core_search)
+    if len(strict_matches) == 1:
+        start_idx, end_idx, _, _ = strict_matches[0]
+        new_lines = clean_excessive_blank_lines(
+            content_lines[:start_idx] + content_lines[end_idx:],
+            start_idx,
+        )
+        result = "\n".join(new_lines)
+        if result and content.endswith("\n") and not result.endswith("\n"):
+            result += "\n"
+        return result, "", (start_idx, end_idx), False
+
+    if len(strict_matches) > 1:
+        # なぜ必要か: 複数一致時に先頭のみ削除すると誤削除や対象残留が起きるため
+        return (
+            None,
+            f"削除対象がファイル内に {len(strict_matches)} 箇所一致しました。前後行を含めて一意に特定してください。",
+            None,
+            True,
+        )
+
+    if len(core_search) == 1:
+        search_text = core_search[0]
+        hit_count = content_normalized.count(search_text)
+        if hit_count == 1:
+            replaced = content_normalized.replace(search_text, "", 1)
+            new_lines = clean_excessive_blank_lines(replaced.splitlines())
+            result = "\n".join(new_lines)
+            if result and content.endswith("\n") and not result.endswith("\n"):
+                result += "\n"
+            return result, "", None, False
+        if hit_count > 1:
+            return (
+                None,
+                f"削除対象がファイル内に {hit_count} 箇所一致しました。前後行を含めて一意に特定してください。",
+                None,
+                True,
+            )
+
+    return None, diagnose_search_mismatch(content_lines, core_search), None, False
+
 def normalize_search_bounds(search_lines: List[str]) -> Tuple[int, int, List[str]]:
     """検索行リストの前後の空行を除去した有効範囲とコア行リストを返す。"""
     s_start = 0
@@ -173,55 +284,7 @@ def find_and_replace(
                 result += "\n"
             return result, "", False
 
-    # 一致箇所の詳細診断 (エラー表示用)
-    best_match_count = 0
-    best_match_line = ""
-    best_match_file_lineno = -1
-    best_match_file_line = ""
-    for i in range(len(non_empty_content)):
-        match_count = 0
-        while i + match_count < len(non_empty_content) and match_count < ne_search_len:
-            if non_empty_content[i + match_count][1] == non_empty_search[match_count]:
-                match_count += 1
-            else:
-                break
-        if match_count > best_match_count:
-            best_match_count = match_count
-            if match_count < ne_search_len:
-                best_match_line = non_empty_search[match_count]
-                if i + match_count < len(non_empty_content):
-                    best_match_file_lineno = non_empty_content[i + match_count][0] + 1
-                    best_match_file_line = non_empty_content[i + match_count][1]
-
-    if best_match_count > 0:
-        file_hint = f" (ファイル行 {best_match_file_lineno})" if best_match_file_lineno > 0 else ""
-        diff_detail = f"\n    検索指定: '{best_match_line}'"
-        if best_match_file_line:
-            diff_detail += f"\n    ファイル: '{best_match_file_line}'"
-        return None, f"途中まで一致しましたが、以下の行がファイル内の記述と異なります{file_hint}:{diff_detail}", False
-
-    target_search_line = non_empty_search[0] if non_empty_search else (core_search[0] if core_search else "")
-    best_sim_ratio = 0.0
-    best_sim_lineno = -1
-    best_sim_line = ""
-    for idx, line_str in non_empty_content:
-        ratio = difflib.SequenceMatcher(None, target_search_line, line_str).ratio()
-        if ratio > best_sim_ratio:
-            best_sim_ratio = ratio
-            best_sim_lineno = idx + 1
-            best_sim_line = line_str
-
-    if best_sim_ratio >= 0.6 and best_sim_lineno > 0:
-        return None, (
-            f"検索テキストがファイル内に見つかりませんでした:\n"
-            f"    検索指定: '{target_search_line}'\n"
-            f"    類似候補 (ファイル行 {best_sim_lineno}): '{best_sim_line}'"
-        ), False
-
-    if target_search_line:
-        return None, f"検索テキストがファイル内に見つかりませんでした:\n    検索指定: '{target_search_line}'", False
-
-    return None, "検索テキストがファイル内に見つかりませんでした。", False
+    return None, diagnose_search_mismatch(content_lines, core_search), False
 
 def generate_diff_display(file_path: Path, original: str, updated: str, project_root: Path) -> str:
     """変更前後の文字列からカラー付き Unified Diff を生成する"""

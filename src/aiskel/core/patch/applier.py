@@ -14,10 +14,15 @@ from ..block_patcher import (
 )
 from ..import_rewriter import rewrite_imports_for_moves
 from .applier_content import (
+    apply_append_chunk,
     apply_block_deletion_chunk,
+    apply_block_replace_chunk,
+    apply_delete_chunk,
     apply_empty_search_chunk,
     apply_new_file_chunk,
+    apply_prepend_chunk,
     apply_search_replace_chunk,
+    apply_write_chunk,
 )
 from .applier_file_ops import (
     apply_block_file_delete,
@@ -30,7 +35,7 @@ from .applier_file_ops import (
     is_within_project,
     safe_read_text,
 )
-from .applier_types import PatchApplyState
+from .applier_types import PatchApplyState, PatchOpMode
 from .committer import commit_patch_transaction
 from .matcher import find_and_replace
 from .parser import (
@@ -314,11 +319,113 @@ def apply_patch(
             state.fail_count += 1
             continue
 
+        file_exists = (
+            (current_file.exists() or current_file in state.modified_files)
+            and current_file not in state.files_to_delete
+        ) or bool(content)
+        op_mode = chunk.op_mode
+
+        if op_mode == PatchOpMode.DELETE:
+            apply_delete_chunk(
+                state,
+                current_file,
+                disp_path,
+                content,
+                search_lines,
+                chunk.block_line_no,
+                del_node_name=chunk.del_node_name,
+                file_exists=file_exists,
+                revert=revert,
+            )
+            continue
+
+        if op_mode == PatchOpMode.WRITE:
+            apply_write_chunk(
+                state,
+                current_file,
+                disp_path,
+                content,
+                replace_lines,
+                chunk.block_line_no,
+                file_exists=file_exists,
+                force_replace=force_replace,
+                revert=revert,
+            )
+            continue
+
+        if op_mode == PatchOpMode.APPEND:
+            apply_append_chunk(
+                state,
+                current_file,
+                disp_path,
+                content,
+                search_lines,
+                replace_lines,
+                chunk.block_line_no,
+                file_exists=file_exists,
+                force_replace=force_replace,
+                revert=revert,
+            )
+            continue
+
+        if op_mode == PatchOpMode.PREPEND:
+            apply_prepend_chunk(
+                state,
+                current_file,
+                disp_path,
+                content,
+                search_lines,
+                replace_lines,
+                chunk.block_line_no,
+                file_exists=file_exists,
+                force_replace=force_replace,
+                revert=revert,
+            )
+            continue
+
+        if op_mode == PatchOpMode.BLOCK:
+            apply_block_replace_chunk(
+                state,
+                current_file,
+                disp_path,
+                project_root,
+                content,
+                replace_lines,
+                chunk.block_line_no,
+                file_exists=file_exists,
+                force_replace=force_replace,
+                revert=revert,
+                replace_blocks_fn=_replace_blocks_in_lines,
+            )
+            continue
+
+        if op_mode == PatchOpMode.REPLACE:
+            if not file_exists or is_empty_search:
+                err_msg = "置換対象ファイルが存在しません" if not file_exists else "置換フラグ(R)では検索ブロックを空にできません"
+                action_label = "リバート" if revert else "適用"
+                print(f"✖ {action_label}失敗: {disp_path} (パッチ行 {chunk.block_line_no})\n  -> {err_msg}")
+                state.failed_details.append(f"{disp_path}: {action_label}失敗 (パッチ行 {chunk.block_line_no})\n  -> {err_msg}")
+                state.fail_count += 1
+            else:
+                apply_search_replace_chunk(
+                    state,
+                    current_file,
+                    disp_path,
+                    content,
+                    search_lines,
+                    replace_lines,
+                    chunk.block_line_no,
+                    force_replace=force_replace,
+                    revert=revert,
+                    find_and_replace_fn=find_and_replace,
+                )
+            continue
+
         if chunk.del_node_name and is_empty_replace:
             apply_block_deletion_chunk(state, current_file, disp_path, content, chunk.del_node_name)
             continue
 
-        if (current_file.exists() and current_file not in state.files_to_delete) or content:
+        if file_exists:
             if is_empty_search:
                 apply_empty_search_chunk(
                     state,

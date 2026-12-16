@@ -4,6 +4,13 @@ from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
 from ..block_patcher import replace_blocks_in_lines
+from .applier_op_modes import (
+    apply_append_chunk,
+    apply_block_replace_chunk as _apply_block_replace_chunk_impl,
+    apply_delete_chunk,
+    apply_prepend_chunk,
+    apply_write_chunk,
+)
 from .applier_types import PatchApplyState
 from .matcher import find_and_replace
 from .rebase import (
@@ -34,6 +41,121 @@ def _record_content_change(
 ) -> None:
     history = state.edit_histories.setdefault(current_file, FileEditHistory())
     record_edit_transition(history, prev_content, new_content)
+
+def _apply_partial_block_replacement(
+    state: PatchApplyState,
+    current_file: Path,
+    disp_path: Path,
+    project_root: Path,
+    content: str,
+    content_lines: List[str],
+    replace_lines: List[str],
+    blocks: List[Tuple[str, str, int, int]],
+    *,
+    force_replace: bool = False,
+    replace_blocks_fn: Callable[..., Tuple[int, int, int, List[str], List[str]]] = replace_blocks_in_lines,
+) -> None:
+    """構文ブロック単位の置換または新規挿入を仮想バッファへ適用する。"""
+    import_lines = extract_import_lines(replace_lines)
+    if import_lines:
+        content_lines = merge_import_lines(content_lines, import_lines)
+
+    if len(blocks) == 1 and len(replace_lines) <= (blocks[0][3] - blocks[0][2] + 10 + len(import_lines)):
+        b_type, b_name, _, _ = blocks[0]
+        import_set = {line.strip() for line in import_lines}
+        single_block_lines = [line for line in replace_lines if line.strip() not in import_set]
+        while single_block_lines and not single_block_lines[0].strip():
+            single_block_lines.pop(0)
+        while single_block_lines and not single_block_lines[-1].strip():
+            single_block_lines.pop()
+
+        t_start, t_end = find_block_range(content_lines, b_name, b_type)
+        type_label = "クラス" if b_type == "class" else "関数"
+        block_replace_text = "\n".join(single_block_lines).strip()
+
+        if t_start != -1:
+            target_block_text = "\n".join(content_lines[t_start:t_end]).strip()
+            if not force_replace and target_block_text == block_replace_text:
+                print(f"⏭ 置換スキップ (適用済み): {disp_path} ({b_name})")
+                state.skipped_count += 1
+            else:
+                new_lines = content_lines[:t_start] + single_block_lines + content_lines[t_end:]
+                new_content = "\n".join(new_lines)
+                if not new_content.endswith("\n"):
+                    new_content += "\n"
+                state.file_contents[current_file] = new_content
+                _record_content_change(state, current_file, content, new_content)
+                print(f"✔ {type_label}部分置換成功: {b_name} ({disp_path})")
+                state.success_count += 1
+                state.modified_files.add(current_file)
+            return
+
+        # なぜ必要か: モードB/BLOCKで未存在の関数・クラスを新規作成として適切な位置へ追加するため
+        content_normalized = "\n".join(content_lines)
+        if not force_replace and block_replace_text in content_normalized:
+            print(f"⏭ 追加スキップ (適用済み): {disp_path} ({b_name})")
+            state.skipped_count += 1
+        else:
+            insert_idx = find_new_block_insert_index(content_lines, current_file)
+            new_lines = insert_block_into_lines(content_lines, single_block_lines, insert_idx)
+            new_content = "\n".join(new_lines)
+            if not new_content.endswith("\n"):
+                new_content += "\n"
+            state.file_contents[current_file] = new_content
+            _record_content_change(state, current_file, content, new_content)
+            print(f"✨ {type_label}新規作成成功: {b_name} ({disp_path})")
+            state.success_count += 1
+            state.modified_files.add(current_file)
+        return
+
+    s, f, sk, new_lines, bf = replace_blocks_fn(
+        content_lines, replace_lines, current_file, project_root, allow_create=True, force_replace=force_replace
+    )
+    state.failed_details.extend(bf)
+    if s > 0:
+        new_content = "\n".join(new_lines)
+        if not new_content.endswith("\n"):
+            new_content += "\n"
+        state.file_contents[current_file] = new_content
+        _record_content_change(state, current_file, content, new_content)
+        state.success_count += s
+        state.fail_count += f
+        state.skipped_count += sk
+        state.modified_files.add(current_file)
+    else:
+        state.fail_count += f
+        state.skipped_count += sk
+
+def apply_block_replace_chunk(
+    state: PatchApplyState,
+    current_file: Path,
+    disp_path: Path,
+    project_root: Path,
+    content: str,
+    replace_lines: List[str],
+    block_line_no: int,
+    *,
+    file_exists: bool = True,
+    force_replace: bool = False,
+    revert: bool = False,
+    replace_blocks_fn: Callable[..., Tuple[int, int, int, List[str], List[str]]] = replace_blocks_in_lines,
+) -> None:
+    """構文ブロック置換フラグ(B)チャンクを関数・クラス単位の置換または新規挿入として適用する。"""
+    _apply_block_replace_chunk_impl(
+        state,
+        current_file,
+        disp_path,
+        project_root,
+        content,
+        replace_lines,
+        block_line_no,
+        file_exists=file_exists,
+        force_replace=force_replace,
+        revert=revert,
+        replace_blocks_fn=replace_blocks_fn,
+        partial_replace_fn=_apply_partial_block_replacement,
+        new_file_fn=apply_new_file_chunk,
+    )
 
 def apply_block_deletion_chunk(
     state: PatchApplyState,
@@ -127,75 +249,18 @@ def apply_empty_search_chunk(
         state.modified_files.add(current_file)
         return
 
-    import_lines = extract_import_lines(replace_lines)
-    if import_lines:
-        content_lines = merge_import_lines(content_lines, import_lines)
-
-    if len(blocks) == 1 and len(replace_lines) <= (blocks[0][3] - blocks[0][2] + 10 + len(import_lines)):
-        b_type, b_name, _, _ = blocks[0]
-        import_set = {line.strip() for line in import_lines}
-        single_block_lines = [line for line in replace_lines if line.strip() not in import_set]
-        while single_block_lines and not single_block_lines[0].strip():
-            single_block_lines.pop(0)
-        while single_block_lines and not single_block_lines[-1].strip():
-            single_block_lines.pop()
-
-        t_start, t_end = find_block_range(content_lines, b_name, b_type)
-        type_label = "クラス" if b_type == "class" else "関数"
-        block_replace_text = "\n".join(single_block_lines).strip()
-
-        if t_start != -1:
-            target_block_text = "\n".join(content_lines[t_start:t_end]).strip()
-            if not force_replace and target_block_text == block_replace_text:
-                print(f"⏭ 置換スキップ (適用済み): {disp_path} ({b_name})")
-                state.skipped_count += 1
-            else:
-                new_lines = content_lines[:t_start] + single_block_lines + content_lines[t_end:]
-                new_content = "\n".join(new_lines)
-                if not new_content.endswith("\n"):
-                    new_content += "\n"
-                state.file_contents[current_file] = new_content
-                _record_content_change(state, current_file, content, new_content)
-                print(f"✔ {type_label}部分置換成功: {b_name} ({disp_path})")
-                state.success_count += 1
-                state.modified_files.add(current_file)
-            return
-
-        # なぜ必要か: モードBで未存在の関数・クラスを新規作成として適切な位置へ追加するため
-        content_normalized = "\n".join(content_lines)
-        if not force_replace and block_replace_text in content_normalized:
-            print(f"⏭ 追加スキップ (適用済み): {disp_path} ({b_name})")
-            state.skipped_count += 1
-        else:
-            insert_idx = find_new_block_insert_index(content_lines, current_file)
-            new_lines = insert_block_into_lines(content_lines, single_block_lines, insert_idx)
-            new_content = "\n".join(new_lines)
-            if not new_content.endswith("\n"):
-                new_content += "\n"
-            state.file_contents[current_file] = new_content
-            _record_content_change(state, current_file, content, new_content)
-            print(f"✨ {type_label}新規作成成功: {b_name} ({disp_path})")
-            state.success_count += 1
-            state.modified_files.add(current_file)
-        return
-
-    s, f, sk, new_lines, bf = replace_blocks_fn(
-        content_lines, replace_lines, current_file, project_root, allow_create=True, force_replace=force_replace
+    _apply_partial_block_replacement(
+        state,
+        current_file,
+        disp_path,
+        project_root,
+        content,
+        content_lines,
+        replace_lines,
+        blocks,
+        force_replace=force_replace,
+        replace_blocks_fn=replace_blocks_fn,
     )
-    state.failed_details.extend(bf)
-    if s > 0:
-        new_content = "\n".join(new_lines)
-        if not new_content.endswith("\n"):
-            new_content += "\n"
-        state.file_contents[current_file] = new_content
-        _record_content_change(state, current_file, content, new_content)
-        state.success_count += s
-        state.fail_count += f
-        state.skipped_count += sk
-        state.modified_files.add(current_file)
-    else:
-        state.fail_count += f
-        state.skipped_count += sk
 
 def apply_search_replace_chunk(
     state: PatchApplyState,
@@ -304,6 +369,7 @@ def apply_new_file_chunk(
     new_content = "\n".join(replace_lines)
     if new_content and not new_content.endswith("\n"):
         new_content += "\n"
+    state.files_to_delete.discard(current_file)
     state.file_contents[current_file] = new_content
     _record_content_change(state, current_file, "", new_content)
     print(f"✨ 新規作成成功: {disp_path}")
