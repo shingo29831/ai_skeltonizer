@@ -1,15 +1,18 @@
 """Module: @role: 分割Discoveryタスクキューのデータモデル・動的挿入・シリアライズを担当する。"""
+import math
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .types import (
+    CompletedTaskSummary,
     DEFAULT_MAX_DYNAMIC_SPLITS,
     DEFAULT_MAX_QUEUE_TASKS,
     DEFAULT_MAX_SPLIT_DEPTH,
     DiscoveryTask,
     DynamicSplitResult,
+    _normalize_summary_files,
 )
 
 PENDING_TASKS_FILENAME = "pending_tasks.json"
@@ -85,6 +88,7 @@ class DiscoveryTaskQueue:
     updated_at: float = 0.0
     task_outcomes: Dict[int, str] = field(default_factory=dict)
     handoff_contexts: Dict[int, str] = field(default_factory=dict)
+    completed_summaries: Dict[int, CompletedTaskSummary] = field(default_factory=dict)
     allow_reorganize: Optional[bool] = None
     split_count: int = 0
     status: str = QUEUE_STATUS_ACTIVE
@@ -144,11 +148,98 @@ class DiscoveryTaskQueue:
         """キューが停止状態か判定する。"""
         return self.status == QUEUE_STATUS_STOPPED
 
+    def record_completed_task(
+        self,
+        index: Optional[int] = None,
+        *,
+        outcome: Optional[str] = None,
+        resolution: str = "",
+        changed_files: Sequence[str] = (),
+        title: Optional[str] = None,
+        completed_at: Optional[float] = None,
+    ) -> Optional[CompletedTaskSummary]:
+        """指定タスク（省略時は現在タスク）の概要と解決内容を完了履歴へ記録する。"""
+        idx = self.current_index if index is None else index
+        if not (0 <= idx < len(self.tasks)):
+            return None
+        task = self.tasks[idx]
+        existing = self.completed_summaries.get(idx)
+        resolved_title = (
+            title.strip()
+            if isinstance(title, str) and title.strip()
+            else (existing.title if existing and existing.title else summarize_task_title(task.task_text, idx + 1))
+        )
+        resolved_outcome = (
+            outcome
+            if isinstance(outcome, str) and outcome in VALID_TASK_OUTCOMES
+            else self.task_outcomes.get(idx, existing.outcome if existing else TASK_OUTCOME_COMPLETED)
+        )
+        clean_resolution = resolution.strip() if isinstance(resolution, str) else ""
+        if not clean_resolution and existing and existing.resolution:
+            clean_resolution = existing.resolution
+        clean_files = _normalize_summary_files(changed_files)
+        if not clean_files and existing and existing.changed_files:
+            clean_files = existing.changed_files
+        now = time.time()
+        ts = (
+            float(completed_at)
+            if isinstance(completed_at, (int, float))
+            and not isinstance(completed_at, bool)
+            and math.isfinite(completed_at)
+            and completed_at >= 0.0
+            else now
+        )
+        summary = CompletedTaskSummary(
+            task_index=idx,
+            task_number=idx + 1,
+            title=resolved_title,
+            outcome=resolved_outcome,
+            resolution=clean_resolution,
+            changed_files=clean_files,
+            completed_at=ts,
+        )
+        self.completed_summaries[idx] = summary
+        self.updated_at = now
+        return summary
+
+    def get_completion_summary(self) -> List[Dict[str, object]]:
+        """完了済みタスクの概要・解決内容一覧をシリアライズ可能な辞書リストで返す。"""
+        items: List[Dict[str, object]] = []
+        for idx, task in enumerate(self.tasks):
+            summary = self.completed_summaries.get(idx)
+            outcome = self.task_outcomes.get(idx)
+            if summary is None and outcome not in COMPLETED_TASK_OUTCOMES:
+                continue
+            if summary is not None:
+                items.append(
+                    CompletedTaskSummary(
+                        task_index=idx,
+                        task_number=idx + 1,
+                        title=summary.title or summarize_task_title(task.task_text, idx + 1),
+                        outcome=outcome or summary.outcome,
+                        resolution=summary.resolution,
+                        changed_files=summary.changed_files,
+                        completed_at=summary.completed_at,
+                    ).to_dict()
+                )
+            else:
+                items.append(
+                    CompletedTaskSummary(
+                        task_index=idx,
+                        task_number=idx + 1,
+                        title=summarize_task_title(task.task_text, idx + 1),
+                        outcome=outcome or TASK_OUTCOME_COMPLETED,
+                    ).to_dict()
+                )
+        return items
+
     def mark_current_completed(
         self,
         outcome: str = TASK_OUTCOME_COMPLETED,
         *,
         handoff_xml: Optional[str] = None,
+        resolution: str = "",
+        changed_files: Sequence[str] = (),
     ) -> bool:
         """現在タスクを完了状態として記録し、全完了時はキュー状態も完了へ更新する。"""
         if outcome not in COMPLETED_TASK_OUTCOMES:
@@ -160,9 +251,14 @@ class DiscoveryTaskQueue:
             self.handoff_contexts.pop(self.current_index, None)
         elif isinstance(handoff_xml, str) and handoff_xml.strip():
             self.handoff_contexts[self.current_index] = handoff_xml.strip()
+        self.record_completed_task(
+            self.current_index,
+            outcome=outcome,
+            resolution=resolution,
+            changed_files=changed_files,
+        )
         self.stop_reason = ""
         self.status = QUEUE_STATUS_COMPLETED if self.is_all_completed() else QUEUE_STATUS_ACTIVE
-        self.updated_at = time.time()
         return True
 
     def mark_stopped(
@@ -357,6 +453,20 @@ class DiscoveryTaskQueue:
                 (k + shift if k >= insert_at else k): v
                 for k, v in self.handoff_contexts.items()
             }
+        if self.completed_summaries:
+            shifted_summaries: Dict[int, CompletedTaskSummary] = {}
+            for k, v in self.completed_summaries.items():
+                new_k = k + shift if k >= insert_at else k
+                shifted_summaries[new_k] = CompletedTaskSummary(
+                    task_index=new_k,
+                    task_number=new_k + 1,
+                    title=v.title,
+                    outcome=v.outcome,
+                    resolution=v.resolution,
+                    changed_files=v.changed_files,
+                    completed_at=v.completed_at,
+                )
+            self.completed_summaries = shifted_summaries
         if self.status == QUEUE_STATUS_COMPLETED:
             self.status = QUEUE_STATUS_ACTIVE
         self.split_count += 1
@@ -423,6 +533,10 @@ class DiscoveryTaskQueue:
             data["task_outcomes"] = {str(k): v for k, v in sorted(self.task_outcomes.items())}
         if self.handoff_contexts:
             data["handoff_contexts"] = {str(k): v for k, v in sorted(self.handoff_contexts.items())}
+        if self.completed_summaries:
+            data["completed_summaries"] = {
+                str(k): v.to_dict() for k, v in sorted(self.completed_summaries.items())
+            }
         if isinstance(self.allow_reorganize, bool):
             data["allow_reorganize"] = self.allow_reorganize
         if self.split_count > 0:
@@ -488,6 +602,29 @@ class DiscoveryTaskQueue:
                     continue
                 if 0 <= idx_key < len(parsed_tasks) and isinstance(v, str) and v.strip():
                     parsed_contexts[idx_key] = v
+        parsed_summaries: Dict[int, CompletedTaskSummary] = {}
+        raw_summaries = data.get("completed_summaries")
+        if isinstance(raw_summaries, dict):
+            for k, v in raw_summaries.items():
+                if isinstance(k, (bool, float)):
+                    continue
+                try:
+                    idx_key = int(k)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= idx_key < len(parsed_tasks) and isinstance(v, dict):
+                    parsed_item = CompletedTaskSummary.from_dict(v, default_index=idx_key)
+                    if parsed_item is not None:
+                        # 辞書キーと内部インデックスの不整合を防ぐためキー基準へ正規化する
+                        parsed_summaries[idx_key] = CompletedTaskSummary(
+                            task_index=idx_key,
+                            task_number=idx_key + 1,
+                            title=parsed_item.title,
+                            outcome=parsed_item.outcome,
+                            resolution=parsed_item.resolution,
+                            changed_files=parsed_item.changed_files,
+                            completed_at=parsed_item.completed_at,
+                        )
         raw_allow_reorg = data.get("allow_reorganize")
         parsed_allow_reorg = raw_allow_reorg if isinstance(raw_allow_reorg, bool) else None
         raw_split_count = data.get("split_count", 0)
@@ -507,6 +644,7 @@ class DiscoveryTaskQueue:
             updated_at=updated_at,
             task_outcomes=parsed_outcomes,
             handoff_contexts=parsed_contexts,
+            completed_summaries=parsed_summaries,
             allow_reorganize=parsed_allow_reorg,
             split_count=split_count,
             status=status,
@@ -530,3 +668,4 @@ class TaskResumePreparation:
     resumed_same_task: bool = False
     advanced_to_next: bool = False
     error: str = ""
+    completion_summary: List[Dict[str, object]] = field(default_factory=list)

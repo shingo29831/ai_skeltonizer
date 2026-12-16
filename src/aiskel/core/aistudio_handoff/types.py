@@ -1,8 +1,9 @@
 """Module: @role: 新規タブ引き継ぎの共有定数・用途種別・ペイロードデータモデルを定義する。"""
+import math
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Optional, Tuple, Union
+from typing import Dict, Optional, Sequence, Tuple, Union
 from urllib.parse import urlparse
 
 MAX_HANDOFF_PAYLOAD_BYTES = 4 * 1024 * 1024
@@ -177,6 +178,70 @@ class DiscoveryTask:
     task_text: str
     dirs: Tuple[str, ...]
     split_depth: int = 0
+
+def _normalize_summary_files(raw_files: object) -> Tuple[str, ...]:
+    # str/bytesをSequenceとして1文字ずつ分解する事故を防ぐ
+    if isinstance(raw_files, (str, bytes)) or not isinstance(raw_files, Sequence):
+        return ()
+    return tuple(dict.fromkeys(f.strip() for f in raw_files if isinstance(f, str) and f.strip()))
+
+@dataclass(frozen=True)
+class CompletedTaskSummary:
+    """完了済み単一タスクの概要と解決内容を保持する。"""
+
+    task_index: int
+    task_number: int
+    title: str
+    outcome: str = "completed"
+    resolution: str = ""
+    changed_files: Tuple[str, ...] = ()
+    completed_at: float = 0.0
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "task_index": self.task_index,
+            "task_number": self.task_number,
+            "title": self.title,
+            "outcome": self.outcome,
+            "resolution": self.resolution,
+            "changed_files": list(self.changed_files),
+            "completed_at": self.completed_at,
+        }
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Dict[str, object],
+        *,
+        default_index: int = 0,
+    ) -> Optional["CompletedTaskSummary"]:
+        if not isinstance(data, dict):
+            return None
+        raw_idx = data.get("task_index", default_index)
+        idx = int(raw_idx) if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else default_index
+        if idx < 0:
+            idx = max(0, default_index)
+        raw_num = data.get("task_number", idx + 1)
+        num = int(raw_num) if isinstance(raw_num, int) and not isinstance(raw_num, bool) and raw_num > 0 else (idx + 1)
+        title = str(data.get("title") or "").strip()
+        outcome = str(data.get("outcome") or "completed").strip() or "completed"
+        resolution = str(data.get("resolution") or "").strip()
+        files = _normalize_summary_files(data.get("changed_files"))
+        raw_ts = data.get("completed_at", 0.0)
+        completed_at = (
+            float(raw_ts)
+            if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and math.isfinite(raw_ts) and raw_ts >= 0.0
+            else 0.0
+        )
+        return cls(
+            task_index=idx,
+            task_number=num,
+            title=title,
+            outcome=outcome,
+            resolution=resolution,
+            changed_files=files,
+            completed_at=completed_at,
+        )
 
 @dataclass(frozen=True)
 class DynamicSplitResult:

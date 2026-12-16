@@ -439,6 +439,7 @@ def insert_discovery_subtasks(
     prev_tasks = list(queue.tasks)
     prev_outcomes = dict(queue.task_outcomes)
     prev_contexts = dict(queue.handoff_contexts)
+    prev_summaries = dict(queue.completed_summaries)
     prev_split_count = queue.split_count
     prev_updated_at = queue.updated_at
 
@@ -456,6 +457,7 @@ def insert_discovery_subtasks(
             queue.tasks = prev_tasks
             queue.task_outcomes = prev_outcomes
             queue.handoff_contexts = prev_contexts
+            queue.completed_summaries = prev_summaries
             queue.split_count = prev_split_count
             queue.updated_at = prev_updated_at
             return DynamicSplitResult(
@@ -529,6 +531,8 @@ def mark_current_task_completed(
     *,
     outcome: str = TASK_OUTCOME_COMPLETED,
     handoff_xml: Optional[str] = None,
+    resolution: str = "",
+    changed_files: Sequence[str] = (),
     output_dir: Optional[Path] = None,
     session_dir: Optional[Path] = None,
     persist: bool = True,
@@ -538,13 +542,19 @@ def mark_current_task_completed(
     prev_stop_reason = queue.stop_reason
     prev_outcomes = dict(queue.task_outcomes)
     prev_contexts = dict(queue.handoff_contexts)
+    prev_summaries = dict(queue.completed_summaries)
     prev_updated_at = queue.updated_at
     extracted_xml = (
         extract_task_handoff_xml(handoff_xml)
         if outcome != TASK_OUTCOME_SKIPPED and isinstance(handoff_xml, str) and handoff_xml.strip()
         else None
     )
-    if not queue.mark_current_completed(outcome=outcome, handoff_xml=extracted_xml):
+    if not queue.mark_current_completed(
+        outcome=outcome,
+        handoff_xml=extracted_xml,
+        resolution=resolution,
+        changed_files=changed_files,
+    ):
         return False
     if persist:
         resolved_root = project_root.resolve()
@@ -553,6 +563,7 @@ def mark_current_task_completed(
             queue.stop_reason = prev_stop_reason
             queue.task_outcomes = prev_outcomes
             queue.handoff_contexts = prev_contexts
+            queue.completed_summaries = prev_summaries
             queue.updated_at = prev_updated_at
             return False
         sync_checkpoint_from_queue(
@@ -634,6 +645,7 @@ def prepare_resume_task_queue(
             queue=target_queue,
             total_tasks=target_queue.total_tasks,
             all_completed=True,
+            completion_summary=target_queue.get_completion_summary(),
         )
 
     try:
