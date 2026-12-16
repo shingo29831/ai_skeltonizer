@@ -3,10 +3,16 @@ import sys
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from ..prompt_constraints import OrganizeOptions
 from .aistudio_auto_version import attach_auto_version_to_response
+from .aistudio_bridge_completion import (
+    build_single_task_completion_summary,
+    build_task_resolution_details,
+    is_single_task_completion_ready,
+    record_queue_task_completion_before_advance,
+)
 from .aistudio_bridge_handoff_apply import clear_recovery_stop_safe, record_recovery_stop_safe
 from .aistudio_bridge_handoff_resume import (
     get_bridge_discovery_task_status,
@@ -154,6 +160,18 @@ def _handle_stop_without_patch(
         if req_tab_id and hasattr(bridge._handoff_manager, "get_tab_mode")
         else None
     )
+    task_title, task_resolution, _ = build_task_resolution_details(
+        bridge=bridge,
+        req_tab_id=req_tab_id,
+        response_text=response_text,
+        apply_message="変更なし完了（完了合図検知）",
+        default_title="変更なし完了",
+        config_infer_target=config_infer_target,
+        is_organize_mode=(is_organize_mode or organize_options is not None),
+    )
+    pre_completion_summary: List[Dict[str, object]] = []
+    single_task_completed = False
+    single_completion_summary: List[Dict[str, object]] = []
     next_task_info: Dict[str, object] = {}
     if should_advance_discovery_task_for_tab(
         bridge,
@@ -166,6 +184,13 @@ def _handle_stop_without_patch(
         force_reverify=force_reverify,
         response_text=response_text,
     ):
+        pre_completion_summary = record_queue_task_completion_before_advance(
+            bridge,
+            outcome="no_change",
+            resolution=task_resolution,
+            changed_files=(),
+            force_reverify=force_reverify,
+        )
         try:
             adv_kwargs: Dict[str, Any] = {
                 "source_tab_id": req_tab_id,
@@ -209,6 +234,19 @@ def _handle_stop_without_patch(
             has_active_queue = bool(
                 active_queue is not None and getattr(active_queue, "total_tasks", 0) > 0
             )
+            if is_single_task_completion_ready(
+                bridge,
+                tab_mode=tab_mode,
+                is_organize_mode=is_organize_mode,
+                organize_options=organize_options,
+            ):
+                single_task_completed = True
+                single_completion_summary = build_single_task_completion_summary(
+                    title=task_title,
+                    outcome="no_change",
+                    resolution=task_resolution,
+                    changed_files=(),
+                )
             project_root = getattr(bridge, "project_root", None)
             if not has_active_queue and project_root is not None:
                 delete_checkpoint_for_queue(project_root, output_dir=getattr(bridge, "output_dir", None))
@@ -289,8 +327,18 @@ def _handle_stop_without_patch(
         resp_body["no_change_completed"] = True
         resp_body["all_tasks_completed"] = True
         resp_body["total_tasks"] = next_task_info.get("total_tasks")
+        raw_summary = next_task_info.get("completion_summary")
+        resp_body["completion_summary"] = (
+            raw_summary
+            if isinstance(raw_summary, list) and raw_summary
+            else pre_completion_summary
+        )
         resp_body["message"] = "完了合図により変更なし完了とし、全分割タスクが完了しました"
         attach_auto_version_to_response(resp_body, next_task_info.get("auto_version"))
+    elif single_task_completed:
+        resp_body["all_tasks_completed"] = True
+        resp_body["total_tasks"] = 1
+        resp_body["completion_summary"] = single_completion_summary
     elif next_task_info.get("error"):
         err_text = str(next_task_info["error"])
         resp_body["next_task_error"] = err_text

@@ -21,6 +21,12 @@ from .aistudio_auto_version import (
     run_auto_version_on_completion,
     should_trigger_terminal_apply_auto_version,
 )
+from .aistudio_bridge_completion import (
+    build_single_task_completion_summary,
+    build_task_resolution_details,
+    is_single_task_completion_ready,
+    record_queue_task_completion_before_advance,
+)
 from .aistudio_bridge_handoff_policy import (
     clear_recovery_stop_safe,
     record_recovery_stop_safe,
@@ -324,7 +330,19 @@ def run_terminal_auto_apply(
     recovery_state: Optional[Dict[str, object]] = None
     auto_version_info: Optional[Dict[str, object]] = None
     split_analyzed_files: List[str] = []
+    pre_completion_summary: List[Dict[str, object]] = []
+    single_task_completed = False
+    single_completion_summary: List[Dict[str, object]] = []
     if applied:
+        task_title, task_resolution, task_changed_files = build_task_resolution_details(
+            bridge=bridge,
+            req_tab_id=req_tab_id,
+            response_text=target_patch,
+            apply_message=apply_message,
+            default_title="パッチ適用完了",
+            config_infer_target=config_infer_target,
+            is_organize_mode=(is_organize_mode or organize_options is not None),
+        )
         if project_root is not None:
             record_checkpoint_applied_result(
                 project_root,
@@ -366,6 +384,14 @@ def run_terminal_auto_apply(
             force_reverify=force_reverify,
             response_text=target_patch,
         ):
+            # キュー解放前に現在タスクの解決内容を記録し、全完了時のサマリーを退避する
+            pre_completion_summary = record_queue_task_completion_before_advance(
+                bridge,
+                outcome="completed",
+                resolution=task_resolution,
+                changed_files=task_changed_files,
+                force_reverify=force_reverify,
+            )
             # consume_detected_patch が _tab_lineage を消す前に系譜上の引き継ぎXMLを参照・解放する
             try:
                 adv_kwargs: Dict[str, Any] = {
@@ -473,6 +499,20 @@ def run_terminal_auto_apply(
                     has_active_queue = bool(
                         active_queue is not None and getattr(active_queue, "total_tasks", 0) > 0
                     )
+                    if is_single_task_completion_ready(
+                        bridge,
+                        tab_mode=tab_mode,
+                        is_organize_mode=is_organize_mode,
+                        organize_options=organize_options,
+                        organize_phase=organize_phase,
+                    ):
+                        single_task_completed = True
+                        single_completion_summary = build_single_task_completion_summary(
+                            title=task_title,
+                            outcome="completed",
+                            resolution=task_resolution,
+                            changed_files=task_changed_files,
+                        )
                     if not has_active_queue and project_root is not None:
                         delete_checkpoint_for_queue(project_root, output_dir=bridge_output_dir)
                     should_bump, av_summary = should_trigger_terminal_apply_auto_version(
@@ -540,6 +580,16 @@ def run_terminal_auto_apply(
     elif next_task_info.get("all_tasks_completed"):
         resp_body["all_tasks_completed"] = True
         resp_body["total_tasks"] = next_task_info.get("total_tasks")
+        raw_summary = next_task_info.get("completion_summary")
+        resp_body["completion_summary"] = (
+            raw_summary
+            if isinstance(raw_summary, list) and raw_summary
+            else pre_completion_summary
+        )
+    elif single_task_completed:
+        resp_body["all_tasks_completed"] = True
+        resp_body["total_tasks"] = 1
+        resp_body["completion_summary"] = single_completion_summary
     elif next_task_info.get("error"):
         err_text = str(next_task_info["error"])
         resp_body["next_task_error"] = err_text
