@@ -15,6 +15,73 @@ function updateMaxTabsControls(connected, binding) {
   maxTabsIncBtn.disabled = disabled || currentMaxAutoTabs >= 999;
 }
 
+function updateOpenNewTabControls(connected, binding, storedVal) {
+  popupConnected = Boolean(connected);
+  if (!openNewTabCheckbox || !openNewTabStatus) return;
+  const bindingVal = (connected && binding)
+    ? (typeof binding.patch_handoff_open_new_tab === 'boolean'
+      ? binding.patch_handoff_open_new_tab
+      : (typeof binding.open_new_tab === 'boolean' ? binding.open_new_tab : undefined))
+    : undefined;
+  if (typeof bindingVal === 'boolean') {
+    currentOpenNewTab = bindingVal;
+  } else if (typeof storedVal === 'boolean') {
+    currentOpenNewTab = storedVal;
+  }
+  if (!openNewTabUpdating) {
+    openNewTabCheckbox.checked = Boolean(currentOpenNewTab);
+  }
+  openNewTabCheckbox.disabled = openNewTabUpdating;
+  if (openNewTabUpdating) {
+    openNewTabStatus.textContent = '更新中...';
+  } else if (!connected) {
+    openNewTabStatus.textContent = currentOpenNewTab ? '新タブ (未接続)' : '同一タブ (未接続)';
+  } else {
+    openNewTabStatus.textContent = currentOpenNewTab ? '新タブ' : '同一タブ';
+  }
+}
+
+async function submitOpenNewTab(nextChecked) {
+  if (openNewTabUpdating) return;
+  openNewTabUpdating = true;
+  // 先行refresh結果による切替直後のUI上書きを防止
+  ++refreshSeq;
+  const nextValue = Boolean(nextChecked);
+  const prevValue = currentOpenNewTab;
+  currentOpenNewTab = nextValue;
+  updateOpenNewTabControls(popupConnected, { patch_handoff_open_new_tab: nextValue });
+  const prevStored = await readStoredOpenNewTabState();
+  await writeStoredOpenNewTab(nextValue, true);
+  const res = await sendRuntimeMessage({
+    type: 'AISKEL_SET_HANDOFF_OPEN_NEW_TAB',
+    patch_handoff_open_new_tab: nextValue,
+    open_new_tab: nextValue,
+    prev_stored: prevStored,
+  });
+  openNewTabUpdating = false;
+  let hadError = false;
+  if (res && res.connected) {
+    const confirmed = (res.data && typeof res.data.patch_handoff_open_new_tab === 'boolean')
+      ? res.data.patch_handoff_open_new_tab
+      : ((res.data && typeof res.data.open_new_tab === 'boolean') ? res.data.open_new_tab : nextValue);
+    currentOpenNewTab = confirmed;
+    await writeStoredOpenNewTab(confirmed, false);
+    updateOpenNewTabControls(true, Object.assign({}, res.data || {}, { patch_handoff_open_new_tab: confirmed }));
+  } else if (res && res.reachable && !res.connected) {
+    hadError = true;
+    await restoreStoredOpenNewTabState(prevStored);
+    const restoredVal = await readStoredOpenNewTab();
+    const rollbackVal = typeof restoredVal === 'boolean' ? restoredVal : prevValue;
+    currentOpenNewTab = rollbackVal;
+    updateOpenNewTabControls(false, {}, rollbackVal);
+    errorBox.hidden = false;
+    errorBox.textContent = (res && res.error) ? String(res.error) : '新タブ開閉設定の更新に失敗しました';
+  } else {
+    updateOpenNewTabControls(false, {}, nextValue);
+  }
+  await refresh({ preserveError: hadError });
+}
+
 function updateAllowReorganizeControls(connected, binding, storedVal) {
   popupConnected = Boolean(connected);
   if (connected && binding && typeof binding.allow_reorganize === 'boolean') {
@@ -234,7 +301,7 @@ async function submitMaxAutoTabs(rawValue) {
   if (!res || !res.connected) {
     hadError = true;
     errorBox.hidden = false;
-    errorBox.textContent = (res && res.error) ? String(res.error) : '自動新タブ回数の更新に失敗しました';
+    errorBox.textContent = (res && res.error) ? String(res.error) : '検証回数の更新に失敗しました';
   }
   await refresh({ preserveError: hadError });
 }
@@ -338,6 +405,7 @@ async function refresh(options) {
   const mySeq = ++refreshSeq;
   refreshBtn.disabled = true;
   const storedAllowReorg = await readStoredAllowReorganize();
+  const storedOpenNewTab = await readStoredOpenNewTab();
   const initialStoredAppModeState = await readStoredAppModeState();
   const initialStoredAppMode = initialStoredAppModeState.hasStored ? initialStoredAppModeState.value : undefined;
   const initialStoredAutoVersionState = await readStoredAutoVersionState();
@@ -351,6 +419,9 @@ async function refresh(options) {
   }
   if (!popupConnected && mySeq === refreshSeq && initialStoredIntentState && !(typeof isIntentPopupOpening === 'function' && isIntentPopupOpening()) && typeof renderLatestIntentState === 'function') {
     renderLatestIntentState(initialStoredIntentState);
+  }
+  if (!popupConnected && mySeq === refreshSeq && typeof storedOpenNewTab === 'boolean' && !openNewTabUpdating) {
+    updateOpenNewTabControls(popupConnected, {}, storedOpenNewTab);
   }
   if (!popupConnected && mySeq === refreshSeq && typeof storedAllowReorg === 'boolean' && !allowReorganizeUpdating) {
     updateAllowReorganizeControls(popupConnected, {}, storedAllowReorg);
@@ -373,6 +444,16 @@ async function refresh(options) {
   const binding = (res && res.binding) || {};
   renderExecutionState((res && res.execution) || binding.execution || { running: false });
   updateMaxTabsControls(connected, binding);
+  if (!openNewTabUpdating) {
+    if (connected && (typeof binding.patch_handoff_open_new_tab === 'boolean' || typeof binding.open_new_tab === 'boolean')) {
+      updateOpenNewTabControls(true, binding);
+    } else {
+      const offlineOpenNewTab = typeof (res && res.stored_open_new_tab) === 'boolean'
+        ? res.stored_open_new_tab
+        : storedOpenNewTab;
+      updateOpenNewTabControls(connected, {}, offlineOpenNewTab);
+    }
+  }
   if (!appModeUpdating) {
     const modeSource = (res && res.mode_status && typeof res.mode_status === 'object')
       ? res.mode_status

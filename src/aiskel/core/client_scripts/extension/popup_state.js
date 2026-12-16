@@ -12,6 +12,8 @@ const AUTO_VERSION_DIRTY_KEY = __AUTO_VERSION_DIRTY_KEY__;
 const DEFAULT_AUTO_VERSION_ENABLED = __DEFAULT_AUTO_VERSION_ENABLED__;
 const DEFAULT_VERSION_FILE_PATH = __DEFAULT_VERSION_FILE_PATH__;
 const INTERRUPTED_TASK_STORAGE_KEY = 'aiskel_interrupted_task_state';
+const OPEN_NEW_TAB_STORAGE_KEY = 'aiskel_verify_open_new_tab';
+const OPEN_NEW_TAB_DIRTY_KEY = 'aiskel_verify_open_new_tab_dirty';
 const execBadge = document.getElementById('exec-badge');
 const connBadge = document.getElementById('conn-badge');
 const interruptedTaskBanner = document.getElementById('interrupted-task-banner');
@@ -38,6 +40,8 @@ const remainTabsLabel = document.getElementById('remain-tabs-label');
 const maxTabsDecBtn = document.getElementById('max-tabs-dec');
 const maxTabsInput = document.getElementById('max-tabs-input');
 const maxTabsIncBtn = document.getElementById('max-tabs-inc');
+const openNewTabCheckbox = document.getElementById('open-new-tab-checkbox');
+const openNewTabStatus = document.getElementById('open-new-tab-status');
 const allowReorganizeCheckbox = document.getElementById('allow-reorganize-checkbox');
 const allowReorganizeStatus = document.getElementById('allow-reorganize-status');
 const autoVersionEnabledCheckbox = document.getElementById('auto-version-enabled-checkbox');
@@ -61,6 +65,8 @@ const autoOrganizeRunBtn = document.getElementById('auto-organize-run-btn');
 const autoOrganizeCancelBtn = document.getElementById('auto-organize-cancel-btn');
 let currentMaxAutoTabs = 1;
 let maxTabsUpdating = false;
+let currentOpenNewTab = true;
+let openNewTabUpdating = false;
 let currentAllowReorganize = false;
 let allowReorganizeUpdating = false;
 let currentAutoVersionEnabled = Boolean(DEFAULT_AUTO_VERSION_ENABLED);
@@ -365,6 +371,76 @@ function writeStoredAllowReorganize(value, dirty) {
         payload[ALLOW_REORGANIZE_DIRTY_KEY] = dirty;
       }
       chrome.storage.local.set(payload, () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+function readStoredOpenNewTabState() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve({ hasStored: false, value: true, dirty: false });
+        return;
+      }
+      chrome.storage.local.get([OPEN_NEW_TAB_STORAGE_KEY, OPEN_NEW_TAB_DIRTY_KEY], (items) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve({ hasStored: false, value: true, dirty: false });
+          return;
+        }
+        const val = items && items[OPEN_NEW_TAB_STORAGE_KEY];
+        const hasStored = typeof val === 'boolean';
+        resolve({
+          hasStored,
+          value: hasStored ? val : true,
+          dirty: hasStored ? Boolean(items && items[OPEN_NEW_TAB_DIRTY_KEY]) : false,
+        });
+      });
+    } catch (_err) {
+      resolve({ hasStored: false, value: true, dirty: false });
+    }
+  });
+}
+
+function readStoredOpenNewTab() {
+  return readStoredOpenNewTabState().then((state) => (state.hasStored ? state.value : undefined));
+}
+
+function writeStoredOpenNewTab(value, dirty) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      const payload = {};
+      payload[OPEN_NEW_TAB_STORAGE_KEY] = Boolean(value);
+      if (typeof dirty === 'boolean') {
+        payload[OPEN_NEW_TAB_DIRTY_KEY] = dirty;
+      }
+      chrome.storage.local.set(payload, () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+function restoreStoredOpenNewTabState(prevState) {
+  if (prevState && prevState.hasStored) {
+    return writeStoredOpenNewTab(Boolean(prevState.value), Boolean(prevState.dirty));
+  }
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      chrome.storage.local.remove([OPEN_NEW_TAB_STORAGE_KEY, OPEN_NEW_TAB_DIRTY_KEY], () => {
         resolve(!(chrome.runtime && chrome.runtime.lastError));
       });
     } catch (_err) {
