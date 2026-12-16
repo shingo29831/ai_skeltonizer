@@ -31,6 +31,9 @@ function openExtensionOptionsPage() {
 maxTabsDecBtn.addEventListener('click', () => submitMaxAutoTabs(currentMaxAutoTabs - 1));
 maxTabsIncBtn.addEventListener('click', () => submitMaxAutoTabs(currentMaxAutoTabs + 1));
 maxTabsInput.addEventListener('change', () => submitMaxAutoTabs(maxTabsInput.value));
+if (openNewTabCheckbox) {
+  openNewTabCheckbox.addEventListener('change', () => submitOpenNewTab(openNewTabCheckbox.checked));
+}
 allowReorganizeCheckbox.addEventListener('change', () => submitAllowReorganize(allowReorganizeCheckbox.checked));
 if (modePrevBtn) modePrevBtn.addEventListener('click', () => submitAppModeCycle(-1));
 if (modeNextBtn) modeNextBtn.addEventListener('click', () => submitAppModeCycle(1));
@@ -95,6 +98,9 @@ try {
       }
       if (typeof msg.binding.patch_handoff_max_tabs === 'number' && !maxTabsUpdating) {
         updateMaxTabsControls(true, msg.binding);
+      }
+      if ((typeof msg.binding.patch_handoff_open_new_tab === 'boolean' || typeof msg.binding.open_new_tab === 'boolean') && !openNewTabUpdating) {
+        updateOpenNewTabControls(true, msg.binding);
       }
       if (typeof msg.binding.allow_reorganize === 'boolean' && !allowReorganizeUpdating) {
         updateAllowReorganizeControls(true, msg.binding);
@@ -163,10 +169,12 @@ try {
       ) {
         renderLatestIntentState(changes[LATEST_INTENT_STORAGE_KEY].newValue);
       }
-====
-
-
-```
+      if (changes[OPEN_NEW_TAB_STORAGE_KEY]) {
+        const nextVal = changes[OPEN_NEW_TAB_STORAGE_KEY].newValue;
+        if (typeof nextVal === 'boolean' && !openNewTabUpdating) {
+          updateOpenNewTabControls(popupConnected, {}, nextVal);
+        }
+      }
       if (changes[ALLOW_REORGANIZE_STORAGE_KEY]) {
         const nextVal = changes[ALLOW_REORGANIZE_STORAGE_KEY].newValue;
         if (typeof nextVal === 'boolean' && !allowReorganizeUpdating) {
