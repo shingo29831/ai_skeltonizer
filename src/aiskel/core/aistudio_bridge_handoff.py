@@ -18,6 +18,10 @@ from .aistudio_bridge_handoff_interrupted import (
     get_interrupted_task_status,
     resume_interrupted_task,
 )
+from .aistudio_bridge_handoff_policy import (
+    DEFAULT_PATCH_HANDOFF_OPEN_NEW_TAB,
+    resolve_handoff_open_new_tab,
+)
 from .aistudio_bridge_types import (
     MAX_PATCH_HANDOFF_MAX_TABS,
     extract_allow_reorganize_option,
@@ -28,9 +32,13 @@ from .aistudio_handoff.types import HandoffSite, infer_handoff_site_from_url
 
 __all__ = [
     "DEFAULT_NEW_CHAT_URL",
+    "DEFAULT_PATCH_HANDOFF_OPEN_NEW_TAB",
     "get_patch_handoff_max_tabs",
     "set_patch_handoff_max_tabs",
+    "get_patch_handoff_open_new_tab",
+    "set_patch_handoff_open_new_tab",
     "handle_handoff_max_tabs",
+    "handle_handoff_open_new_tab",
     "handle_reorganize_option",
     "run_terminal_auto_apply",
     "handle_handoff_create",
@@ -59,10 +67,66 @@ def set_patch_handoff_max_tabs(bridge: Any, max_tabs: int) -> Dict[str, object]:
         old_limit = bridge.get_patch_handoff_max_tabs()
         bridge._explicit_patch_handoff_max_tabs = normalized
         bridge._handoff_manager.adjust_auto_tab_limits(old_limit, normalized)
-        return bridge.get_binding_info()
+        info = bridge.get_binding_info()
+        if isinstance(info, dict):
+            info = dict(info)
+            info.setdefault("patch_handoff_open_new_tab", get_patch_handoff_open_new_tab(bridge))
+        return info
+
+def get_patch_handoff_open_new_tab(bridge: Any) -> bool:
+    """パッチ検証時に新規タブを開くか（OFF時は同一タブの新規チャットを使用）を返す。"""
+    explicit = getattr(bridge, "_explicit_patch_handoff_open_new_tab", None)
+    if isinstance(explicit, bool):
+        return explicit
+    return DEFAULT_PATCH_HANDOFF_OPEN_NEW_TAB
+
+def set_patch_handoff_open_new_tab(bridge: Any, open_new_tab: bool) -> Dict[str, object]:
+    """パッチ検証時の新タブ開閉設定を動的に更新し、最新の紐づけ情報を返す。"""
+    normalized = bool(open_new_tab)
+    with bridge._exec_lock:
+        bridge._explicit_patch_handoff_open_new_tab = normalized
+        info = bridge.get_binding_info()
+        if isinstance(info, dict):
+            info = dict(info)
+            info["patch_handoff_open_new_tab"] = normalized
+        return info
+
+def handle_handoff_open_new_tab(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+    """ブラウザUI等からの検証時新タブ開閉設定の変更リクエストを検証・反映する。"""
+    has_flag = any(
+        k in payload and payload.get(k) is not None
+        for k in ("patch_handoff_open_new_tab", "open_new_tab", "verify_open_new_tab")
+    )
+    if not has_flag:
+        return int(HTTPStatus.BAD_REQUEST), {
+            "ok": False,
+            "message": "patch_handoff_open_new_tab を真偽値で指定してください",
+        }
+    open_new_tab, flag_err = resolve_handoff_open_new_tab(bridge, payload)
+    if flag_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": flag_err}
+    _, tab_err = bridge._validate_optional_tab_id(payload, required=False)
+    if tab_err is not None:
+        return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": tab_err}
+
+    info = set_patch_handoff_open_new_tab(bridge, open_new_tab)
+    timestamp = datetime.now().strftime("%H:%M:%S")
+    label = "ON（新タブを開く）" if open_new_tab else "OFF（同一タブで新規チャット）"
+    print(f"\n[{timestamp}] ⚙ 検証時の新タブ設定を変更しました: {label}", flush=True)
+    return int(HTTPStatus.OK), info
 
 def handle_handoff_max_tabs(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
-    """ブラウザUI等からの新規タブ自動作成上限回数の変更リクエストを検証・反映する。"""
+    """ブラウザUI等からの検証回数上限（および任意の新タブ開閉設定）の変更リクエストを検証・反映する。"""
+    has_max_tabs = ("patch_handoff_max_tabs" in payload and payload.get("patch_handoff_max_tabs") is not None) or (
+        "max_tabs" in payload and payload.get("max_tabs") is not None
+    )
+    has_open_flag = any(
+        k in payload and payload.get(k) is not None
+        for k in ("patch_handoff_open_new_tab", "open_new_tab", "verify_open_new_tab")
+    )
+    if not has_max_tabs and has_open_flag:
+        return handle_handoff_open_new_tab(bridge, payload)
+
     raw_val = payload.get("patch_handoff_max_tabs")
     if raw_val is None and "max_tabs" in payload:
         raw_val = payload.get("max_tabs")
@@ -76,13 +140,21 @@ def handle_handoff_max_tabs(bridge: Any, payload: Dict[str, object]) -> Tuple[in
             "ok": False,
             "message": f"patch_handoff_max_tabs は 0〜{MAX_PATCH_HANDOFF_MAX_TABS} の範囲で指定してください",
         }
+    open_new_tab: Optional[bool] = None
+    if has_open_flag:
+        resolved_open, flag_err = resolve_handoff_open_new_tab(bridge, payload)
+        if flag_err is not None:
+            return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": flag_err}
+        open_new_tab = resolved_open
     _, tab_err = bridge._validate_optional_tab_id(payload, required=False)
     if tab_err is not None:
         return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": tab_err}
 
     info = bridge.set_patch_handoff_max_tabs(raw_val)
+    if open_new_tab is not None:
+        info = set_patch_handoff_open_new_tab(bridge, open_new_tab)
     timestamp = datetime.now().strftime("%H:%M:%S")
-    print(f"\n[{timestamp}] ⚙ パッチ自動新タブ上限を変更しました: {raw_val} 回", flush=True)
+    print(f"\n[{timestamp}] ⚙ 検証回数を変更しました: {raw_val} 回", flush=True)
     return int(HTTPStatus.OK), info
 
 def handle_reorganize_option(bridge: Any, payload: Dict[str, object]) -> Tuple[int, Dict[str, object]]:

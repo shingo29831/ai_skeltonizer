@@ -21,6 +21,7 @@ from .aistudio_bridge_handoff_flow import (
     build_handoff_review_prompt,
     normalize_new_chat_url,
 )
+from .aistudio_bridge_handoff_policy import resolve_handoff_open_new_tab
 from .aistudio_bridge_handoff_site import (
     create_handoff_with_site,
     extract_handoff_site_fields,
@@ -196,6 +197,10 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                     )
                 except Exception as e:
                     print(f"⚠ task_handoff XMLの保存に失敗しました: {e}", file=sys.stderr, flush=True)
+
+        open_new_tab, open_new_tab_err = resolve_handoff_open_new_tab(bridge, payload)
+        if open_new_tab_err is not None:
+            return int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": open_new_tab_err}
 
         max_tabs = bridge.get_patch_handoff_max_tabs()
         remaining_before = bridge._handoff_manager.get_remaining_auto_tabs(req_tab_id, default_limit=max_tabs)
@@ -450,20 +455,23 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
                 f"\n[{timestamp}] ⚠ 修正パッチを含む応答内の終了合図は無効化しました（次タブのAIが終了可否を判定します）",
                 flush=True,
             )
+        target_label = "新規タブ" if open_new_tab else "同一タブの新規チャット"
         if check_attempted and not check_passed:
             print(
-                f"\n[{timestamp}] ⚠ aiskel a --check でエラーを検出しました (終了コード: {check_exit_code}) -> 応答をコピーし、エラー結果を含めて新規タブへ引き継ぎます (新規タブ残り回数: {next_remaining})",
+                f"\n[{timestamp}] ⚠ aiskel a --check でエラーを検出しました (終了コード: {check_exit_code}) -> 応答をコピーし、エラー結果を含めて{target_label}へ引き継ぎます (検証残り回数: {next_remaining})",
                 flush=True,
             )
         else:
             print(
-                f"\n[{timestamp}] 📋 パッチ出力(<<<< ==== >>>>)を検知 -> 応答をコピーし、新規タブへ要約とともに引き継ぎます (新規タブ残り回数: {next_remaining})",
+                f"\n[{timestamp}] 📋 パッチ出力(<<<< ==== >>>>)を検知 -> 応答をコピーし、{target_label}へ要約とともに引き継ぎます (検証残り回数: {next_remaining})",
                 flush=True,
             )
         if (check_attempted or policy_violation is not None) and not check_passed:
             update_bridge_intent_status(bridge, "事前検証エラー（レビューへ引き継ぎ）", tab_id=req_tab_id)
-        else:
+        elif open_new_tab:
             update_bridge_intent_status(bridge, "レビュータブへ引き継ぎ済み", tab_id=req_tab_id)
+        else:
+            update_bridge_intent_status(bridge, "同一タブの新規チャットで検証へ引き継ぎ済み", tab_id=req_tab_id)
         handoff_site, handoff_url = extract_handoff_site_fields(
             handoff,
             fallback_site=source_site,
@@ -475,6 +483,8 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             "limit_reached": False,
             "self_stop_ignored": ignored_self_stop,
             "remaining_auto_tabs": next_remaining,
+            "open_new_tab": open_new_tab,
+            "same_tab_new_chat": not open_new_tab,
             "copied_to_clipboard": copied_to_clipboard,
             "check_attempted": check_attempted,
             "check_passed": check_passed,
@@ -485,5 +495,9 @@ def handle_handoff_create(bridge: Any, payload: Dict[str, object]) -> Tuple[int,
             "new_chat_url": handoff.new_chat_url,
             "source_site": handoff_site,
             "source_url": handoff_url,
-            "message": "パッチ応答をコピーし、新規タブ引き継ぎを準備しました",
+            "message": (
+                "パッチ応答をコピーし、新規タブ引き継ぎを準備しました"
+                if open_new_tab
+                else "パッチ応答をコピーし、同一タブでの新規チャット検証を準備しました"
+            ),
         }

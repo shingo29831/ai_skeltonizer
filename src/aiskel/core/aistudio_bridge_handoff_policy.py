@@ -1,6 +1,6 @@
 """Module: @role: 引き継ぎパッチの整理・設定推論ポリシー解決および停止状態記録補助を提供する。"""
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from ..prompt_constraints import OrganizeOptions
 from .aistudio_auto_organize import (
@@ -154,3 +154,32 @@ def validate_handoff_patch_policy(
     if allow_rename is False:
         return validate_patch_against_rename_policy(patch_text, project_root, allow_rename=False)
     return None
+
+DEFAULT_PATCH_HANDOFF_OPEN_NEW_TAB = True
+_OPEN_NEW_TAB_PAYLOAD_KEYS = (
+    "patch_handoff_open_new_tab",
+    "open_new_tab",
+    "verify_open_new_tab",
+)
+
+def resolve_handoff_open_new_tab(
+    bridge: Any,
+    payload: Optional[Mapping[str, object]] = None,
+) -> Tuple[bool, Optional[str]]:
+    """パッチ検証時に新タブを開くかどうかをリクエストとブリッジ設定から解決する。"""
+    if isinstance(payload, Mapping):
+        for key in _OPEN_NEW_TAB_PAYLOAD_KEYS:
+            if key in payload and payload.get(key) is not None:
+                raw_val = payload.get(key)
+                if not isinstance(raw_val, bool):
+                    return DEFAULT_PATCH_HANDOFF_OPEN_NEW_TAB, f"{key} を真偽値で指定してください"
+                return raw_val, None
+    getter = getattr(bridge, "get_patch_handoff_open_new_tab", None)
+    if callable(getter):
+        val = getter()
+        if isinstance(val, bool):
+            return val, None
+    explicit = getattr(bridge, "_explicit_patch_handoff_open_new_tab", None)
+    if isinstance(explicit, bool):
+        return explicit, None
+    return DEFAULT_PATCH_HANDOFF_OPEN_NEW_TAB, None
