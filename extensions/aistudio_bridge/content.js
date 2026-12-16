@@ -2702,8 +2702,35 @@
     return scanCommandTokenEntries(line).map((entry) => entry.value);
   }
 
+  function hasUnquotedForbiddenShellMeta(commandLine) {
+    const src = String(commandLine || '');
+    let inQuote = null;
+    let prevIsSpace = true;
+    for (let i = 0; i < src.length; i += 1) {
+      const ch = src[i];
+      if (inQuote !== null) {
+        if (ch === inQuote) inQuote = null;
+        prevIsSpace = false;
+        continue;
+      }
+      if (ch === '\'' || ch === '"') {
+        inQuote = ch;
+        prevIsSpace = false;
+        continue;
+      }
+      if (ch === '#' && prevIsSpace) {
+        break;
+      }
+      if (MONITOR_FORBIDDEN_SHELL_META_RE.test(ch)) {
+        return true;
+      }
+      prevIsSpace = /\s/.test(ch);
+    }
+    return false;
+  }
+
   function trimTrailingProseFromCommand(commandLine) {
-    if (MONITOR_FORBIDDEN_SHELL_META_RE.test(commandLine)) {
+    if (hasUnquotedForbiddenShellMeta(commandLine)) {
       return commandLine;
     }
     const entries = scanCommandTokenEntries(commandLine);

@@ -72,6 +72,27 @@ def _unwrap_single_outer_backtick(token: str) -> str:
         return token[1:-1]
     return token
 
+def _has_unquoted_forbidden_shell_meta(command_line: str) -> bool:
+    """クォート外（行末コメント除く）に危険なシェル記号が含まれるか判定する。"""
+    in_quote: Optional[str] = None
+    prev_is_space = True
+    for ch in command_line:
+        if in_quote is not None:
+            if ch == in_quote:
+                in_quote = None
+            prev_is_space = False
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            prev_is_space = False
+            continue
+        if ch == "#" and prev_is_space:
+            break
+        if _FORBIDDEN_SHELL_META_RE.search(ch):
+            return True
+        prev_is_space = ch.isspace()
+    return False
+
 def _scan_command_tokens(
     command_line: str,
     strict: bool,
@@ -85,7 +106,9 @@ def _scan_command_tokens(
         return []
 
     tokens: List[str] = []
+    unquoted_parts: List[str] = []
     buf: List[str] = []
+    unquoted_buf: List[str] = []
     token_started = False
     in_quote: Optional[str] = None
 
@@ -105,7 +128,9 @@ def _scan_command_tokens(
         if ch.isspace():
             if token_started:
                 tokens.append("".join(buf))
+                unquoted_parts.append("".join(unquoted_buf))
                 buf = []
+                unquoted_buf = []
                 token_started = False
             continue
 
@@ -114,6 +139,7 @@ def _scan_command_tokens(
             break
 
         buf.append(ch)
+        unquoted_buf.append(ch)
         token_started = True
 
     if in_quote is not None and strict:
@@ -121,10 +147,16 @@ def _scan_command_tokens(
 
     if token_started:
         tokens.append("".join(buf))
+        unquoted_parts.append("".join(unquoted_buf))
 
     if strict:
-        for tok in tokens:
-            check_tok = _unwrap_single_outer_backtick(tok) if allow_outer_backtick else tok
+        # クォート内リテラル（正規表現の | 等）を許容しつつクォート外の危険記号のみ厳格拒否
+        for tok, unquoted in zip(tokens, unquoted_parts):
+            check_tok = (
+                _unwrap_single_outer_backtick(unquoted)
+                if (allow_outer_backtick and unquoted == tok)
+                else unquoted
+            )
             if _FORBIDDEN_SHELL_META_RE.search(check_tok):
                 raise CommandValidationError(f"危険なシェル記号を含むコマンドは実行できません: {command_line}")
 

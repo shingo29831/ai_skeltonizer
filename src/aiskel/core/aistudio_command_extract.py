@@ -11,6 +11,7 @@ from .aistudio_command_tokens import (
     _SUBCOMMAND_VALUE_FLAGS,
     CommandValidationError,
     _format_display_token,
+    _has_unquoted_forbidden_shell_meta,
     _scan_command_tokens,
     _unwrap_single_outer_backtick,
     normalize_subcommand_kind,
@@ -147,7 +148,7 @@ def _format_command_token_preserving_quote(tok: str, original_line: str) -> str:
 
 def _trim_trailing_prose_from_command(command_line: str) -> str:
     """インラインコード直後に連結された説明文を切り離し、自然文のみの言及行を除外する。"""
-    if _FORBIDDEN_SHELL_META_RE.search(command_line):
+    if _has_unquoted_forbidden_shell_meta(command_line):
         return command_line
     tokens = _scan_command_tokens(command_line, strict=False)
     if len(tokens) < 3:
