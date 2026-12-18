@@ -1,0 +1,399 @@
+"""Module: @role: PythonソースコードのAST・トークン解析によるインポート文の自動書き換えを担当する。"""
+
+from __future__ import annotations
+
+import ast
+import io
+from pathlib import PurePosixPath
+import tokenize
+from typing import Callable, Dict, List, Optional, Set, Tuple
+
+def _split_py_module_variants(rel_path: str) -> Tuple[str, Optional[str]]:
+    if not rel_path.endswith(".py"):
+        return "", None
+    mod_path = rel_path[:-3]
+    if mod_path.endswith("/__init__"):
+        mod_path = mod_path[:-9]
+    if not mod_path:
+        return "", None
+    full_mod = mod_path.replace("/", ".")
+    stripped = full_mod[4:] if full_mod.startswith("src.") else None
+    return full_mod, stripped
+
+def build_py_module_index(known_files: Set[str]) -> Dict[str, str]:
+    """既知のPythonファイル集合からモジュール名→相対パスの逆引き辞書を構築する。"""
+    index: Dict[str, str] = {}
+    for rel_path in sorted(known_files):
+        full_mod, stripped = _split_py_module_variants(rel_path)
+        if not full_mod:
+            continue
+        index.setdefault(full_mod, rel_path)
+        if stripped:
+            index.setdefault(stripped, rel_path)
+    return index
+
+def _format_py_module(target_rel: str, prefer_src_prefix: bool) -> Optional[str]:
+    full_mod, stripped = _split_py_module_variants(target_rel)
+    if not full_mod:
+        return None
+    if prefer_src_prefix:
+        return full_mod
+    return stripped or full_mod
+
+def _py_module_parts(rel_path: str) -> List[str]:
+    if not rel_path.endswith(".py"):
+        return []
+    mod_path = rel_path[:-3]
+    if mod_path.endswith("/__init__"):
+        mod_path = mod_path[:-9]
+    return [p for p in mod_path.split("/") if p]
+
+def _resolve_py_relative_target(
+    source_old_rel: str,
+    level: int,
+    module: Optional[str],
+    known_old_files: Set[str],
+    normalize_posix_parts: Callable[[PurePosixPath], str],
+) -> Optional[str]:
+    base_dir = PurePosixPath(source_old_rel).parent
+    for _ in range(max(0, level - 1)):
+        if not base_dir.parts:
+            return None
+        base_dir = base_dir.parent
+
+    if module:
+        rel_sub = module.replace(".", "/")
+        cand_dir = normalize_posix_parts(base_dir / rel_sub)
+    else:
+        cand_dir = normalize_posix_parts(base_dir)
+
+    if not cand_dir:
+        return None
+    for cand in (f"{cand_dir}.py", f"{cand_dir}/__init__.py"):
+        if cand in known_old_files:
+            return cand
+    return None
+
+def _compute_py_relative_spec(current_rel: str, target_new_rel: str) -> Optional[str]:
+    """移動後の現在ファイルから対象ファイルへのPython相対インポート表記を計算する。"""
+    cur_dir_parts = list(PurePosixPath(current_rel).parent.parts)
+    tgt_parts = _py_module_parts(target_new_rel)
+    if not cur_dir_parts or not tgt_parts:
+        return None
+
+    min_pkg_depth = 2 if (cur_dir_parts[0] == "src" and tgt_parts[0] == "src") else 1
+    common = 0
+    for a, b in zip(cur_dir_parts, tgt_parts):
+        if a != b:
+            break
+        common += 1
+
+    # パッケージルートを超える相対インポートは実行時ImportErrorになるため絶対表記へフォールバックさせる
+    if common < min_pkg_depth:
+        return None
+
+    new_level = len(cur_dir_parts) - common + 1
+    tail = ".".join(tgt_parts[common:])
+    return ("." * new_level) + tail
+
+def _compute_line_offsets(source: str) -> Tuple[List[str], List[int]]:
+    lines = source.splitlines(keepends=True)
+    offsets = [0]
+    total = 0
+    for line in lines:
+        total += len(line)
+        offsets.append(total)
+    return lines, offsets
+
+def _ast_pos_to_char_pos(lines: List[str], lineno: int, byte_col: int) -> Tuple[int, int]:
+    # ASTのcol_offsetはUTF-8バイト位置のため非ASCII行でのズレを防ぐため文字位置へ変換する
+    if 1 <= lineno <= len(lines):
+        raw = lines[lineno - 1].encode("utf-8")
+        char_col = len(raw[:byte_col].decode("utf-8", errors="ignore"))
+        return lineno, char_col
+    return lineno, byte_col
+
+def _pos_to_offset(line_offsets: List[int], pos: Tuple[int, int]) -> int:
+    lineno, col = pos
+    if lineno - 1 < len(line_offsets):
+        return line_offsets[lineno - 1] + col
+    return line_offsets[-1]
+
+def _find_token_index(
+    tokens: List[tokenize.TokenInfo],
+    target_pos: Tuple[int, int],
+) -> Optional[int]:
+    for idx, tok in enumerate(tokens):
+        if tok.start == target_pos:
+            return idx
+    return None
+
+def _collect_py_import_statement_edits(
+    node: ast.Import,
+    tokens: List[tokenize.TokenInfo],
+    lines: List[str],
+    line_offsets: List[int],
+    py_old_index: Dict[str, str],
+    move_map: Dict[str, str],
+) -> List[Tuple[int, int, str]]:
+    start_pos = _ast_pos_to_char_pos(lines, node.lineno, node.col_offset)
+    start_idx = _find_token_index(tokens, start_pos)
+    if start_idx is None or tokens[start_idx].string != "import":
+        return []
+
+    edits: List[Tuple[int, int, str]] = []
+    idx = start_idx + 1
+    n_tokens = len(tokens)
+    while idx < n_tokens:
+        tok = tokens[idx]
+        if tok.type in (tokenize.NEWLINE, tokenize.ENDMARKER) or tok.string == ";":
+            break
+        if tok.type in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT) or tok.string == ",":
+            idx += 1
+            continue
+        if tok.type == tokenize.NAME:
+            mod_start = tok.start
+            mod_end = tok.end
+            parts = [tok.string]
+            idx += 1
+            while idx < n_tokens and tokens[idx].string == ".":
+                idx += 1
+                if idx < n_tokens and tokens[idx].type == tokenize.NAME:
+                    parts.append(tokens[idx].string)
+                    mod_end = tokens[idx].end
+                    idx += 1
+            mod_name = ".".join(parts)
+            target_old = py_old_index.get(mod_name)
+            if target_old and target_old in move_map:
+                new_mod = _format_py_module(move_map[target_old], mod_name.startswith("src."))
+                if new_mod and new_mod != mod_name:
+                    edits.append((
+                        _pos_to_offset(line_offsets, mod_start),
+                        _pos_to_offset(line_offsets, mod_end),
+                        new_mod,
+                    ))
+            while idx < n_tokens:
+                cur = tokens[idx]
+                if cur.string in (",", ";") or cur.type in (tokenize.NEWLINE, tokenize.ENDMARKER):
+                    break
+                idx += 1
+            continue
+        idx += 1
+    return edits
+
+def _build_from_import_line(indent: str, module_spec: str, aliases: List[Tuple[str, Optional[str]]]) -> str:
+    rendered = [f"{name} as {asname}" if asname else name for name, asname in aliases]
+    return f"{indent}from {module_spec} import {', '.join(rendered)}"
+
+def _resolve_py_submod_target(
+    source_old_rel: str,
+    node: ast.ImportFrom,
+    alias_name: str,
+    known_old_files: Set[str],
+    py_old_index: Dict[str, str],
+    normalize_posix_parts: Callable[[PurePosixPath], str],
+) -> Optional[str]:
+    if node.level > 0:
+        sub_mod = f"{node.module}.{alias_name}" if node.module else alias_name
+        return _resolve_py_relative_target(
+            source_old_rel, node.level, sub_mod, known_old_files, normalize_posix_parts
+        )
+    if node.module:
+        return py_old_index.get(f"{node.module}.{alias_name}")
+    return None
+
+def _compute_from_parent_spec(
+    current_rel: str,
+    target_new_rel: str,
+    was_relative: bool,
+    prefer_src_prefix: bool,
+) -> Optional[Tuple[str, str]]:
+    """サブモジュール単体インポート用の (親モジュール指定子, モジュール名) を計算する。"""
+    if not target_new_rel.endswith(".py"):
+        return None
+    tgt_parts = _py_module_parts(target_new_rel)
+    if not tgt_parts:
+        return None
+    mod_leaf = tgt_parts[-1]
+    parent_parts = tgt_parts[:-1]
+
+    if was_relative:
+        cur_dir_parts = list(PurePosixPath(current_rel).parent.parts)
+        min_pkg_depth = 2 if (cur_dir_parts and cur_dir_parts[0] == "src" and tgt_parts[0] == "src") else 1
+        common = 0
+        for a, b in zip(cur_dir_parts, parent_parts):
+            if a != b:
+                break
+            common += 1
+        if common >= min_pkg_depth:
+            new_level = len(cur_dir_parts) - common + 1
+            tail = ".".join(parent_parts[common:])
+            return ("." * new_level) + tail, mod_leaf
+
+    if not parent_parts:
+        return None
+    if not prefer_src_prefix and parent_parts[0] == "src" and len(parent_parts) > 1:
+        parent_parts = parent_parts[1:]
+    return ".".join(parent_parts), mod_leaf
+
+def _collect_py_import_from_edits(
+    node: ast.ImportFrom,
+    tokens: List[tokenize.TokenInfo],
+    lines: List[str],
+    line_offsets: List[int],
+    current_rel: str,
+    source_old_rel: str,
+    known_old_files: Set[str],
+    py_old_index: Dict[str, str],
+    move_map: Dict[str, str],
+    normalize_posix_parts: Callable[[PurePosixPath], str],
+) -> List[Tuple[int, int, str]]:
+    start_pos = _ast_pos_to_char_pos(lines, node.lineno, node.col_offset)
+    start_idx = _find_token_index(tokens, start_pos)
+    if start_idx is None or tokens[start_idx].string != "from":
+        return []
+
+    import_kw_idx: Optional[int] = None
+    idx = start_idx + 1
+    while idx < len(tokens):
+        if tokens[idx].string == "import":
+            import_kw_idx = idx
+            break
+        if tokens[idx].type in (tokenize.NEWLINE, tokenize.ENDMARKER):
+            break
+        idx += 1
+    if import_kw_idx is None:
+        return []
+
+    spec_tokens = [
+        t for t in tokens[start_idx + 1 : import_kw_idx]
+        if t.type not in (tokenize.NL, tokenize.COMMENT)
+    ]
+    if not spec_tokens:
+        return []
+
+    spec_start_off = _pos_to_offset(line_offsets, spec_tokens[0].start)
+    spec_end_off = _pos_to_offset(line_offsets, spec_tokens[-1].end)
+    old_spec = ("." * node.level) + (node.module or "")
+    prefer_src = bool(node.module and node.module.startswith("src."))
+
+    if node.module:
+        if node.level > 0:
+            target_old = _resolve_py_relative_target(
+                source_old_rel, node.level, node.module, known_old_files, normalize_posix_parts
+            )
+        else:
+            target_old = py_old_index.get(node.module)
+
+        if target_old:
+            target_new = move_map.get(target_old, target_old)
+            if target_old != target_new or (node.level > 0 and source_old_rel != current_rel):
+                if node.level > 0:
+                    new_spec = _compute_py_relative_spec(current_rel, target_new)
+                    if new_spec is None:
+                        new_spec = _format_py_module(target_new, prefer_src)
+                else:
+                    new_spec = _format_py_module(target_new, prefer_src)
+                if new_spec and new_spec != old_spec:
+                    return [(spec_start_off, spec_end_off, new_spec)]
+
+    moved_groups: Dict[str, List[Tuple[str, Optional[str]]]] = {}
+    remaining_aliases: List[Tuple[str, Optional[str]]] = []
+    any_submod_changed = False
+
+    for alias in node.names:
+        if alias.name == "*":
+            remaining_aliases.append((alias.name, alias.asname))
+            continue
+        sub_old = _resolve_py_submod_target(
+            source_old_rel, node, alias.name, known_old_files, py_old_index, normalize_posix_parts
+        )
+        if sub_old:
+            sub_new = move_map.get(sub_old, sub_old)
+            if sub_old != sub_new or (node.level > 0 and source_old_rel != current_rel):
+                computed = _compute_from_parent_spec(current_rel, sub_new, node.level > 0, prefer_src)
+                if computed:
+                    new_parent_spec, new_leaf = computed
+                    if new_parent_spec != old_spec or new_leaf != alias.name:
+                        # 元の参照名を壊さないようリネーム時はasエイリアスを補完する
+                        effective_as = alias.asname if alias.asname else (alias.name if new_leaf != alias.name else None)
+                        moved_groups.setdefault(new_parent_spec, []).append((new_leaf, effective_as))
+                        any_submod_changed = True
+                        continue
+        remaining_aliases.append((alias.name, alias.asname))
+
+    if any_submod_changed and node.end_lineno is not None and node.end_col_offset is not None:
+        end_pos = _ast_pos_to_char_pos(lines, node.end_lineno, node.end_col_offset)
+        stmt_start = _pos_to_offset(line_offsets, start_pos)
+        stmt_end = _pos_to_offset(line_offsets, end_pos)
+        raw_line = lines[node.lineno - 1] if 1 <= node.lineno <= len(lines) else ""
+        # 同一行の前置文を複製しないよう行頭空白のみをインデントとして抽出する
+        indent = raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]
+
+        new_lines: List[str] = []
+        if remaining_aliases:
+            new_lines.append(_build_from_import_line("", old_spec, remaining_aliases))
+        for new_parent, aliases in moved_groups.items():
+            prefix = "" if not new_lines else indent
+            new_lines.append(_build_from_import_line(prefix, new_parent, aliases))
+        return [(stmt_start, stmt_end, "\n".join(new_lines))]
+
+    if node.level > 0 and not node.module:
+        target_old = _resolve_py_relative_target(
+            source_old_rel, node.level, None, known_old_files, normalize_posix_parts
+        )
+        if target_old:
+            target_new = move_map.get(target_old, target_old)
+            if target_old != target_new or source_old_rel != current_rel:
+                new_spec = _compute_py_relative_spec(current_rel, target_new)
+                if new_spec is None:
+                    new_spec = _format_py_module(target_new, prefer_src)
+                if new_spec and new_spec != old_spec:
+                    return [(spec_start_off, spec_end_off, new_spec)]
+
+    return []
+
+def rewrite_python_source(
+    source: str,
+    current_rel: str,
+    source_old_rel: str,
+    known_old_files: Set[str],
+    py_old_index: Dict[str, str],
+    move_map: Dict[str, str],
+    warnings: Optional[List[str]] = None,
+    *,
+    normalize_posix_parts: Callable[[PurePosixPath], str],
+    apply_span_edits: Callable[[str, List[Tuple[int, int, str]]], Tuple[str, int]],
+) -> Tuple[str, int]:
+    """Pythonソース内のimport/from-import文を移動マップに従い書き換える。"""
+    try:
+        tree = ast.parse(source, filename=current_rel)
+    except SyntaxError as exc:
+        if warnings is not None:
+            warnings.append(f"{current_rel}: Python構文エラーのためスキップ ({exc.msg})")
+        return source, 0
+
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
+    except (tokenize.TokenError, IndentationError) as exc:
+        if warnings is not None:
+            warnings.append(f"{current_rel}: Pythonトークン解析エラーのためスキップ ({exc})")
+        return source, 0
+
+    lines, line_offsets = _compute_line_offsets(source)
+    edits: List[Tuple[int, int, str]] = []
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            edits.extend(
+                _collect_py_import_statement_edits(node, tokens, lines, line_offsets, py_old_index, move_map)
+            )
+        elif isinstance(node, ast.ImportFrom):
+            edits.extend(
+                _collect_py_import_from_edits(
+                    node, tokens, lines, line_offsets, current_rel, source_old_rel,
+                    known_old_files, py_old_index, move_map, normalize_posix_parts,
+                )
+            )
+
+    return apply_span_edits(source, edits)

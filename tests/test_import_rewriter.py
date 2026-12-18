@@ -2,7 +2,12 @@
 
 from pathlib import Path
 
-from aiskel.core.import_rewriter import apply_rewrite_result, build_move_map, rewrite_imports_for_moves
+from aiskel.core.import_rewriter import (
+    apply_rewrite_result,
+    build_move_map,
+    build_move_map_for_moves,
+    rewrite_imports_for_moves,
+)
 from aiskel.core.patch.applier import apply_patch
 
 def _write_files(root: Path, files: dict[str, str]) -> None:
@@ -266,3 +271,52 @@ def test_python_syntax_error_records_warning_without_aborting(tmp_path: Path) ->
     assert result.updated_files == ["src/myapp/valid.py"]
     assert result.changes["src/myapp/valid.py"].updated_content == "from myapp.core.utils import X\n"
     assert any("src/myapp/broken.py" in w for w in result.warnings)
+
+def test_python_partial_submodule_split_import(tmp_path: Path) -> None:
+    _write_files(
+        tmp_path,
+        {
+            "src/myapp/__init__.py": "",
+            "src/myapp/utils.py": "U = 1\n",
+            "src/myapp/other.py": "O = 2\n",
+            "src/myapp/consumer.py": "from myapp import utils, other\n",
+        },
+    )
+
+    result = rewrite_imports_for_moves(
+        tmp_path,
+        {"src/myapp/utils.py": "src/myapp/common/helpers.py"},
+    )
+    assert result.updated_files == ["src/myapp/consumer.py"]
+    updated = result.changes["src/myapp/consumer.py"].updated_content
+    assert "from myapp import other\n" in updated
+    assert "from myapp.common import helpers as utils\n" in updated
+
+def test_directory_move_rewrites_external_and_internal_python_imports(tmp_path: Path) -> None:
+    _write_files(
+        tmp_path,
+        {
+            "src/myapp/__init__.py": "",
+            "src/myapp/old_pkg/__init__.py": "",
+            "src/myapp/old_pkg/a.py": "A = 1\n",
+            "src/myapp/old_pkg/b.py": "from myapp.old_pkg.a import A\n",
+            "src/myapp/main.py": "from myapp.old_pkg import a\nfrom myapp.old_pkg.b import A\n",
+        },
+    )
+
+    (tmp_path / "src/myapp/new_pkg").parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "src/myapp/old_pkg").rename(tmp_path / "src/myapp/new_pkg")
+    move_map = build_move_map_for_moves(
+        tmp_path,
+        [(Path("src/myapp/old_pkg"), Path("src/myapp/new_pkg"))],
+    )
+
+    result = rewrite_imports_for_moves(tmp_path, move_map)
+    assert set(result.updated_files) == {
+        "src/myapp/main.py",
+        "src/myapp/new_pkg/b.py",
+    }
+    assert result.changes["src/myapp/new_pkg/b.py"].updated_content == "from myapp.new_pkg.a import A\n"
+    main_updated = result.changes["src/myapp/main.py"].updated_content
+    assert "from myapp.new_pkg import a\n" in main_updated
+    assert "from myapp.new_pkg.b import A\n" in main_updated
