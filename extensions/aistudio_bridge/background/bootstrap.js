@@ -5,6 +5,7 @@ import { broadcastBindingUpdated, syncBridgeExecutionState } from './execution_t
 import { hasBridgeAutoVersionPayload, syncAutoVersionFromBridgeBinding } from './auto_version_sync.js';
 import { syncReorganizeFromBridgeBinding } from './reorganize_sync.js';
 import { syncAppModeFromBridgeBinding } from './app_mode_sync.js';
+import { syncAllowAllCommandsFromBridgeBinding } from './allow_all_commands_sync.js';
 import { handleCommandMessage } from './handlers/command_handlers.js';
 import { handleModeReorganizeMessage } from './handlers/mode_reorganize_handlers.js';
 import { handlePromptMessage } from './handlers/prompt_handlers.js';
@@ -55,6 +56,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const initSyncSeq = bgState.reorganizeMutationSeq;
   const initModeSyncSeq = bgState.appModeMutationSeq;
   const initAvSyncSeq = bgState.autoVersionMutationSeq;
+  const initAllowAllSeq = bgState.allowAllCommandsMutationSeq;
   bridgeRequest('/api/binding', 'GET')
     .then(async (res) => {
       await syncReorganizeFromBridgeBinding(res, initSyncSeq);
@@ -67,6 +69,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } else {
         await syncAutoVersionFromBridgeBinding(res, initAvSyncSeq);
       }
+      if (res.connected && res.data && typeof res.data.allow_all_commands !== 'boolean') {
+        const allowAllRes = await bridgeRequest('/api/allow_all_commands', 'GET').catch(() => null);
+        if (allowAllRes && allowAllRes.connected && allowAllRes.data) {
+          await syncAllowAllCommandsFromBridgeBinding(allowAllRes, initAllowAllSeq);
+        }
+      } else {
+        await syncAllowAllCommandsFromBridgeBinding(res, initAllowAllSeq);
+      }
       syncBridgeExecutionState(res.reachable, res.connected ? res.data : null, { isStartupSync: true });
       if (res.connected && res.data && res.data.has_pending_paste) {
         drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || '');
@@ -76,6 +86,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       bgState.bridgeReorganizeSynced = false;
       bgState.bridgeAppModeSynced = false;
       bgState.bridgeAutoVersionSynced = false;
+      bgState.bridgeAllowAllCommandsSynced = false;
       syncBridgeExecutionState(false, null);
     })
     .finally(() => {

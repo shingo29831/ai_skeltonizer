@@ -16,6 +16,9 @@ export const AUTO_VERSION_DIRTY_KEY = 'aiskel_auto_version_dirty';
 export const DEFAULT_AUTO_VERSION_ENABLED = false;
 export const DEFAULT_VERSION_FILE_PATH = '.aiskel/version.txt';
 
+export const ALLOW_ALL_COMMANDS_STORAGE_KEY = 'aiskel_allow_all_commands';
+export const ALLOW_ALL_COMMANDS_DIRTY_KEY = 'aiskel_allow_all_commands_dirty';
+
 export const AISTUDIO_TAB_PATTERNS = ['https://aistudio.google.com/*', 'https://gemini.google.com/*'];
 
 export const BRIDGE_PASTE_POLL_MS = 800;

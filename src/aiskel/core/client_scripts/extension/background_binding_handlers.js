@@ -245,10 +245,12 @@
       const syncSeq = reorganizeMutationSeq;
       const modeSyncSeq = appModeMutationSeq;
       const avSyncSeq = autoVersionMutationSeq;
+      const allowAllSeq = allowAllCommandsMutationSeq;
       bridgeRequest('/api/binding', 'GET')
         .then(async (res) => {
           await syncReorganizeFromBridgeBinding(res, syncSeq);
           await syncAppModeFromBridgeBinding(res, modeSyncSeq);
+          await syncAllowAllCommandsFromBridgeBinding(res, allowAllSeq);
           const connected = Boolean(res.connected);
           if (connected && res.data && !hasBridgeAutoVersionPayload(res.data)) {
             const avRes = await bridgeRequest('/api/auto_version', 'GET').catch(() => null);
@@ -273,6 +275,7 @@
           const storedReorg = await readStoredReorganizeState();
           const storedMode = await readStoredAppModeState();
           const storedAv = await readStoredAutoVersionState();
+          const storedAllowAll = await readStoredAllowAllCommandsState();
           const activeMode = connected
             ? (normalizeAppModeValue(binding.current_mode || binding.mode) || (storedMode.hasStored ? storedMode.value : DEFAULT_APP_MODE))
             : (storedMode.hasStored ? storedMode.value : undefined);
@@ -323,6 +326,7 @@
             latest_intent: effectiveIntentState ? effectiveIntentState.latest_intent : null,
             stored_latest_intent: storedIntent.has_latest_intent ? storedIntent.latest_intent : undefined,
             stored_allow_reorganize: storedReorg.hasStored ? storedReorg.value : undefined,
+            stored_allow_all_commands: storedAllowAll.hasStored ? storedAllowAll.value : undefined,
             stored_app_mode: storedMode.hasStored ? storedMode.value : undefined,
             stored_auto_version: storedAv.hasStored ? {
               hasStored: true,
@@ -336,10 +340,12 @@
           bridgeReorganizeSynced = false;
           bridgeAppModeSynced = false;
           bridgeAutoVersionSynced = false;
+          bridgeAllowAllCommandsSynced = false;
           syncBridgeExecutionState(false, null);
           const storedReorg = await readStoredReorganizeState();
           const storedMode = await readStoredAppModeState();
           const storedAv = await readStoredAutoVersionState();
+          const storedAllowAll = await readStoredAllowAllCommandsState();
           const storedIntent = typeof readStoredLatestIntentState === 'function'
             ? await readStoredLatestIntentState()
             : { has_latest_intent: false, latest_intent: null };
@@ -362,6 +368,7 @@
             latest_intent: storedIntent.latest_intent,
             stored_latest_intent: storedIntent.has_latest_intent ? storedIntent.latest_intent : undefined,
             stored_allow_reorganize: storedReorg.hasStored ? storedReorg.value : undefined,
+            stored_allow_all_commands: storedAllowAll.hasStored ? storedAllowAll.value : undefined,
             stored_app_mode: storedMode.hasStored ? storedMode.value : undefined,
             stored_auto_version: storedAv.hasStored ? {
               hasStored: true,

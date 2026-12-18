@@ -15,6 +15,8 @@ const AUTO_VERSION_PATH_STORAGE_KEY = __AUTO_VERSION_PATH_STORAGE_KEY__;
 const AUTO_VERSION_DIRTY_KEY = __AUTO_VERSION_DIRTY_KEY__;
 const DEFAULT_AUTO_VERSION_ENABLED = __DEFAULT_AUTO_VERSION_ENABLED__;
 const DEFAULT_VERSION_FILE_PATH = __DEFAULT_VERSION_FILE_PATH__;
+const ALLOW_ALL_COMMANDS_STORAGE_KEY = 'aiskel_allow_all_commands';
+const ALLOW_ALL_COMMANDS_DIRTY_KEY = 'aiskel_allow_all_commands_dirty';
 const AISTUDIO_TAB_PATTERNS = ['https://aistudio.google.com/*', 'https://gemini.google.com/*'];
 const pendingHandoffsByTab = new Map();
 const suppressedAutoBindTabIds = new Set();
@@ -30,6 +32,8 @@ let bridgeAppModeSynced = false;
 let appModeMutationSeq = 0;
 let bridgeAutoVersionSynced = false;
 let autoVersionMutationSeq = 0;
+let bridgeAllowAllCommandsSynced = false;
+let allowAllCommandsMutationSeq = 0;
 const BRIDGE_PASTE_POLL_MS = 800;
 const BRIDGE_PASTE_IDLE_POLL_MS = 3000;
 let bridgePastePollTimer = null;
@@ -542,6 +546,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const initSyncSeq = reorganizeMutationSeq;
   const initModeSyncSeq = appModeMutationSeq;
   const initAvSyncSeq = autoVersionMutationSeq;
+  const initAllowAllSeq = allowAllCommandsMutationSeq;
   bridgeRequest('/api/binding', 'GET')
     .then(async (res) => {
       await syncReorganizeFromBridgeBinding(res, initSyncSeq);
@@ -554,6 +559,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } else {
         await syncAutoVersionFromBridgeBinding(res, initAvSyncSeq);
       }
+      if (res.connected && res.data && typeof res.data.allow_all_commands !== 'boolean') {
+        const allowAllRes = await bridgeRequest('/api/allow_all_commands', 'GET').catch(() => null);
+        if (allowAllRes && allowAllRes.connected && allowAllRes.data) {
+          await syncAllowAllCommandsFromBridgeBinding(allowAllRes, initAllowAllSeq);
+        }
+      } else {
+        await syncAllowAllCommandsFromBridgeBinding(res, initAllowAllSeq);
+      }
       syncBridgeExecutionState(res.reachable, res.connected ? res.data : null, { isStartupSync: true });
       if (res.connected && res.data && res.data.has_pending_paste) {
         drainPendingBridgePastes(res.data.pending_paste_tab_id || res.data.tab_id || '');
@@ -563,6 +576,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       bridgeReorganizeSynced = false;
       bridgeAppModeSynced = false;
       bridgeAutoVersionSynced = false;
+      bridgeAllowAllCommandsSynced = false;
       syncBridgeExecutionState(false, null);
     })
     .finally(() => {

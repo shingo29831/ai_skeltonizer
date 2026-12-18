@@ -122,6 +122,134 @@ async function syncReorganizeFromBridgeBinding(res, startMutationSeq) {
   return res;
 }
 
+function readStoredAllowAllCommandsState() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve({ hasStored: false, value: undefined, dirty: false });
+        return;
+      }
+      chrome.storage.local.get([ALLOW_ALL_COMMANDS_STORAGE_KEY, ALLOW_ALL_COMMANDS_DIRTY_KEY], (items) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve({ hasStored: false, value: undefined, dirty: false });
+          return;
+        }
+        const rawVal = items && items[ALLOW_ALL_COMMANDS_STORAGE_KEY];
+        const hasStored = typeof rawVal === 'boolean';
+        const dirty = Boolean(items && items[ALLOW_ALL_COMMANDS_DIRTY_KEY]);
+        resolve({ hasStored, value: hasStored ? rawVal : undefined, dirty });
+      });
+    } catch (_err) {
+      resolve({ hasStored: false, value: undefined, dirty: false });
+    }
+  });
+}
+
+function writeStoredAllowAllCommandsState(value, dirty) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      const payload = {};
+      payload[ALLOW_ALL_COMMANDS_STORAGE_KEY] = Boolean(value);
+      if (typeof dirty === 'boolean') {
+        payload[ALLOW_ALL_COMMANDS_DIRTY_KEY] = dirty;
+      }
+      chrome.storage.local.set(payload, () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+function restoreStoredAllowAllCommandsState(prevState) {
+  if (prevState && prevState.hasStored) {
+    return writeStoredAllowAllCommandsState(prevState.value, Boolean(prevState.dirty));
+  }
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      chrome.storage.local.remove([ALLOW_ALL_COMMANDS_STORAGE_KEY, ALLOW_ALL_COMMANDS_DIRTY_KEY], () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+async function syncAllowAllCommandsFromBridgeBinding(res, startMutationSeq) {
+  if (!res || !res.reachable) {
+    bridgeAllowAllCommandsSynced = false;
+    return res;
+  }
+  if (!res.connected || !res.data || typeof res.data.allow_all_commands !== 'boolean') {
+    return res;
+  }
+  // 取得通信中に設定更新が割り込んだ場合は古いサーバー値による上書きを抑止
+  if (typeof startMutationSeq === 'number' && startMutationSeq !== allowAllCommandsMutationSeq) {
+    const latestStored = await readStoredAllowAllCommandsState();
+    if (latestStored.hasStored) {
+      res.data = Object.assign({}, res.data, { allow_all_commands: latestStored.value });
+    }
+    return res;
+  }
+  const serverVal = res.data.allow_all_commands;
+  const stored = await readStoredAllowAllCommandsState();
+  if (typeof startMutationSeq === 'number' && startMutationSeq !== allowAllCommandsMutationSeq) {
+    if (stored.hasStored) {
+      res.data = Object.assign({}, res.data, { allow_all_commands: stored.value });
+    }
+    return res;
+  }
+  const shouldPushStored = stored.hasStored && (
+    stored.dirty || (!bridgeAllowAllCommandsSynced && stored.value === true && serverVal === false)
+  );
+  if (shouldPushStored) {
+    try {
+      const pushSeq = allowAllCommandsMutationSeq;
+      const pushRes = await bridgeRequest('/api/allow_all_commands', 'POST', { allow_all_commands: stored.value });
+      if (pushSeq !== allowAllCommandsMutationSeq) {
+        const latestStored = await readStoredAllowAllCommandsState();
+        if (latestStored.hasStored) {
+          res.data = Object.assign({}, res.data, { allow_all_commands: latestStored.value });
+        }
+        return res;
+      }
+      if (pushRes && pushRes.connected && pushRes.data) {
+        const confirmed = typeof pushRes.data.allow_all_commands === 'boolean'
+          ? pushRes.data.allow_all_commands
+          : stored.value;
+        await writeStoredAllowAllCommandsState(confirmed, false);
+        bridgeAllowAllCommandsSynced = true;
+        const bindingData = pushRes.data.binding && typeof pushRes.data.binding === 'object'
+          ? Object.assign({}, res.data, pushRes.data.binding, { allow_all_commands: confirmed })
+          : Object.assign({}, res.data, pushRes.data, { allow_all_commands: confirmed });
+        res.data = bindingData;
+        broadcastBindingUpdated(bindingData);
+        return res;
+      }
+      if (!pushRes || !pushRes.reachable) {
+        bridgeAllowAllCommandsSynced = false;
+      }
+    } catch (_err) {
+      bridgeAllowAllCommandsSynced = false;
+    }
+    res.data = Object.assign({}, res.data, { allow_all_commands: stored.value });
+    return res;
+  }
+  await writeStoredAllowAllCommandsState(serverVal, false);
+  bridgeAllowAllCommandsSynced = true;
+  return res;
+}
+
 function normalizeAppModeValue(rawMode) {
   if (typeof rawMode !== 'string') return undefined;
   const cleaned = rawMode.trim().toLowerCase();

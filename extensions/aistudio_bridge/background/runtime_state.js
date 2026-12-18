@@ -19,6 +19,8 @@ export const bgState = {
   appModeMutationSeq: 0,
   bridgeAutoVersionSynced: false,
   autoVersionMutationSeq: 0,
+  bridgeAllowAllCommandsSynced: false,
+  allowAllCommandsMutationSeq: 0,
   bridgePastePollTimer: null,
   bridgePasteDrainInFlight: false,
   bridgePasteReachable: true,
