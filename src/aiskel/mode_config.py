@@ -5,6 +5,11 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, Optional, Tuple, Union
 
+from .command_config import (
+    DEFAULT_ALLOW_ALL_COMMANDS,
+    load_allow_all_commands_from_meta,
+    save_allow_all_commands_to_config,
+)
 from .write_path_policy_loader import iter_meta_config_files as _iter_meta_config_files, tomllib as _tomllib
 
 class AppMode(str, Enum):
@@ -137,3 +142,9 @@ def load_default_mode_from_meta(
                     return candidate
 
     return DEFAULT_APP_MODE
+
+def validate_allow_all_commands(raw_value: object) -> bool:
+    """任意コマンド全実行モード設定値を真偽値として検証する。"""
+    if not isinstance(raw_value, bool):
+        raise ValueError("allow_all_commands を真偽値で指定してください")
+    return raw_value

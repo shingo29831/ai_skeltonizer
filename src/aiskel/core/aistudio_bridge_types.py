@@ -63,6 +63,8 @@ MAX_RUNNING_COMMAND_CHARS = 240
 MAX_RECOVERY_COMMAND_CHARS = 4096
 MAX_RECOVERY_SNIPPET_CHARS = 16000
 MAX_PATCH_HANDOFF_MAX_TABS = 999
+DEFAULT_ALLOW_ALL_COMMANDS: bool = False
+ALLOW_ALL_COMMANDS_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_all_commands",)
 SELECTED_DIRS_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_dirs", "target_dirs")
 EMPTY_SPLIT_SELECTION_MESSAGE = "実行対象ファイルが1件も選択されていません"
 EMPTY_ORGANIZE_SELECTION_MESSAGE = "実行対象の整理候補が1件も選択されていません"
@@ -200,6 +202,7 @@ _DICT_RESPONSE_ACTIONS = frozenset(
         "recovery_action",
         "recovery_clear",
         "run_command",
+        "set_allow_all_commands",
     }
 )
 

@@ -4,6 +4,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Optional, Tuple, Union
 
+from ..command_config import (
+    load_allow_all_commands_from_meta,
+    save_allow_all_commands_to_config,
+)
 from ..mode_config import (
     APP_MODE_LABELS,
     DEFAULT_APP_MODE,
@@ -71,11 +75,14 @@ class TabBindingManager(_TabBindingTrackersMixin):
         allow_reorganize: bool = DEFAULT_ALLOW_REORGANIZE,
         current_mode: Optional[Union[AppMode, str]] = None,
         organize_options: Optional[OrganizeOptions] = None,
+        allow_all_commands: Optional[bool] = None,
     ) -> None:
         if not isinstance(allow_reorganize, bool):
             raise ValueError("allow_reorganize を真偽値で指定してください")
         if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
             raise ValueError("organize_options を OrganizeOptions 型で指定してください")
+        if allow_all_commands is not None and not isinstance(allow_all_commands, bool):
+            raise ValueError("allow_all_commands を真偽値で指定してください")
         initial_mode = (
             DEFAULT_APP_MODE
             if current_mode is None
@@ -83,6 +90,11 @@ class TabBindingManager(_TabBindingTrackersMixin):
         )
         self.project_root = project_root.resolve()
         self.require_binding = require_binding
+        initial_allow_all_commands = (
+            load_allow_all_commands_from_meta(self.project_root)
+            if allow_all_commands is None
+            else allow_all_commands
+        )
         self._lock = threading.Lock()
         self._binding: Optional[TabBindingInfo] = None
         self._execution_tracker = CommandExecutionTracker()
@@ -96,6 +108,7 @@ class TabBindingManager(_TabBindingTrackersMixin):
         self._target_selections: Dict[str, TargetSelectionState] = {}
         self._allow_reorganize: bool = allow_reorganize
         self._organize_options: Optional[OrganizeOptions] = organize_options
+        self._allow_all_commands: bool = initial_allow_all_commands
         self._current_mode: str = initial_mode
 
     @classmethod
@@ -126,6 +139,7 @@ class TabBindingManager(_TabBindingTrackersMixin):
             "project_root": str(self.project_root),
             "project_name": sanitize_console_text(self.project_root.name, MAX_TAB_TITLE_CHARS),
             "allow_reorganize": self._allow_reorganize,
+            "allow_all_commands": self._allow_all_commands,
             "current_mode": self._current_mode,
             "mode_label": APP_MODE_LABELS.get(self._current_mode, self._current_mode),
             "supported_modes": list(SUPPORTED_APP_MODES),
@@ -186,6 +200,28 @@ class TabBindingManager(_TabBindingTrackersMixin):
             built = self._build_info_locked()
         return self._with_execution_status(built)
 
+    def get_allow_all_commands(self) -> bool:
+        """現在の任意コマンド全実行モードフラグを返す。"""
+        with self._lock:
+            return self._allow_all_commands
+
+    def set_allow_all_commands(
+        self,
+        allow_all_commands: bool,
+        *,
+        persist: bool = True,
+    ) -> Dict[str, object]:
+        """任意コマンド全実行モードフラグを更新し、必要に応じて設定ファイルへ永続化する。"""
+        if not isinstance(allow_all_commands, bool):
+            raise ValueError("allow_all_commands を真偽値で指定してください")
+        with self._lock:
+            self._allow_all_commands = allow_all_commands
+            # 並行更新時のメモリ状態とconfig.jsonの順序逆転を防ぐためロック内で永続化
+            if persist:
+                save_allow_all_commands_to_config(self.project_root, allow_all_commands)
+            built = self._build_info_locked()
+        return self._with_execution_status(built)
+
     def get_current_mode(self) -> str:
         """現在のアプリケーション動作モードを返す。"""
         with self._lock:
@@ -234,11 +270,14 @@ class TabBindingManager(_TabBindingTrackersMixin):
         allow_reorganize: Optional[bool],
         current_mode: Optional[Union[AppMode, str]],
         organize_options: Optional[OrganizeOptions],
+        allow_all_commands: Optional[bool] = None,
     ) -> Tuple[TabBindingInfo, Optional[str]]:
         if allow_reorganize is not None and not isinstance(allow_reorganize, bool):
             raise ValueError("allow_reorganize を真偽値で指定してください")
         if organize_options is not None and not isinstance(organize_options, OrganizeOptions):
             raise ValueError("organize_options を OrganizeOptions 型で指定してください")
+        if allow_all_commands is not None and not isinstance(allow_all_commands, bool):
+            raise ValueError("allow_all_commands を真偽値で指定してください")
         valid_mode = validate_app_mode(current_mode) if current_mode is not None else None
         normalized_id = self._normalize_tab_id(tab_id)
         info = TabBindingInfo(
@@ -255,6 +294,7 @@ class TabBindingManager(_TabBindingTrackersMixin):
         allow_reorganize: Optional[bool],
         valid_mode: Optional[str],
         organize_options: Optional[OrganizeOptions],
+        allow_all_commands: Optional[bool] = None,
     ) -> None:
         if organize_options is not None:
             self._organize_options = organize_options
@@ -269,6 +309,8 @@ class TabBindingManager(_TabBindingTrackersMixin):
                     allow_rename=allow_reorganize,
                     allow_move=allow_reorganize,
                 )
+        if allow_all_commands is not None:
+            self._allow_all_commands = allow_all_commands
         if valid_mode is not None:
             self._current_mode = valid_mode
 
@@ -281,10 +323,17 @@ class TabBindingManager(_TabBindingTrackersMixin):
         allow_reorganize: Optional[bool] = None,
         current_mode: Optional[Union[AppMode, str]] = None,
         organize_options: Optional[OrganizeOptions] = None,
+        allow_all_commands: Optional[bool] = None,
     ) -> Dict[str, object]:
         """指定されたブラウザタブをこのブリッジへ紐づける。"""
         info, valid_mode = self._prepare_bind_inputs(
-            tab_id, tab_title, tab_url, allow_reorganize, current_mode, organize_options
+            tab_id,
+            tab_title,
+            tab_url,
+            allow_reorganize,
+            current_mode,
+            organize_options,
+            allow_all_commands,
         )
         with self._lock:
             # タブ切り替え時に旧タブの候補選択状態や未消費貼り付けが残留するのを防ぐ
@@ -296,6 +345,7 @@ class TabBindingManager(_TabBindingTrackersMixin):
                 allow_reorganize=allow_reorganize,
                 valid_mode=valid_mode,
                 organize_options=organize_options,
+                allow_all_commands=allow_all_commands,
             )
             built = self._build_info_locked()
         return self._with_execution_status(built)
@@ -309,10 +359,17 @@ class TabBindingManager(_TabBindingTrackersMixin):
         allow_reorganize: Optional[bool] = None,
         current_mode: Optional[Union[AppMode, str]] = None,
         organize_options: Optional[OrganizeOptions] = None,
+        allow_all_commands: Optional[bool] = None,
     ) -> Tuple[bool, Dict[str, object]]:
         """未紐づけの場合のみ指定タブを紐づけ、(今回新規紐づけしたか, 最新状態) を返す。"""
         info, valid_mode = self._prepare_bind_inputs(
-            tab_id, tab_title, tab_url, allow_reorganize, current_mode, organize_options
+            tab_id,
+            tab_title,
+            tab_url,
+            allow_reorganize,
+            current_mode,
+            organize_options,
+            allow_all_commands,
         )
         with self._lock:
             if self._binding is not None:
@@ -324,6 +381,7 @@ class TabBindingManager(_TabBindingTrackersMixin):
                     allow_reorganize=allow_reorganize,
                     valid_mode=valid_mode,
                     organize_options=organize_options,
+                    allow_all_commands=allow_all_commands,
                 )
                 built = self._build_info_locked()
                 changed = True

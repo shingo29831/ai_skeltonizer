@@ -1,6 +1,7 @@
 """Module: @role: ai_meta設定ファイル群からのテスト実行コマンド・事前検証コマンドおよび静的解析コマンドの抽出・読込を担当する。"""
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -36,16 +37,99 @@ from .write_path_policy_loader import (
     tomllib as _tomllib,
 )
 
+DEFAULT_ALLOW_ALL_COMMANDS: bool = False
+_ALLOW_ALL_COMMANDS_KEYS: Tuple[str, ...] = ("allow_all_commands",)
+
 __all__ = [
     "CommandTierConfig",
+    "DEFAULT_ALLOW_ALL_COMMANDS",
     "InferredCommand",
     "InferredProjectCommands",
+    "load_allow_all_commands_from_meta",
     "load_command_tier_config_from_meta",
     "load_preflight_command_from_meta",
     "load_static_analysis_command_from_meta",
     "load_test_command_from_meta",
+    "save_allow_all_commands_to_config",
     "save_inferred_commands_to_config",
 ]
+
+def _parse_bool_config_value(raw_val: object) -> Optional[bool]:
+    if isinstance(raw_val, bool):
+        return raw_val
+    if isinstance(raw_val, str):
+        normalized = raw_val.strip().lower()
+        if normalized in ("true", "1", "yes", "on"):
+            return True
+        if normalized in ("false", "0", "no", "off"):
+            return False
+    return None
+
+def _extract_allow_all_commands_from_mapping(data: dict) -> Optional[bool]:
+    for key in _ALLOW_ALL_COMMANDS_KEYS:
+        if key in data:
+            parsed = _parse_bool_config_value(data[key])
+            if parsed is not None:
+                return parsed
+    for section_key in _COMMAND_TIER_SECTION_KEYS:
+        section = data.get(section_key)
+        if isinstance(section, dict):
+            for key in _ALLOW_ALL_COMMANDS_KEYS:
+                if key in section:
+                    parsed = _parse_bool_config_value(section[key])
+                    if parsed is not None:
+                        return parsed
+    return None
+
+def load_allow_all_commands_from_meta(
+    project_root: Path,
+    output_dir: Optional[Path] = None,
+) -> bool:
+    """ai_meta等の設定ファイルから任意コマンド全実行モード設定を取得する（未設定時はFalse）。"""
+    for target in _iter_meta_config_files(project_root, output_dir):
+        try:
+            # BOM付きUTF-8設定ファイルでもJSON/TOML解析を失敗させないためutf-8-sigを使用
+            content = target.read_text(encoding="utf-8-sig").strip()
+        except Exception:
+            continue
+        if not content:
+            continue
+
+        if target.suffix.lower() == ".json" or content.startswith("{"):
+            try:
+                data = json.loads(content)
+                if isinstance(data, dict):
+                    val = _extract_allow_all_commands_from_mapping(data)
+                    if val is not None:
+                        return val
+                continue
+            except Exception:
+                if target.suffix.lower() == ".json":
+                    continue
+
+        if target.suffix.lower() == ".toml" and _tomllib is not None:
+            try:
+                data = _tomllib.loads(content)
+                if isinstance(data, dict):
+                    val = _extract_allow_all_commands_from_mapping(data)
+                    if val is not None:
+                        return val
+                continue
+            except Exception:
+                continue
+
+        for key in _ALLOW_ALL_COMMANDS_KEYS:
+            pattern = re.compile(
+                rf"^[ \t]*{re.escape(key)}[ \t]*[:=][ \t]*([\"']?)(true|false|1|0|yes|no|on|off)\1[ \t]*(?:[#;].*)?$",
+                re.MULTILINE | re.IGNORECASE,
+            )
+            match = pattern.search(content)
+            if match:
+                parsed = _parse_bool_config_value(match.group(2))
+                if parsed is not None:
+                    return parsed
+
+    return DEFAULT_ALLOW_ALL_COMMANDS
 
 def _merge_inferred_tier1(
     cfg: CommandTierConfig, project_root: Path
@@ -365,6 +449,49 @@ def save_inferred_commands_to_config(
             merged = list(_dedupe_preserving_order(existing + to_add))
             tiers["tier1_allow"] = merged
             data["command_tiers"] = tiers
+
+    tmp_path: Optional[Path] = None
+    try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".config_", suffix=".tmp", dir=str(config_path.parent)
+        )
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(serialized)
+        os.replace(str(tmp_path), str(config_path))
+        return config_path
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return None
+
+def save_allow_all_commands_to_config(
+    project_root: Path,
+    allow_all_commands: bool,
+    output_dir: Optional[Path] = None,
+) -> Optional[Path]:
+    """任意コマンド全実行モード設定を ai_meta/config.json へ安全に反映・保存する。"""
+    if not isinstance(allow_all_commands, bool):
+        raise ValueError("allow_all_commands を真偽値で指定してください")
+
+    config_path = _resolve_config_json_path(project_root, output_dir)
+    data: dict = {}
+    if config_path.is_file():
+        try:
+            parsed = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return None
+        # 非オブジェクトJSONを上書き破壊しないため中断する
+        if not isinstance(parsed, dict):
+            return None
+        data = parsed
+
+    data["allow_all_commands"] = allow_all_commands
 
     tmp_path: Optional[Path] = None
     try:
