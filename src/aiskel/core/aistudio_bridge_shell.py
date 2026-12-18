@@ -343,6 +343,17 @@ def _wait_for_shell_process(bridge: Any, proc: Any, stop_event: Any, timeout_sec
             continue
     return timed_out, aborted
 
+def resolve_bridge_allow_all_commands(bridge: Any) -> bool:
+    """ブリッジのバインディングマネージャから任意コマンド全実行モードフラグを安全に取得する。"""
+    binding_mgr = getattr(bridge, "_binding_manager", None)
+    getter = getattr(binding_mgr, "get_allow_all_commands", None)
+    if callable(getter):
+        try:
+            return bool(getter())
+        except Exception:
+            return False
+    return bool(getattr(bridge, "allow_all_commands", False))
+
 def handle_run_shell_command(
     bridge: Any,
     payload: Dict[str, object],
@@ -350,6 +361,7 @@ def handle_run_shell_command(
     approved: bool = False,
     session_approved: bool = False,
     enforce_tier: bool = True,
+    allow_all_commands: Optional[bool] = None,
 ) -> Tuple[int, Dict[str, object]]:
     """拡張機能等から指定された任意コマンドをTier制御・チェックポイント保護付きで実行し、終了コードと出力を返す。"""
     validated, error_response = _validate_shell_command_request(bridge, payload)
@@ -360,10 +372,19 @@ def handle_run_shell_command(
 
     raw_project_root = getattr(bridge, "project_root", None) or exec_cwd
     project_root = Path(raw_project_root).resolve()
+    effective_allow_all = (
+        allow_all_commands
+        if isinstance(allow_all_commands, bool)
+        else resolve_bridge_allow_all_commands(bridge)
+    )
     decision: Optional[CommandTierDecision] = None
-    approval_mode = "auto"
+    approval_mode = "allow_all" if effective_allow_all else "auto"
     if enforce_tier:
-        decision = classify_command_tier(command, project_root=project_root)
+        decision = classify_command_tier(
+            command,
+            project_root=project_root,
+            allow_all_commands=effective_allow_all,
+        )
         if decision.is_blocked:
             msg = f"安全ポリシー(Tier 3)により実行をブロックしました: {decision.reason}"
             return int(HTTPStatus.FORBIDDEN), {

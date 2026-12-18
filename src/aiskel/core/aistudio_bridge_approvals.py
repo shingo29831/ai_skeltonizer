@@ -24,6 +24,7 @@ from .aistudio_bridge_intent import (
 from .aistudio_bridge_shell import (
     DEFAULT_SHELL_COMMAND_TIMEOUT_SEC,
     handle_run_shell_command,
+    resolve_bridge_allow_all_commands,
 )
 from .aistudio_bridge_trackers import sanitize_console_text
 
@@ -179,6 +180,7 @@ def handle_run_command_with_approval(
         allow_reason_only=True,
     )
 
+    allow_all_commands = resolve_bridge_allow_all_commands(bridge)
     session_allowed = bool(command and approval_mgr.is_session_allowed(command))
     approved_flag = payload.get("approved") is True
     session_approved_flag = (payload.get("session_approved") is True) or session_allowed
@@ -188,8 +190,10 @@ def handle_run_command_with_approval(
         payload,
         approved=approved_flag,
         session_approved=session_approved_flag,
+        allow_all_commands=allow_all_commands,
     )
     enriched: Dict[str, object] = dict(body)
+    enriched["allow_all_commands"] = allow_all_commands
     if explanation:
         enriched["explanation"] = explanation
 

@@ -410,6 +410,8 @@ def classify_command_tier(
     command: str,
     config: Optional[CommandTierConfig] = None,
     project_root: Optional[Path] = None,
+    *,
+    allow_all_commands: bool = False,
 ) -> CommandTierDecision:
     """汎用シェルコマンド文字列を安全性に応じてTier 1/2/3に分類し判定理由を返す。"""
     normalized = _normalize_command_text(command)
@@ -419,6 +421,14 @@ def classify_command_tier(
             reason="空のコマンドは実行できません",
             command=command,
             matched_rule="empty_command",
+        )
+
+    if allow_all_commands:
+        return CommandTierDecision(
+            tier=CommandRiskTier.TIER_1,
+            reason="任意コマンド全実行モードが有効なため自動実行を許可します",
+            command=normalized,
+            matched_rule="allow_all_commands",
         )
 
     effective_config = config
