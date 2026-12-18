@@ -47,8 +47,10 @@ from .aistudio_bridge_version import (
 )
 
 DEFAULT_ALLOW_REORGANIZE = False
+DEFAULT_ALLOW_ALL_COMMANDS = False
 MAX_SELECTED_TARGET_ITEMS = 5000
 ALLOW_REORGANIZE_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_reorganize",)
+ALLOW_ALL_COMMANDS_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_all_commands", "enabled")
 ORGANIZE_OPTIONS_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_split", "allow_rename", "allow_move")
 SELECTED_FILES_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_files", "target_files")
 ALLOWED_EXTENSION_SCHEMES = frozenset({"chrome-extension", "moz-extension", "edge-extension"})
@@ -333,6 +335,47 @@ def resolve_bridge_allow_reorganize(bridge: Any) -> bool:
         if isinstance(val, bool):
             return val
     return DEFAULT_ALLOW_REORGANIZE
+
+def extract_allow_all_commands_option(
+    payload: Mapping[str, object],
+    *,
+    required: bool = False,
+    keys: Tuple[str, ...] = ALLOW_ALL_COMMANDS_PAYLOAD_KEYS,
+) -> Tuple[Optional[bool], Optional[str]]:
+    """ペイロードから任意コマンド全実行モードフラグを抽出・検証し、(真偽値またはNone, エラー文言)を返す。"""
+    matched_key: Optional[str] = None
+    raw_value: object = None
+    for key in keys:
+        if key in payload and payload.get(key) is not None:
+            matched_key = key
+            raw_value = payload.get(key)
+            break
+
+    if matched_key is None:
+        if required:
+            key_label = keys[0] if keys else "allow_all_commands"
+            return None, f"{key_label} を真偽値で指定してください"
+        return None, None
+
+    if not isinstance(raw_value, bool):
+        return None, f"{matched_key} を真偽値で指定してください"
+
+    return raw_value, None
+
+def resolve_bridge_allow_all_commands(bridge: Any) -> bool:
+    """ブリッジまたは状態マネージャから現在の任意コマンド全実行モードフラグを安全に取得する。"""
+    getter = getattr(bridge, "get_allow_all_commands", None)
+    if callable(getter):
+        val = getter()
+        if isinstance(val, bool):
+            return val
+    binding_manager = getattr(bridge, "_binding_manager", None)
+    bm_getter = getattr(binding_manager, "get_allow_all_commands", None)
+    if callable(bm_getter):
+        val = bm_getter()
+        if isinstance(val, bool):
+            return val
+    return DEFAULT_ALLOW_ALL_COMMANDS
 
 def resolve_bridge_organize_options(bridge: Any) -> Optional[OrganizeOptions]:
     """ブリッジまたは状態マネージャから現在の自動整理オプション設定を安全に取得する。"""

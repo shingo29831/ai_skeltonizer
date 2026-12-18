@@ -21,6 +21,7 @@ from .aistudio_bridge_paste import (
     handle_post_paste_claim,
     handle_post_paste_enqueue,
 )
+from .aistudio_bridge_payloads import extract_allow_all_commands_option
 from .aistudio_bridge_state import sanitize_console_text
 from .aistudio_bridge_types import (
     extract_allow_reorganize_option,
@@ -69,6 +70,15 @@ def _handle_post_bind(handler: Any, bridge: Any) -> None:
             {"ok": False, "message": mode_err, "supported_modes": list(list_app_modes())},
         )
         return
+    # 複合ペイロードの /api/bind では汎用 enabled キーからの誤有効化を防ぐため明示キーのみ許可
+    opt_allow_all, allow_all_err = extract_allow_all_commands_option(
+        payload,
+        required=False,
+        keys=("allow_all_commands",),
+    )
+    if allow_all_err is not None:
+        handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": allow_all_err})
+        return
     only_if_unbound = raw_only_if_unbound
     newly_bound = True
     bind_kwargs: Dict[str, object] = {
@@ -84,42 +94,59 @@ def _handle_post_bind(handler: Any, bridge: Any) -> None:
         bind_kwargs["current_mode"] = opt_mode
     if opt_organize is not None:
         bind_kwargs["organize_options"] = opt_organize
+    if opt_allow_all is not None:
+        bind_kwargs["allow_all_commands"] = opt_allow_all
     try:
         if only_if_unbound:
             newly_bound, info = bridge.bind_tab_if_unbound(**bind_kwargs)
         else:
             info = bridge.bind_tab(**bind_kwargs)
     except TypeError:
-        # 旧シグネチャのテストダブル等でorganize_options/current_mode/allow_reorganize未対応時の段階的後方互換フォールバック
+        # 旧シグネチャ未対応時は新しい引数から順に外して再試行する
+        applied_allow_all_via_setter = False
         applied_org_via_setter = False
         applied_mode_via_setter = False
         applied_reorg_via_setter = False
         fallback_kwargs = dict(bind_kwargs)
-        if "organize_options" in fallback_kwargs:
-            fallback_kwargs.pop("organize_options", None)
-            applied_org_via_setter = True
         try:
-            if only_if_unbound:
-                newly_bound, info = bridge.bind_tab_if_unbound(**fallback_kwargs)
+            if "allow_all_commands" in fallback_kwargs:
+                fallback_kwargs.pop("allow_all_commands", None)
+                applied_allow_all_via_setter = True
+                if only_if_unbound:
+                    newly_bound, info = bridge.bind_tab_if_unbound(**fallback_kwargs)
+                else:
+                    info = bridge.bind_tab(**fallback_kwargs)
             else:
-                info = bridge.bind_tab(**fallback_kwargs)
+                raise TypeError("retry without organize_options")
         except TypeError:
-            if "current_mode" in fallback_kwargs:
-                fallback_kwargs.pop("current_mode", None)
-                applied_mode_via_setter = True
+            if "organize_options" in fallback_kwargs:
+                fallback_kwargs.pop("organize_options", None)
+                applied_org_via_setter = True
             try:
                 if only_if_unbound:
                     newly_bound, info = bridge.bind_tab_if_unbound(**fallback_kwargs)
                 else:
                     info = bridge.bind_tab(**fallback_kwargs)
             except TypeError:
-                fallback_kwargs.pop("allow_reorganize", None)
-                applied_reorg_via_setter = True
+                if "current_mode" in fallback_kwargs:
+                    fallback_kwargs.pop("current_mode", None)
+                    applied_mode_via_setter = True
                 try:
                     if only_if_unbound:
                         newly_bound, info = bridge.bind_tab_if_unbound(**fallback_kwargs)
                     else:
                         info = bridge.bind_tab(**fallback_kwargs)
+                except TypeError:
+                    fallback_kwargs.pop("allow_reorganize", None)
+                    applied_reorg_via_setter = True
+                    try:
+                        if only_if_unbound:
+                            newly_bound, info = bridge.bind_tab_if_unbound(**fallback_kwargs)
+                        else:
+                            info = bridge.bind_tab(**fallback_kwargs)
+                    except ValueError as e:
+                        handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
+                        return
                 except ValueError as e:
                     handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
                     return
@@ -135,6 +162,17 @@ def _handle_post_bind(handler: Any, bridge: Any) -> None:
             info = bridge.set_organize_options(opt_organize)
         if applied_mode_via_setter and opt_mode is not None and newly_bound and hasattr(bridge, "set_current_mode"):
             info = bridge.set_current_mode(opt_mode)
+        if applied_allow_all_via_setter and opt_allow_all is not None and newly_bound:
+            bridge_setter = getattr(bridge, "set_allow_all_commands", None)
+            if callable(bridge_setter):
+                info = bridge_setter(opt_allow_all)
+            else:
+                bm_setter = getattr(getattr(bridge, "_binding_manager", None), "set_allow_all_commands", None)
+                if callable(bm_setter):
+                    info = bm_setter(opt_allow_all)
+                    get_info_fn = getattr(bridge, "get_binding_info", None)
+                    if callable(get_info_fn):
+                        info = get_info_fn()
     except ValueError as e:
         handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
         return
@@ -164,6 +202,55 @@ def _handle_post_unbind(handler: Any, bridge: Any) -> None:
     if changed:
         print("\n🔓 ブラウザタブの紐づけを解除しました。", flush=True)
     handler.send_json(int(HTTPStatus.OK), info)
+
+def _handle_post_allow_all_commands(handler: Any, bridge: Any) -> None:
+    if not handler.verify_access():
+        return
+    payload = handler.read_json_body(allow_empty=False)
+    if payload is None:
+        return
+    allow_all, err = extract_allow_all_commands_option(payload, required=True)
+    if err is not None or allow_all is None:
+        handler.send_json(
+            int(HTTPStatus.BAD_REQUEST),
+            {"ok": False, "message": err or "allow_all_commands を真偽値で指定してください"},
+        )
+        return
+    bridge_setter = getattr(bridge, "set_allow_all_commands", None)
+    used_bm_setter = False
+    if callable(bridge_setter):
+        setter = bridge_setter
+    else:
+        binding_manager = getattr(bridge, "_binding_manager", None)
+        setter = getattr(binding_manager, "set_allow_all_commands", None)
+        used_bm_setter = callable(setter)
+    if not callable(setter):
+        handler.send_json(
+            int(HTTPStatus.NOT_IMPLEMENTED),
+            {"ok": False, "message": "任意コマンド全実行モードの更新に対応していません"},
+        )
+        return
+    try:
+        info = setter(allow_all)
+        if used_bm_setter:
+            get_info_fn = getattr(bridge, "get_binding_info", None)
+            if callable(get_info_fn):
+                info = get_info_fn()
+        state_label = "ON" if allow_all else "OFF"
+        handler.send_json(
+            int(HTTPStatus.OK),
+            {
+                "ok": True,
+                "allow_all_commands": allow_all,
+                "message": f"任意コマンド全実行モードを {state_label} に更新しました",
+                "binding": info,
+            },
+        )
+    except ValueError as e:
+        handler.send_json(int(HTTPStatus.BAD_REQUEST), {"ok": False, "message": str(e)})
+    except Exception as e:
+        print(f"✖ 任意コマンド全実行モードの更新中にエラーが発生しました: {e}", file=sys.stderr, flush=True)
+        handler.send_json(int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "message": str(e)})
 
 def _handle_post_config(handler: Any, bridge: Any) -> None:
     if not handler.verify_access():
@@ -219,6 +306,9 @@ def handle_bridge_post_request(
         return
     if req_path == "/api/unbind":
         _handle_post_unbind(handler, bridge)
+        return
+    if req_path == "/api/allow_all_commands":
+        _handle_post_allow_all_commands(handler, bridge)
         return
     if req_path in ("/api/config", "/config"):
         _handle_post_config(handler, bridge)

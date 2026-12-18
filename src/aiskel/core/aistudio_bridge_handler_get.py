@@ -15,6 +15,7 @@ from ..mode_config import (
 from .aistudio_bridge_handler_routes import (
     BRIDGE_LANDING_HTML,
     build_landing_info_payload,
+    get_bridge_allow_all_commands,
     get_bridge_auto_version_status,
     get_bridge_execution_status,
     get_bridge_interrupted_task_status,
@@ -80,6 +81,7 @@ def _handle_get_status(handler: Any, bridge: Any) -> None:
         "mode_label": mode_status["mode_label"],
         "supported_modes": mode_status["supported_modes"],
         "modes": mode_status["modes"],
+        "allow_all_commands": get_bridge_allow_all_commands(bridge),
         **build_auto_version_summary_fields(auto_version_status),
     }
     if bridge_opts is not None:
@@ -240,6 +242,15 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
     embedded_opts = binding_info.get("organize_options") if isinstance(binding_info, dict) else None
     embedded_intent = binding_info.get("latest_intent") if isinstance(binding_info, dict) else None
     latest_intent = embedded_intent if isinstance(embedded_intent, dict) else get_bridge_latest_intent(bridge)
+    embedded_allow_all = binding_info.get("allow_all_commands") if isinstance(binding_info, dict) else None
+    has_direct_allow_all = callable(getattr(bridge, "get_allow_all_commands", None)) or callable(
+        getattr(getattr(bridge, "_binding_manager", None), "get_allow_all_commands", None)
+    )
+    allow_all_commands = (
+        get_bridge_allow_all_commands(bridge)
+        if has_direct_allow_all or not isinstance(embedded_allow_all, bool)
+        else embedded_allow_all
+    )
     discovery_tasks = get_bridge_discovery_task_status(bridge)
     command_running = bool(exec_status.get("running"))
     interrupted_status = (
@@ -267,6 +278,7 @@ def _handle_get_health(handler: Any, bridge: Any) -> None:
         "current_mode": mode_status["current_mode"],
         "mode_label": mode_status["mode_label"],
         "supported_modes": mode_status["supported_modes"],
+        "allow_all_commands": allow_all_commands,
         **build_auto_version_summary_fields(auto_version_status),
         "binding": binding_info,
     }
@@ -337,6 +349,17 @@ def handle_bridge_get_request(handler: Any, bridge: Any, raw_path: str) -> None:
         if bridge_opts is not None:
             reorg_body["organize_options"] = bridge_opts.to_dict()
         handler.send_json(int(HTTPStatus.OK), reorg_body)
+        return
+    if req_path == "/api/allow_all_commands":
+        if not handler.verify_access():
+            return
+        handler.send_json(
+            int(HTTPStatus.OK),
+            {
+                "ok": True,
+                "allow_all_commands": get_bridge_allow_all_commands(bridge),
+            },
+        )
         return
     if req_path == "/api/auto_version":
         if not handler.verify_access():

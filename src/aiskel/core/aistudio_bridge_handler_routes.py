@@ -4,6 +4,7 @@ from http import HTTPStatus
 from typing import Any, Dict, Optional, Tuple
 
 from .aistudio_bridge_payloads import (
+    resolve_bridge_allow_all_commands,
     resolve_bridge_auto_version_status,
     resolve_bridge_interrupted_task_status,
     resolve_bridge_latest_intent,
@@ -82,6 +83,7 @@ def build_landing_info_payload() -> Dict[str, object]:
             "summary_prompt": "/api/summary_prompt",
             "auto_organize_prompt": "/api/auto_organize/prompt",
             "reorganize": "/api/reorganize",
+            "allow_all_commands": "/api/allow_all_commands",
             "auto_version": "/api/auto_version",
             "handoff_max_tabs": "/api/handoff/max_tabs",
             "bloat_targets": "/api/bloat/targets",
@@ -160,6 +162,10 @@ def get_bridge_latest_intent(
 def get_bridge_mode_status(bridge: Any) -> Dict[str, object]:
     """ブリッジから現在の動作モードおよび利用可能モード一覧を取得する。"""
     return resolve_bridge_mode_status(bridge)
+
+def get_bridge_allow_all_commands(bridge: Any) -> bool:
+    """ブリッジから現在の任意コマンド全実行モードフラグを取得する。"""
+    return resolve_bridge_allow_all_commands(bridge)
 
 def get_bridge_auto_version_status(
     bridge: Any,
