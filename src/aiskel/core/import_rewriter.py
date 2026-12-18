@@ -6,27 +6,22 @@ import ast
 from dataclasses import dataclass, field
 import io
 from pathlib import Path, PurePosixPath
-import posixpath
 import tokenize
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from aiskel.core.scanner import get_target_files
+from aiskel.core.import_rewriter_js import (
+    JS_TS_EXTENSIONS,
+    JS_TS_INDEX_FILES,
+    rewrite_js_ts_source,
+)
+from aiskel.core.scanner import (
+    build_scanner_ignore_spec,
+    get_target_files,
+    is_file_excluded_by_scanner,
+)
 
 PYTHON_EXTENSIONS: Tuple[str, ...] = (".py",)
-JS_TS_EXTENSIONS: Tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
-JS_TS_INDEX_FILES: Tuple[str, ...] = tuple(f"index{ext}" for ext in JS_TS_EXTENSIONS)
 SUPPORTED_EXTENSIONS: Tuple[str, ...] = PYTHON_EXTENSIONS + JS_TS_EXTENSIONS
-
-_TS_JS_EXT_FALLBACK: Dict[str, Tuple[str, ...]] = {
-    ".js": (".ts", ".tsx", ".js", ".jsx"),
-    ".jsx": (".tsx", ".jsx", ".ts", ".js"),
-    ".mjs": (".mts", ".mjs"),
-    ".cjs": (".cts", ".cjs"),
-}
-_JS_NON_REEXPORT_KEYWORDS: Set[str] = {
-    "default", "const", "let", "var", "function", "class",
-    "async", "interface", "enum", "abstract", "declare",
-}
 
 @dataclass
 class RewriteFileChange:
@@ -44,6 +39,7 @@ class ImportRewriteResult:
     changes: Dict[str, RewriteFileChange] = field(default_factory=dict)
     total_rewrites: int = 0
     updated_files: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
 
     @property
     def has_changes(self) -> bool:
@@ -55,6 +51,36 @@ def normalize_rel_path(path_str: str) -> str:
     while normalized.startswith("./"):
         normalized = normalized[2:]
     return normalized.rstrip("/")
+
+def build_move_map(project_root: Path, src_path: Path, dst_path: Path) -> Dict[str, str]:
+    """単一ファイルまたはディレクトリの移動前後どちらの状態でもmove_mapを構築する。"""
+    root = project_root.resolve()
+    src_abs = src_path.resolve() if src_path.is_absolute() else (root / src_path).resolve()
+    dst_abs = dst_path.resolve() if dst_path.is_absolute() else (root / dst_path).resolve()
+    src_rel = normalize_rel_path(src_abs.relative_to(root).as_posix())
+    dst_rel = normalize_rel_path(dst_abs.relative_to(root).as_posix())
+    if not src_rel or not dst_rel or src_rel == "." or dst_rel == "." or src_rel == dst_rel:
+        return {}
+
+    ignore_spec = build_scanner_ignore_spec(root)
+    # 移動前はsrc_abs、移動後はdst_absの実体から除外対象を除いた配下ファイルを列挙する
+    if src_abs.is_dir():
+        return {
+            normalize_rel_path(p.relative_to(root).as_posix()): normalize_rel_path(
+                (dst_abs / p.relative_to(src_abs)).relative_to(root).as_posix()
+            )
+            for p in sorted(src_abs.rglob("*"))
+            if p.is_file() and not is_file_excluded_by_scanner(p, root, ignore_spec)
+        }
+    if dst_abs.is_dir():
+        return {
+            normalize_rel_path(
+                (src_abs / p.relative_to(dst_abs)).relative_to(root).as_posix()
+            ): normalize_rel_path(p.relative_to(root).as_posix())
+            for p in sorted(dst_abs.rglob("*"))
+            if p.is_file() and not is_file_excluded_by_scanner(p, root, ignore_spec)
+        }
+    return {src_rel: dst_rel}
 
 def _normalize_posix_parts(path: PurePosixPath) -> str:
     resolved: List[str] = []
@@ -426,15 +452,20 @@ def _rewrite_python_source(
     known_old_files: Set[str],
     py_old_index: Dict[str, str],
     move_map: Dict[str, str],
+    warnings: Optional[List[str]] = None,
 ) -> Tuple[str, int]:
     try:
         tree = ast.parse(source, filename=current_rel)
-    except SyntaxError:
+    except SyntaxError as exc:
+        if warnings is not None:
+            warnings.append(f"{current_rel}: Python構文エラーのためスキップ ({exc.msg})")
         return source, 0
 
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
-    except (tokenize.TokenError, IndentationError):
+    except (tokenize.TokenError, IndentationError) as exc:
+        if warnings is not None:
+            warnings.append(f"{current_rel}: Pythonトークン解析エラーのためスキップ ({exc})")
         return source, 0
 
     lines, line_offsets = _compute_line_offsets(source)
@@ -455,205 +486,6 @@ def _rewrite_python_source(
 
     return _apply_span_edits(source, edits)
 
-def _tokenize_js_code(source: str) -> List[Tuple[str, str, int, int]]:
-    """コメントとテンプレートリテラル本体を除外してJS/TSコードトークンを抽出する。"""
-    tokens: List[Tuple[str, str, int, int]] = []
-    n = len(source)
-    i = 0
-    while i < n:
-        ch = source[i]
-        if ch.isspace():
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and source[i + 1] == "/":
-            i += 2
-            while i < n and source[i] != "\n":
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and source[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (source[i] == "*" and source[i + 1] == "/"):
-                i += 1
-            i += 2
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-            start = i
-            i += 1
-            while i < n:
-                if source[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if source[i] == quote:
-                    i += 1
-                    break
-                i += 1
-            tokens.append(("STR", source[start:i], start, i))
-            continue
-        if ch == "`":
-            # テンプレートリテラル内の疑似import文字列を誤置換しないため全体をスキップ
-            i += 1
-            brace_depth = 0
-            while i < n:
-                if source[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if source[i] == "$" and i + 1 < n and source[i + 1] == "{":
-                    brace_depth += 1
-                    i += 2
-                    continue
-                if brace_depth > 0:
-                    if source[i] == "{":
-                        brace_depth += 1
-                    elif source[i] == "}":
-                        brace_depth -= 1
-                    i += 1
-                    continue
-                if source[i] == "`":
-                    i += 1
-                    break
-                i += 1
-            continue
-        if ch.isalpha() or ch in ("_", "$"):
-            start = i
-            i += 1
-            while i < n and (source[i].isalnum() or source[i] in ("_", "$")):
-                i += 1
-            tokens.append(("ID", source[start:i], start, i))
-            continue
-        tokens.append(("SYM", ch, i, i + 1))
-        i += 1
-    return tokens
-
-def _extract_js_specifier_spans(source: str) -> List[Tuple[int, int, str]]:
-    """JS/TSソースからimport/export/requireの文字列リテラル内部スパンを抽出する。"""
-    tokens = _tokenize_js_code(source)
-    spans: List[Tuple[int, int, str]] = []
-    n = len(tokens)
-    in_import_export = False
-
-    for idx, (kind, val, start, end) in enumerate(tokens):
-        if kind == "SYM" and val == ";":
-            in_import_export = False
-            continue
-        if kind == "ID" and val in ("import", "export"):
-            if val == "import" and idx + 1 < n and tokens[idx + 1][1] == ".":
-                continue
-            if val == "import" and idx + 2 < n and tokens[idx + 1][1] == "(" and tokens[idx + 2][0] == "STR":
-                s_tok = tokens[idx + 2]
-                spans.append((s_tok[2] + 1, s_tok[3] - 1, s_tok[1][1:-1]))
-                continue
-            if val == "import" and idx + 1 < n and tokens[idx + 1][0] == "STR":
-                s_tok = tokens[idx + 1]
-                spans.append((s_tok[2] + 1, s_tok[3] - 1, s_tok[1][1:-1]))
-                continue
-            # セミコロン省略時に後続の無関係なfromを誤検出しないよう宣言exportを除外
-            if val == "export" and idx + 1 < n and tokens[idx + 1][0] == "ID" and tokens[idx + 1][1] in _JS_NON_REEXPORT_KEYWORDS:
-                continue
-            in_import_export = True
-            continue
-        if kind == "ID" and val == "from" and in_import_export:
-            if idx + 1 < n and tokens[idx + 1][0] == "STR":
-                s_tok = tokens[idx + 1]
-                spans.append((s_tok[2] + 1, s_tok[3] - 1, s_tok[1][1:-1]))
-                in_import_export = False
-            continue
-        if kind == "ID" and val == "require":
-            prev_is_dot = idx > 0 and tokens[idx - 1][1] == "."
-            if not prev_is_dot and idx + 2 < n and tokens[idx + 1][1] == "(" and tokens[idx + 2][0] == "STR":
-                s_tok = tokens[idx + 2]
-                spans.append((s_tok[2] + 1, s_tok[3] - 1, s_tok[1][1:-1]))
-    return spans
-
-def _resolve_js_relative_target(
-    source_old_rel: str,
-    raw_specifier: str,
-    known_old_files: Set[str],
-) -> Optional[str]:
-    spec = raw_specifier.strip().replace("\\", "/")
-    if not spec.startswith("."):
-        return None
-    base_dir = PurePosixPath(source_old_rel).parent
-    joined = _normalize_posix_parts(base_dir / spec)
-    if not joined:
-        return None
-
-    candidates: List[str] = [joined]
-    # TypeScript ESM形式で .js 拡張子指定が .ts/.tsx 実体を指すケースへ対応
-    for ext, fallbacks in _TS_JS_EXT_FALLBACK.items():
-        if joined.endswith(ext):
-            stem = joined[: -len(ext)]
-            for fb in fallbacks:
-                candidates.append(f"{stem}{fb}")
-            break
-
-    for ext in JS_TS_EXTENSIONS:
-        if not joined.endswith(ext):
-            candidates.append(f"{joined}{ext}")
-    for idx_file in JS_TS_INDEX_FILES:
-        candidates.append(f"{joined}/{idx_file}")
-
-    for cand in candidates:
-        if cand in known_old_files:
-            return cand
-    return None
-
-def _compute_js_relative_spec(
-    current_rel: str,
-    target_new_rel: str,
-    raw_specifier: str,
-    target_old_rel: str,
-) -> str:
-    cur_dir = PurePosixPath(current_rel).parent.as_posix()
-    rel = posixpath.relpath(target_new_rel, start="." if cur_dir in ("", ".") else cur_dir)
-    if not rel.startswith("."):
-        rel = f"./{rel}"
-
-    raw_clean = raw_specifier.strip().replace("\\", "/")
-    raw_ext = PurePosixPath(raw_clean).suffix.lower()
-    old_ext = PurePosixPath(target_old_rel).suffix.lower()
-    new_ext = PurePosixPath(target_new_rel).suffix.lower()
-
-    if raw_ext in JS_TS_EXTENSIONS:
-        # 元の指定子がTS-ESM形式(.jsで.tsを参照)なら指定子拡張子を維持し、通常は移動先の実拡張子を使う
-        if raw_ext != old_ext and raw_ext in _TS_JS_EXT_FALLBACK and new_ext in _TS_JS_EXT_FALLBACK[raw_ext]:
-            if rel.endswith(new_ext):
-                rel = rel[: -len(new_ext)] + raw_ext
-        return rel
-
-    if new_ext and rel.endswith(new_ext):
-        rel = rel[: -len(new_ext)]
-    old_is_index = (
-        PurePosixPath(target_old_rel).stem == "index"
-        and not raw_clean.rstrip("/").endswith("/index")
-        and raw_clean != "./index"
-    )
-    if old_is_index and rel.endswith("/index"):
-        rel = rel[: -len("/index")] or "."
-    return rel
-
-def _rewrite_js_ts_source(
-    source: str,
-    current_rel: str,
-    source_old_rel: str,
-    known_old_files: Set[str],
-    move_map: Dict[str, str],
-) -> Tuple[str, int]:
-    spans = _extract_js_specifier_spans(source)
-    edits: List[Tuple[int, int, str]] = []
-    for start, end, raw_spec in spans:
-        if not raw_spec.startswith("."):
-            continue
-        target_old = _resolve_js_relative_target(source_old_rel, raw_spec, known_old_files)
-        if not target_old:
-            continue
-        target_new = move_map.get(target_old, target_old)
-        if target_old == target_new and source_old_rel == current_rel:
-            continue
-        new_spec = _compute_js_relative_spec(current_rel, target_new, raw_spec, target_old)
-        if new_spec != raw_spec:
-            edits.append((start, end, new_spec))
-    return _apply_span_edits(source, edits)
 
 def rewrite_imports_for_moves(
     project_root: Path,
@@ -708,6 +540,7 @@ def rewrite_imports_for_moves(
             active_rel_paths.add(v_rel)
 
     changes: Dict[str, RewriteFileChange] = {}
+    warnings: List[str] = []
     total_rewrites = 0
 
     for current_rel in sorted(active_rel_paths):
@@ -722,23 +555,31 @@ def rewrite_imports_for_moves(
         elif current_rel in disk_files:
             try:
                 original_content = disk_files[current_rel].read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+            except (OSError, UnicodeDecodeError) as exc:
+                warnings.append(f"{current_rel}: 読み込み失敗のためスキップ ({exc})")
                 continue
         elif source_old_rel in disk_files:
             try:
                 original_content = disk_files[source_old_rel].read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+            except (OSError, UnicodeDecodeError) as exc:
+                warnings.append(f"{source_old_rel}: 読み込み失敗のためスキップ ({exc})")
                 continue
         if original_content is None:
             continue
 
         if suffix in PYTHON_EXTENSIONS:
             updated, count = _rewrite_python_source(
-                original_content, current_rel, source_old_rel, known_old_files, py_old_index, normalized_moves
+                original_content, current_rel, source_old_rel, known_old_files, py_old_index, normalized_moves, warnings
             )
         else:
-            updated, count = _rewrite_js_ts_source(
-                original_content, current_rel, source_old_rel, known_old_files, normalized_moves
+            updated, count = rewrite_js_ts_source(
+                original_content,
+                current_rel,
+                source_old_rel,
+                known_old_files,
+                normalized_moves,
+                normalize_posix_parts=_normalize_posix_parts,
+                apply_span_edits=_apply_span_edits,
             )
 
         if count > 0 and updated != original_content:
@@ -754,6 +595,7 @@ def rewrite_imports_for_moves(
         changes=changes,
         total_rewrites=total_rewrites,
         updated_files=sorted(changes.keys()),
+        warnings=warnings,
     )
 
 def apply_rewrite_result(project_root: Path, result: ImportRewriteResult) -> List[str]:

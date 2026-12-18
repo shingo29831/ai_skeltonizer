@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from aiskel.core.import_rewriter import apply_rewrite_result, rewrite_imports_for_moves
+from aiskel.core.import_rewriter import apply_rewrite_result, build_move_map, rewrite_imports_for_moves
 from aiskel.core.patch.applier import apply_patch
 
 def _write_files(root: Path, files: dict[str, str]) -> None:
@@ -206,3 +206,63 @@ def test_apply_patch_move_auto_rewrites_imports(tmp_path: Path) -> None:
         for p in getattr(result, "auto_updated_imports", [])
     ]
     assert "src/myapp/main.py" in auto_updated
+
+def test_build_move_map_for_file_and_directory_before_and_after_move(tmp_path: Path) -> None:
+    _write_files(
+        tmp_path,
+        {
+            "src/pkg/a.py": "A = 1\n",
+            "src/pkg/sub/b.py": "B = 2\n",
+            "src/pkg/__pycache__/a.cpython-311.pyc": "ignored",
+        },
+    )
+
+    before_map = build_move_map(tmp_path, Path("src/pkg"), Path("src/moved_pkg"))
+    assert before_map == {
+        "src/pkg/a.py": "src/moved_pkg/a.py",
+        "src/pkg/sub/b.py": "src/moved_pkg/sub/b.py",
+    }
+
+    (tmp_path / "src/pkg").rename(tmp_path / "src/moved_pkg")
+    after_map = build_move_map(tmp_path, Path("src/pkg"), Path("src/moved_pkg"))
+    assert after_map == before_map
+
+    single_map = build_move_map(tmp_path, Path("src/moved_pkg/a.py"), Path("src/moved_pkg/a2.py"))
+    assert single_map == {"src/moved_pkg/a.py": "src/moved_pkg/a2.py"}
+    assert build_move_map(tmp_path, Path("."), Path("src/moved_pkg")) == {}
+
+def test_rewrite_after_disk_move_and_js_index_omission(tmp_path: Path) -> None:
+    _write_files(
+        tmp_path,
+        {
+            "src/ui/Button/index.ts": "export const Button = () => null;\n",
+            "src/app.ts": "import { Button } from './ui/Button';\n",
+        },
+    )
+
+    (tmp_path / "src/components").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "src/ui/Button").rename(tmp_path / "src/components/Button")
+    move_map = build_move_map(tmp_path, Path("src/ui/Button"), Path("src/components/Button"))
+
+    result = rewrite_imports_for_moves(tmp_path, move_map)
+    assert result.updated_files == ["src/app.ts"]
+    assert result.changes["src/app.ts"].updated_content == "import { Button } from './components/Button';\n"
+
+def test_python_syntax_error_records_warning_without_aborting(tmp_path: Path) -> None:
+    _write_files(
+        tmp_path,
+        {
+            "src/myapp/__init__.py": "",
+            "src/myapp/utils.py": "X = 1\n",
+            "src/myapp/broken.py": "def broken(:\n",
+            "src/myapp/valid.py": "from myapp.utils import X\n",
+        },
+    )
+
+    result = rewrite_imports_for_moves(
+        tmp_path,
+        {"src/myapp/utils.py": "src/myapp/core/utils.py"},
+    )
+    assert result.updated_files == ["src/myapp/valid.py"]
+    assert result.changes["src/myapp/valid.py"].updated_content == "from myapp.core.utils import X\n"
+    assert any("src/myapp/broken.py" in w for w in result.warnings)
