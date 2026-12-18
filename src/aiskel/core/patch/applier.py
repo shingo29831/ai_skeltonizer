@@ -12,6 +12,7 @@ from ..block_patcher import (
     apply_block_replacement,
     replace_blocks_in_lines,
 )
+from ..duplicate_detector import detect_duplicate_functions
 from ..import_rewriter import rewrite_imports_for_moves
 from .applier_content import (
     apply_append_chunk,
@@ -108,13 +109,17 @@ def _to_rel_posix(
             return None
 
 def _has_valid_python_syntax_if_py(path: Path, content: Optional[str]) -> bool:
-    if path.suffix.lower() != ".py" or content is None:
+    if content is None:
         return True
-    try:
-        ast.parse(content, filename=str(path))
-        return True
-    except SyntaxError:
+    if path.suffix.lower() == ".py":
+        try:
+            ast.parse(content, filename=str(path))
+        except SyntaxError:
+            return False
+    # コミット時に重複定義エラーでロールバックされる移動先は他ファイルの参照を書き換えない
+    if detect_duplicate_functions(path, content):
         return False
+    return True
 
 def _apply_auto_import_rewrites(
     state: PatchApplyState,

@@ -17,6 +17,7 @@ from ...write_path_policy_updater import (
     find_new_top_directories,
     update_write_policy_for_created_dirs,
 )
+from ..duplicate_detector import detect_duplicate_functions, format_duplicate_errors
 from .matcher import generate_diff_display
 from .result import PatchResult
 
@@ -58,6 +59,47 @@ def validate_python_syntax(
 
     return len(syntax_errors), failed_details, syntax_error_files
 
+def validate_duplicate_definitions(
+    file_contents: Dict[Path, Optional[str]],
+    modified_files: Set[Path],
+    original_contents: Dict[Path, Optional[str]],
+    project_root: Path,
+    files_to_delete: Optional[Set[Path]] = None,
+) -> Tuple[int, List[str], Set[Path]]:
+    """変更・作成対象ファイルの関数・メソッド重複定義を検査し、検知時は変更を除外しロールバックする。"""
+    duplicate_errors: List[str] = []
+    duplicate_error_files: Set[Path] = set()
+    failed_details: List[str] = []
+    to_delete = files_to_delete or set()
+
+    for path in sorted(modified_files, key=lambda p: str(p)):
+        if path in to_delete:
+            continue
+        content = file_contents.get(path)
+        if content is None:
+            continue
+        duplicates = detect_duplicate_functions(path, content)
+        if not duplicates:
+            continue
+        try:
+            rel_p = path.relative_to(project_root)
+        except ValueError:
+            rel_p = path
+        formatted = format_duplicate_errors(rel_p, duplicates)
+        duplicate_error_files.add(path)
+        for line in formatted.splitlines():
+            duplicate_errors.append(f"  - {line}")
+            failed_details.append(line)
+
+    if duplicate_errors:
+        print("\n⛔ パッチ適用後のコードに関数・メソッドの重複定義を検知しました:", file=sys.stderr)
+        for err in duplicate_errors:
+            print(err, file=sys.stderr)
+        for p in duplicate_error_files:
+            modified_files.discard(p)
+            file_contents[p] = original_contents.get(p, "")
+
+    return len(failed_details), failed_details, duplicate_error_files
 
 def _is_under_extra_dirs(target_path: Path, extra_dirs: Sequence[Path]) -> bool:
     if not extra_dirs:
@@ -151,10 +193,18 @@ def commit_patch_transaction(
     fail_count += err_count
     failed_details.extend(syntax_failed_details)
 
-    # なぜ必要か: 移動先ファイルに構文エラーが発生した際に移動元ファイルだけ削除されて消失するのを防ぐため
+    dup_err_count, dup_failed_details, duplicate_error_files = validate_duplicate_definitions(
+        file_contents, modified_files, original_contents, project_root, files_to_delete
+    )
+    fail_count += dup_err_count
+    failed_details.extend(dup_failed_details)
+
+    invalid_files: Set[Path] = syntax_error_files | duplicate_error_files
+
+    # なぜ必要か: 移動先ファイルに構文/重複エラーが発生した際に移動元ファイルだけ削除されて消失するのを防ぐため
     protected_sources: Set[Path] = {
         move_src_map[err_dst]
-        for err_dst in syntax_error_files
+        for err_dst in invalid_files
         if err_dst in move_src_map
     }
     for src_p in protected_sources:
@@ -165,12 +215,12 @@ def commit_patch_transaction(
     write_targets = [
         p for p in sorted(modified_files, key=lambda x: str(x))
         if p not in files_to_delete
-        and p not in syntax_error_files
+        and p not in invalid_files
         and (p in bin_map or (p in file_contents and file_contents[p] is not None))
     ]
     final_auto_updated_imports = [
         p for p in (auto_updated_imports or ())
-        if p in modified_files and p not in syntax_error_files and p not in files_to_delete
+        if p in modified_files and p not in invalid_files and p not in files_to_delete
     ]
     created_top_dirs = find_new_top_directories(write_targets, project_root)
 
@@ -204,7 +254,7 @@ def commit_patch_transaction(
 
     rollback_snapshot: Dict[Path, Optional[bytes]] = {}
     for path in set(write_targets) | (files_to_delete & modified_files):
-        if path in syntax_error_files:
+        if path in invalid_files:
             continue
         resolved_key = path.resolve()
         # 大文字小文字のみ異なるリネーム先は既存別ケースと衝突するため未存在扱いにする
@@ -239,7 +289,7 @@ def commit_patch_transaction(
 
     written_files: Set[Path] = set()
     for path in files_to_delete:
-        if path in modified_files and path not in syntax_error_files:
+        if path in modified_files and path not in invalid_files:
             if path.exists():
                 path.unlink()
                 _cleanup_empty_parent_dirs(path.parent, project_root)
