@@ -169,6 +169,25 @@
   const MS_USER_TURN_SELECTOR = '.user-turn, .user-prompt-container, ms-prompt-chunk.user-prompt, [data-turn-role="User"]';
   const MS_MODEL_TURN_SELECTOR = '.agent-turn, .model-turn, .model-prompt-container, [data-turn-role="Model"]';
   const MS_ANY_TURN_SELECTOR = MS_USER_TURN_SELECTOR + ', ' + MS_MODEL_TURN_SELECTOR;
+  const MS_TURN_EXCLUDED_ANCESTOR_SELECTOR = [
+    'ms-prompt-box',
+    'ms-prompt-input-wrapper',
+    'ms-system-instructions',
+    'ms-run-settings',
+    'ms-prompt-options',
+    'ms-model-selector',
+    'ms-header',
+    'ms-toolbar',
+    'user-query',
+    'model-response',
+    'bard-sidenav',
+    'header',
+    'nav',
+    'aside',
+    'footer',
+    '[role="dialog"]',
+    '[data-aiskel-ui="true"]',
+  ].join(', ');
 
   function isMsUserTurnElement(turn) {
     if (!turn || turn.nodeType !== 1) return false;
@@ -188,24 +207,57 @@
 
   function collectMsChatTurnNodes() {
     const msTurns = Array.from(document.querySelectorAll('ms-chat-turn')).filter(
-      (el) => !el.closest('[data-aiskel-ui="true"]') && !(el.parentElement && el.parentElement.closest('ms-chat-turn'))
+      (el) =>
+        !el.closest(MS_TURN_EXCLUDED_ANCESTOR_SELECTOR) &&
+        !(el.parentElement && el.parentElement.closest('ms-chat-turn'))
     );
     if (msTurns.length) return msTurns;
-    return Array.from(
-      document.querySelectorAll(
-        'ms-chat-session [data-turn-role="User"], ms-chat-session [data-turn-role="Model"], ' +
-        'ms-chat-session .user-turn, ms-chat-session .agent-turn, ms-chat-session .model-turn, ' +
-        '.chat-turn-exchange [data-turn-role="User"], .chat-turn-exchange [data-turn-role="Model"], ' +
-        '.chat-turn-exchange .user-turn, .chat-turn-exchange .agent-turn, .chat-turn-exchange .model-turn, ' +
-        '.chat-turn-exchange .user-prompt-container, .chat-turn-exchange .model-prompt-container, ' +
-        '.chat-session-content .user-turn, .chat-session-content .agent-turn, .chat-session-content .model-turn, ' +
-        '.chat-session-content .user-prompt-container, .chat-session-content .model-prompt-container'
-      )
-    ).filter(
+    // Gemini画面で汎用クラスがgetTurnContext()を乗っ取るのを防ぐ
+    if (typeof hasGeminiDomElements === 'function' && hasGeminiDomElements()) {
+      return [];
+    }
+    // ラッパー構成の変化に依存せずAI Studio固有のロール/ターン要素を直接収集する
+    return Array.from(document.querySelectorAll(MS_ANY_TURN_SELECTOR)).filter(
       (el) =>
-        !el.closest('[data-aiskel-ui="true"]') &&
+        !el.closest(MS_TURN_EXCLUDED_ANCESTOR_SELECTOR) &&
         !(el.parentElement && el.parentElement.closest(MS_ANY_TURN_SELECTOR))
     );
+  }
+
+  function hasExistingChatTurns() {
+    const allTurns = collectMsChatTurnNodes();
+    for (const turn of allTurns) {
+      if (isMsUserTurnElement(turn) || isMsModelTurnElement(turn)) {
+        return true;
+      }
+      if ((turn.textContent || '').trim()) {
+        return true;
+      }
+      if (
+        typeof turn.querySelector === 'function' &&
+        turn.querySelector('ms-text-chunk, ms-prompt-chunk, .turn-content, .chat-turn-container, .markdown-main-panel, message-content')
+      ) {
+        return true;
+      }
+    }
+    // 仮想スクロール等で中身が一時空でもexchange要素が存在すれば既存会話ありとみなす
+    const exchanges = document.querySelectorAll('.chat-turn-exchange');
+    for (const ex of exchanges) {
+      if (ex.closest(MS_TURN_EXCLUDED_ANCESTOR_SELECTOR + ', [hidden]')) continue;
+      return true;
+    }
+    const geminiRoot = typeof getGeminiChatHistoryRoot === 'function' ? getGeminiChatHistoryRoot() : document;
+    const geminiTurns = geminiRoot.querySelectorAll('user-query, model-response');
+    for (const turn of geminiTurns) {
+      if (turn.closest('[data-aiskel-ui="true"]')) continue;
+      if (
+        (turn.textContent || '').trim() ||
+        turn.querySelector('.markdown-main-panel, message-content, .query-text, .user-query-container, .response-container')
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function isChatConversationEmpty() {
@@ -216,25 +268,7 @@
     for (const loader of loaders) {
       if (isElementVisible(loader)) return false;
     }
-    const allTurns = collectMsChatTurnNodes();
-    for (const turn of allTurns) {
-      if (isMsUserTurnElement(turn) || isMsModelTurnElement(turn)) {
-        return false;
-      }
-      if ((turn.textContent || '').trim()) {
-        return false;
-      }
-    }
-    const exchanges = document.querySelectorAll('ms-chat-session .chat-turn-exchange, .chat-session-content .chat-turn-exchange, .chat-turn-exchange');
-    for (const ex of exchanges) {
-      if (ex.closest('[data-aiskel-ui="true"]')) continue;
-      if (
-        ex.querySelector('ms-chat-turn, ' + MS_ANY_TURN_SELECTOR) ||
-        (ex.textContent || '').trim()
-      ) {
-        return false;
-      }
-    }
+    if (hasExistingChatTurns()) return false;
     const msSessionRoots = document.querySelectorAll('ms-chat-session .chat-session-content, ms-chat-session');
     for (const msSessionRoot of msSessionRoots) {
       if (msSessionRoot.closest('[data-aiskel-ui="true"]')) continue;
@@ -244,14 +278,7 @@
         if (isElementVisible(sp)) return false;
       }
     }
-    const geminiRoot = getGeminiChatHistoryRoot();
-    const geminiTurns = geminiRoot.querySelectorAll('user-query, model-response');
-    for (const turn of geminiTurns) {
-      if (turn.closest('[data-aiskel-ui="true"]')) continue;
-      if ((turn.textContent || '').trim() || turn.querySelector('.markdown-main-panel, message-content, .query-text')) {
-        return false;
-      }
-    }
+    const geminiRoot = typeof getGeminiChatHistoryRoot === 'function' ? getGeminiChatHistoryRoot() : document;
     if (geminiRoot !== document) {
       const historySpinners = geminiRoot.querySelectorAll('mat-spinner, mat-progress-spinner, [role="progressbar"]');
       for (const sp of historySpinners) {

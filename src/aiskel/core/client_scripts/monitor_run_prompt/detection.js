@@ -5,6 +5,14 @@
   const RUN_PROMPT_ENABLE_TIMEOUT_MS = 1500;
   const RUN_PROMPT_EXCLUDED_HOST_SELECTOR = [
     'ms-chat-turn',
+    '.chat-turn-exchange',
+    '.user-turn',
+    '.agent-turn',
+    '.model-turn',
+    '.user-prompt-container',
+    '.model-prompt-container',
+    '[data-turn-role="User"]',
+    '[data-turn-role="Model"]',
     'ms-system-instructions',
     'ms-run-settings',
     'ms-prompt-options',
@@ -115,6 +123,88 @@
     if (hasSummaryBundleMarkerInText(text)) return true;
     if (combinedText && isPromptAlreadyPresentInInput(text, combinedText)) return true;
     if (promptText && isPromptAlreadyPresentInInput(text, promptText)) return true;
+    return false;
+  }
+
+  const RUN_PROMPT_TURN_FALLBACK_EXCLUDED_SELECTOR = [
+    'ms-prompt-box',
+    'ms-prompt-input-wrapper',
+    'ms-system-instructions',
+    'ms-run-settings',
+    'ms-prompt-options',
+    'ms-model-selector',
+    'ms-header',
+    'ms-toolbar',
+    'bard-sidenav',
+    'header',
+    'nav',
+    'aside',
+    'footer',
+    '[role="dialog"]',
+    '[hidden]',
+    '[data-aiskel-ui="true"]',
+  ].join(', ');
+
+  function isGeminiNewGemChatLocation(rawUrl) {
+    if (typeof parseThreadLocation !== 'function') return false;
+    const loc = parseThreadLocation(rawUrl || window.location.href);
+    if (!loc || !loc.origin || !loc.origin.toLowerCase().includes('gemini.google.com')) {
+      return false;
+    }
+    return /^\/gem\/[^/]+$/.test(String(loc.normalizedPath || ''));
+  }
+
+  function hasExistingConversationForRunPrompt() {
+    // URLやタブ状態に関わらずDOMに既存ターン・exchangeが1件以上あれば既存会話あり
+    if (typeof hasExistingChatTurns === 'function' && hasExistingChatTurns()) {
+      return true;
+    }
+    if (typeof isChatConversationEmpty === 'function') {
+      if (!isChatConversationEmpty()) {
+        // Geminiの未会話Gem画面(/gem/<id>)のみURL基準の除外を緩和し推論・ローダー有無を確認
+        if (!isGeminiNewGemChatLocation(window.location.href)) {
+          return true;
+        }
+        if (typeof isInferring === 'function' && isInferring()) {
+          return true;
+        }
+        const geminiRoot = typeof getGeminiChatHistoryRoot === 'function' ? getGeminiChatHistoryRoot() : document;
+        if (geminiRoot && geminiRoot !== document) {
+          const spinners = geminiRoot.querySelectorAll('mat-spinner, mat-progress-spinner, [role="progressbar"]');
+          for (const sp of spinners) {
+            if (sp.closest('input-area-v2, .input-area-container, input-container, [data-aiskel-ui="true"]')) continue;
+            if (typeof isElementVisible !== 'function' || isElementVisible(sp)) return true;
+          }
+        }
+      }
+    }
+    if (typeof getTurnContext === 'function') {
+      const ctx = getTurnContext();
+      if (
+        ctx &&
+        (
+          (typeof ctx.userTurnCount === 'number' && ctx.userTurnCount > 0) ||
+          (Array.isArray(ctx.userTurns) && ctx.userTurns.length > 0) ||
+          (Array.isArray(ctx.modelTurns) && ctx.modelTurns.length > 0)
+        )
+      ) {
+        return true;
+      }
+    }
+    // state_core未定義の単体実行環境でも最新DOMターン・exchange存在を直接検知
+    if (typeof hasExistingChatTurns !== 'function' && typeof document !== 'undefined' && document.querySelectorAll) {
+      const fallbackTurns = document.querySelectorAll(
+        'ms-chat-turn, .chat-turn-exchange, [data-turn-role="User"], [data-turn-role="Model"], ' +
+        '.user-turn, .agent-turn, .model-turn, .user-prompt-container, .model-prompt-container, ' +
+        'ms-prompt-chunk.user-prompt, user-query, model-response'
+      );
+      for (const el of fallbackTurns) {
+        if (el.closest && el.closest(RUN_PROMPT_TURN_FALLBACK_EXCLUDED_SELECTOR)) {
+          continue;
+        }
+        return true;
+      }
+    }
     return false;
   }
 

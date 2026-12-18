@@ -51,8 +51,11 @@
   }
 
   function interceptRunAndInsertSummaryPrompt(runHost, submitBtn, inputEl) {
-    // 未紐づけ状態で直接呼ばれた場合もプロンプト挿入を抑止
+    // 未紐づけ状態や既存会話ありで直接呼ばれた場合もプロンプト生成・挿入を抑止
     if (!isTabBoundForRunPrompt()) {
+      return;
+    }
+    if (typeof hasExistingConversationForRunPrompt === 'function' && hasExistingConversationForRunPrompt()) {
       return;
     }
     if (typeof clearAutoRunTimer === 'function') {
@@ -152,7 +155,10 @@
           submitNow(submitBtn);
           return;
         }
-        if (hasAiskelContextInConversation(cleanPrompt, cleanCombined)) {
+        if (
+          (typeof hasExistingConversationForRunPrompt === 'function' && hasExistingConversationForRunPrompt()) ||
+          hasAiskelContextInConversation(cleanPrompt, cleanCombined)
+        ) {
           submitNow(submitBtn);
           return;
         }
@@ -336,6 +342,11 @@
             fetchTimeoutId = null;
           }
           proceedWithCachedFallback(res.error || (data && data.message) || ('HTTP ' + (res.status || '?')));
+          return;
+        }
+        // 非同期取得中に既存会話が描画された場合は不要なrun_syncを走らせず元送信を通す
+        if (typeof hasExistingConversationForRunPrompt === 'function' && hasExistingConversationForRunPrompt()) {
+          submitNow(submitBtn);
           return;
         }
         runFullSummaryFetch();

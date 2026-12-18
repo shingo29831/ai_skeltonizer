@@ -127,10 +127,31 @@
       if (popupAttr && popupAttr !== 'false') return null;
       const submitBtn = typeof findSubmitButtonInRunHost === 'function'
         ? findSubmitButtonInRunHost(msRunHost, targetEl)
-        : (msRunHost.querySelector('button.ctrl-enter-submits, button, [role="button"]') || msRunHost);
+        : (msRunHost.querySelector('button.ctrl-enter-submits, button.cmd-enter-submits, button.meta-enter-submits, button, [role="button"]') || msRunHost);
       return { runHost: msRunHost, submitBtn, isGemini: false };
     }
-    if (!isGeminiRunPromptContext()) return null;
+    if (!isGeminiRunPromptContext()) {
+      if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest(RUN_PROMPT_EXCLUDED_HOST_SELECTOR)) {
+        return null;
+      }
+      const clickedBtn = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('button, [role="button"]') : null;
+      if (!clickedBtn) return null;
+      const popupAttr = clickedBtn.getAttribute ? clickedBtn.getAttribute('aria-haspopup') : '';
+      if (popupAttr && popupAttr !== 'false') return null;
+      const inComposer = Boolean(clickedBtn.closest && clickedBtn.closest('ms-prompt-box, ms-prompt-input-wrapper, .composer-send-button'));
+      if (
+        inComposer &&
+        (
+          (clickedBtn.matches && clickedBtn.matches('.ctrl-enter-submits, .cmd-enter-submits, .meta-enter-submits')) ||
+          Boolean(clickedBtn.querySelector && clickedBtn.querySelector('.run-button-label')) ||
+          (typeof findPromptRunButton === 'function' && findPromptRunButton() === clickedBtn)
+        )
+      ) {
+        const runHost = (clickedBtn.closest && clickedBtn.closest('ms-run-button, .composer-send-button')) || clickedBtn;
+        return { runHost, submitBtn: clickedBtn, isGemini: false };
+      }
+      return null;
+    }
     if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest(RUN_PROMPT_EXCLUDED_HOST_SELECTOR)) {
       return null;
     }
@@ -189,6 +210,9 @@
     const snap = typeof getPromptInputSnapshot === 'function' ? getPromptInputSnapshot(submitBtn || inputEl) : null;
     const existingText = readComposerTextForAppend(inputEl);
     if ((!snap || !snap.hasContent) && !existingText.trim()) {
+      return false;
+    }
+    if (typeof hasExistingConversationForRunPrompt === 'function' && hasExistingConversationForRunPrompt()) {
       return false;
     }
     const cached = typeof getCachedSummaryPromptIfValid === 'function' ? getCachedSummaryPromptIfValid() : null;
