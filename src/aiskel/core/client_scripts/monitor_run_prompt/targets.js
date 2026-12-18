@@ -1,5 +1,5 @@
   function isGeminiRunPromptContext() {
-    if (document.querySelector('ms-run-button, ms-prompt-box, ms-chat-turn, ms-account-switcher, ms-model-selector')) return false;
+    if (document.querySelector('ms-run-button, ms-prompt-box, ms-prompt-input-wrapper, ms-autosize-textarea, ms-chat-session, ms-chat-turn, ms-account-switcher, ms-model-selector')) return false;
     if (typeof isGeminiAutoRunContext === 'function') {
       return Boolean(isGeminiAutoRunContext());
     }
@@ -204,6 +204,10 @@
       if (found) return found;
     }
     if (anchorEl && typeof anchorEl.closest === 'function') {
+      const msRoot = anchorEl.closest('ms-prompt-box, ms-prompt-input-wrapper, ms-chunk-editor, ms-prompt-renderer');
+      if (msRoot && !(msRoot.closest && msRoot.closest(RUN_PROMPT_EXCLUDED_HOST_SELECTOR))) {
+        return msRoot;
+      }
       const geminiRoot = anchorEl.closest('input-area-v2, input-container, .input-area-container, .lm-input-redesign, .text-input-field, chat-window');
       if (geminiRoot) return geminiRoot;
     }
@@ -240,6 +244,10 @@
       '.lm-input-redesign rich-textarea .ql-editor[contenteditable]:not([contenteditable="false"])',
       'rich-textarea .ql-editor[contenteditable]:not([contenteditable="false"])',
       '.ql-editor[contenteditable]:not([contenteditable="false"])',
+      'ms-prompt-box ms-autosize-textarea textarea',
+      'ms-prompt-input-wrapper ms-autosize-textarea textarea',
+      'ms-autosize-textarea textarea',
+      'ms-prompt-input-wrapper textarea',
       'ms-prompt-box textarea',
       'textarea',
       '[contenteditable]:not([contenteditable="false"])[role="textbox"]',
@@ -259,16 +267,31 @@
     }
     return null;
   }
-```
-
 
   function isExplicitButtonDisabled(el) {
     if (!el || !isElementVisible(el)) return true;
+    if (typeof isButtonNodeDisabled === 'function' && isButtonNodeDisabled(el)) {
+      return true;
+    }
+    const ariaDisabled = typeof el.getAttribute === 'function'
+      ? (el.getAttribute('aria-disabled') || '').trim().toLowerCase()
+      : '';
+    if (ariaDisabled === 'true') return true;
+    // aria-disabled="false"明示時は装飾クラス残存による誤無効化を防止
+    if (
+      el.classList &&
+      (
+        el.classList.contains('disabled') ||
+        el.classList.contains('mat-mdc-button-disabled') ||
+        el.classList.contains('ms-button-disabled')
+      ) &&
+      ariaDisabled !== 'false'
+    ) {
+      return true;
+    }
     return Boolean(
       el.disabled ||
-      (el.hasAttribute && el.hasAttribute('disabled')) ||
-      (el.getAttribute && el.getAttribute('aria-disabled') === 'true') ||
-      (el.classList && el.classList.contains('disabled'))
+      (el.hasAttribute && el.hasAttribute('disabled'))
     );
   }
 
@@ -303,7 +326,7 @@
       return { activeHost, activeBtn };
     }
     if (activeBtn && !activeHost && typeof activeBtn.closest === 'function') {
-      activeHost = activeBtn.closest('ms-run-button');
+      activeHost = activeBtn.closest('ms-run-button, .composer-send-button');
     }
     if (!activeBtn && activeHost && typeof findSubmitButtonInRunHost === 'function') {
       activeBtn = findSubmitButtonInRunHost(activeHost, null);
@@ -311,7 +334,7 @@
     if (!activeBtn && typeof findPromptRunButton === 'function') {
       activeBtn = findPromptRunButton();
       if (activeBtn && !activeHost && typeof activeBtn.closest === 'function') {
-        activeHost = activeBtn.closest('ms-run-button');
+        activeHost = activeBtn.closest('ms-run-button, .composer-send-button');
       }
     }
     return { activeHost, activeBtn };
