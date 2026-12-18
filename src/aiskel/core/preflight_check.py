@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 
+from .duplicate_detector import detect_duplicate_functions, format_duplicate_errors
+
 try:
     import tomllib as _tomllib
 except ImportError:
@@ -15,6 +17,7 @@ except ImportError:
 
 _PY_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _JS_SUFFIXES = frozenset({".js", ".mjs", ".cjs"})
+_TS_SUFFIXES = frozenset({".ts", ".tsx", ".jsx"})
 
 def _resolve_python_module_name(project_root: Path, file_path: Path) -> Optional[str]:
     # 全親ディレクトリに __init__.py がある正規パッケージ配下のみ安全にimport検証する
@@ -102,6 +105,10 @@ def run_local_modified_files_preflight(
             except (SyntaxError, ValueError, OSError, UnicodeDecodeError) as exc:
                 errors.append(f"[Python構文エラー] {target}: {exc}")
                 continue
+            duplicates = detect_duplicate_functions(target, source)
+            if duplicates:
+                errors.append(format_duplicate_errors(target, duplicates))
+                continue
             mod_name = _resolve_python_module_name(project_root, target)
             if mod_name:
                 py_modules.append((target, mod_name))
@@ -119,6 +126,7 @@ def run_local_modified_files_preflight(
                 errors.append(f"[TOML構文エラー] {target}: {exc}")
 
         elif suffix in _JS_SUFFIXES:
+            js_syntax_ok = True
             if not node_checked:
                 node_bin = shutil.which("node")
                 node_checked = True
@@ -135,12 +143,31 @@ def run_local_modified_files_preflight(
                         timeout=timeout_sec,
                     )
                     if proc.returncode != 0:
+                        js_syntax_ok = False
                         detail = (proc.stdout or "").strip()
                         errors.append(f"[JS構文エラー] {target}:\n{detail}")
                 except subprocess.TimeoutExpired:
+                    js_syntax_ok = False
                     errors.append(f"[JS構文検証タイムアウト] {target} ({timeout_sec}秒)")
                 except OSError:
                     pass
+            if js_syntax_ok:
+                try:
+                    js_source = target.read_text(encoding="utf-8-sig")
+                    duplicates = detect_duplicate_functions(target, js_source)
+                    if duplicates:
+                        errors.append(format_duplicate_errors(target, duplicates))
+                except (OSError, UnicodeDecodeError):
+                    pass
+
+        elif suffix in _TS_SUFFIXES:
+            try:
+                ts_source = target.read_text(encoding="utf-8-sig")
+                duplicates = detect_duplicate_functions(target, ts_source)
+                if duplicates:
+                    errors.append(format_duplicate_errors(target, duplicates))
+            except (OSError, UnicodeDecodeError):
+                pass
 
     if py_modules and not errors:
         py_exe = _resolve_python_executable(project_root)
