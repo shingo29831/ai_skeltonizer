@@ -231,6 +231,7 @@ def register_edit_subcommands(subparsers: Any) -> None:
     move_parser.add_argument("-y", "--yes", action="store_true", help="確認プロンプトをスキップして自動コミットします")
     move_parser.add_argument("--no-push", action="store_true", help="コミット成功後のプッシュ確認をスキップします")
     move_parser.add_argument("--no-sync", action="store_true", help="移動成功後のスケルトン・バンドル自動同期をスキップします")
+    move_parser.add_argument("--no-rewrite-imports", action="store_true", help="ファイル移動後の参照元インポート自動更新をスキップします")
 
     test_parser = subparsers.add_parser("test", aliases=["t"], help="設定ファイル(ai_meta)または指定されたテスト・検証コマンドを実行します")
     test_parser.add_argument("cmd", nargs="*", default=[], help="実行するテストコマンド (省略時は設定ファイルから取得または自動検出)")

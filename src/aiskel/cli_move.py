@@ -27,6 +27,7 @@ def handle_move_command(
     no_sync = getattr(parsed_args, "no_sync", False)
     no_push = getattr(parsed_args, "no_push", False)
     auto_yes = getattr(parsed_args, "yes", False)
+    no_rewrite_imports = getattr(parsed_args, "no_rewrite_imports", False)
 
     src_raw = str(parsed_args.src)
     dst_raw = str(parsed_args.dst)
@@ -38,11 +39,14 @@ def handle_move_command(
         ensure_write_paths_sample_file(output_dir, project_root)
 
     patch_text = f"移動: {src_raw} -> {dst_raw}\n"
+    # 既存テストモックとの互換を保つため無効化指定時のみ追加引数を渡す
+    apply_kwargs = {"rewrite_imports": False} if no_rewrite_imports else {}
     result = apply_patch(
         patch_text,
         project_root,
         force_replace=force_replace,
         dry_run=is_dry_run,
+        **apply_kwargs,
     )
     success, fail, skipped, modified_files = result[0], result[1], result[2], result[3]
 

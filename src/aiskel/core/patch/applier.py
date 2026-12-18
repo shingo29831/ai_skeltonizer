@@ -1,6 +1,7 @@
 """Module: @role: インメモリ仮想バッファによるトランザクション保証付きファイル置換・新規ノード挿入・コードおよびファイル削除を実行する。"""
 
 import ast
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Union
 
@@ -182,6 +183,8 @@ def _apply_auto_import_rewrites(
         move_map,
         virtual_files=virtual_files,
     )
+    for warning in rewrite_result.warnings:
+        print(f"⚠ インポート自動更新警告: {warning}", file=sys.stderr)
     if not rewrite_result.has_changes:
         return []
 
@@ -221,6 +224,7 @@ def apply_patch(
     dry_run: bool = False,
     show_diff: bool = True,
     allowed_write_paths: Optional[Sequence[Union[str, Path]]] = None,
+    rewrite_imports: bool = True,
 ) -> PatchResult:
     """
     パッチテキストを解析し、ファイルを書き換える。
@@ -459,7 +463,11 @@ def apply_patch(
         else:
             apply_new_file_chunk(state, current_file, disp_path, replace_lines, revert=revert)
 
-    auto_updated_imports = _apply_auto_import_rewrites(state, project_root, write_policy)
+    auto_updated_imports = (
+        _apply_auto_import_rewrites(state, project_root, write_policy)
+        if rewrite_imports
+        else []
+    )
 
     commit_kwargs: Dict[str, object] = {}
     if not show_diff:
