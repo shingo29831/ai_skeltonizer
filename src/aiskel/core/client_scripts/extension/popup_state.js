@@ -14,6 +14,8 @@ const DEFAULT_VERSION_FILE_PATH = __DEFAULT_VERSION_FILE_PATH__;
 const INTERRUPTED_TASK_STORAGE_KEY = 'aiskel_interrupted_task_state';
 const OPEN_NEW_TAB_STORAGE_KEY = 'aiskel_verify_open_new_tab';
 const OPEN_NEW_TAB_DIRTY_KEY = 'aiskel_verify_open_new_tab_dirty';
+const ALLOW_ALL_COMMANDS_STORAGE_KEY = 'aiskel_allow_all_commands';
+const ALLOW_ALL_COMMANDS_DIRTY_KEY = 'aiskel_allow_all_commands_dirty';
 const execBadge = document.getElementById('exec-badge');
 const connBadge = document.getElementById('conn-badge');
 const interruptedTaskBanner = document.getElementById('interrupted-task-banner');
@@ -44,6 +46,8 @@ const openNewTabCheckbox = document.getElementById('open-new-tab-checkbox');
 const openNewTabStatus = document.getElementById('open-new-tab-status');
 const allowReorganizeCheckbox = document.getElementById('allow-reorganize-checkbox');
 const allowReorganizeStatus = document.getElementById('allow-reorganize-status');
+const allowAllCommandsCheckbox = document.getElementById('allow-all-commands-checkbox');
+const allowAllCommandsStatus = document.getElementById('allow-all-commands-status');
 const autoVersionEnabledCheckbox = document.getElementById('auto-version-enabled-checkbox');
 const autoVersionCurrentLabel = document.getElementById('auto-version-current-label');
 const autoVersionStatus = document.getElementById('auto-version-status');
@@ -69,6 +73,8 @@ let currentOpenNewTab = true;
 let openNewTabUpdating = false;
 let currentAllowReorganize = false;
 let allowReorganizeUpdating = false;
+let currentAllowAllCommands = false;
+let allowAllCommandsUpdating = false;
 let currentAutoVersionEnabled = Boolean(DEFAULT_AUTO_VERSION_ENABLED);
 let currentAutoVersionPath = String(DEFAULT_VERSION_FILE_PATH || '.aiskel/version.txt');
 let defaultAutoVersionPath = String(DEFAULT_VERSION_FILE_PATH || '.aiskel/version.txt');
@@ -369,6 +375,57 @@ function writeStoredAllowReorganize(value, dirty) {
       payload[ALLOW_REORGANIZE_STORAGE_KEY] = Boolean(value);
       if (typeof dirty === 'boolean') {
         payload[ALLOW_REORGANIZE_DIRTY_KEY] = dirty;
+      }
+      chrome.storage.local.set(payload, () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+function readStoredAllowAllCommandsState() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve({ hasStored: false, value: false, dirty: false });
+        return;
+      }
+      chrome.storage.local.get([ALLOW_ALL_COMMANDS_STORAGE_KEY, ALLOW_ALL_COMMANDS_DIRTY_KEY], (items) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve({ hasStored: false, value: false, dirty: false });
+          return;
+        }
+        const val = items && items[ALLOW_ALL_COMMANDS_STORAGE_KEY];
+        const hasStored = typeof val === 'boolean';
+        resolve({
+          hasStored,
+          value: hasStored ? val : false,
+          dirty: Boolean(items && items[ALLOW_ALL_COMMANDS_DIRTY_KEY]),
+        });
+      });
+    } catch (_err) {
+      resolve({ hasStored: false, value: false, dirty: false });
+    }
+  });
+}
+
+function readStoredAllowAllCommands() {
+  return readStoredAllowAllCommandsState().then((state) => (state.hasStored ? state.value : undefined));
+}
+
+function writeStoredAllowAllCommands(value, dirty) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      const payload = {};
+      payload[ALLOW_ALL_COMMANDS_STORAGE_KEY] = Boolean(value);
+      if (typeof dirty === 'boolean') {
+        payload[ALLOW_ALL_COMMANDS_DIRTY_KEY] = dirty;
       }
       chrome.storage.local.set(payload, () => {
         resolve(!(chrome.runtime && chrome.runtime.lastError));

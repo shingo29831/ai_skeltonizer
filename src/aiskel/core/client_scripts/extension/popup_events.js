@@ -35,6 +35,9 @@ if (openNewTabCheckbox) {
   openNewTabCheckbox.addEventListener('change', () => submitOpenNewTab(openNewTabCheckbox.checked));
 }
 allowReorganizeCheckbox.addEventListener('change', () => submitAllowReorganize(allowReorganizeCheckbox.checked));
+if (allowAllCommandsCheckbox) {
+  allowAllCommandsCheckbox.addEventListener('change', () => submitAllowAllCommands(allowAllCommandsCheckbox.checked));
+}
 if (modePrevBtn) modePrevBtn.addEventListener('click', () => submitAppModeCycle(-1));
 if (modeNextBtn) modeNextBtn.addEventListener('click', () => submitAppModeCycle(1));
 maxTabsInput.addEventListener('keydown', (ev) => {
@@ -104,6 +107,9 @@ try {
       }
       if (typeof msg.binding.allow_reorganize === 'boolean' && !allowReorganizeUpdating) {
         updateAllowReorganizeControls(true, msg.binding);
+      }
+      if (typeof msg.binding.allow_all_commands === 'boolean' && !allowAllCommandsUpdating) {
+        updateAllowAllCommandsControls(true, msg.binding);
       }
       if ((msg.binding.current_mode || msg.binding.mode) && !appModeUpdating) {
         updateAppModeControls(true, msg.binding);
@@ -179,6 +185,12 @@ try {
         const nextVal = changes[ALLOW_REORGANIZE_STORAGE_KEY].newValue;
         if (typeof nextVal === 'boolean' && !allowReorganizeUpdating) {
           updateAllowReorganizeControls(popupConnected, {}, nextVal);
+        }
+      }
+      if (changes[ALLOW_ALL_COMMANDS_STORAGE_KEY]) {
+        const nextVal = changes[ALLOW_ALL_COMMANDS_STORAGE_KEY].newValue;
+        if (typeof nextVal === 'boolean' && !allowAllCommandsUpdating) {
+          updateAllowAllCommandsControls(popupConnected, {}, nextVal);
         }
       }
       if (changes[APP_MODE_STORAGE_KEY]) {

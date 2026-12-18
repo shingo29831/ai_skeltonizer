@@ -140,6 +140,62 @@ async function submitAllowReorganize(nextChecked) {
   await refresh({ preserveError: hadError });
 }
 
+function updateAllowAllCommandsControls(connected, binding, storedVal) {
+  if (!allowAllCommandsCheckbox || !allowAllCommandsStatus) return;
+  popupConnected = Boolean(connected);
+  if (connected && binding && typeof binding.allow_all_commands === 'boolean') {
+    currentAllowAllCommands = binding.allow_all_commands;
+  } else if (typeof storedVal === 'boolean') {
+    currentAllowAllCommands = storedVal;
+  }
+  if (!allowAllCommandsUpdating) {
+    allowAllCommandsCheckbox.checked = Boolean(currentAllowAllCommands);
+  }
+  allowAllCommandsCheckbox.disabled = allowAllCommandsUpdating;
+  if (allowAllCommandsUpdating) {
+    allowAllCommandsStatus.textContent = '更新中...';
+  } else if (!connected) {
+    allowAllCommandsStatus.textContent = currentAllowAllCommands ? '許可 (未接続)' : '確認 (未接続)';
+  } else {
+    allowAllCommandsStatus.textContent = currentAllowAllCommands ? '許可' : '確認';
+  }
+}
+
+async function submitAllowAllCommands(nextChecked) {
+  if (allowAllCommandsUpdating) return;
+  allowAllCommandsUpdating = true;
+  // 先行refresh結果による切替直後のUI上書きを防止
+  ++refreshSeq;
+  const nextValue = Boolean(nextChecked);
+  const prevValue = currentAllowAllCommands;
+  currentAllowAllCommands = nextValue;
+  updateAllowAllCommandsControls(popupConnected, { allow_all_commands: nextValue });
+  const res = await sendRuntimeMessage({
+    type: 'AISKEL_SET_ALLOW_ALL_COMMANDS',
+    allow_all_commands: nextValue,
+  });
+  allowAllCommandsUpdating = false;
+  let hadError = false;
+  if (res && res.connected) {
+    const confirmed = (res.data && typeof res.data.allow_all_commands === 'boolean')
+      ? res.data.allow_all_commands
+      : nextValue;
+    currentAllowAllCommands = confirmed;
+    updateAllowAllCommandsControls(true, Object.assign({}, res.data || {}, { allow_all_commands: confirmed }));
+  } else if (res && res.reachable && !res.connected) {
+    hadError = true;
+    const restoredVal = await readStoredAllowAllCommands();
+    const rollbackVal = typeof restoredVal === 'boolean' ? restoredVal : prevValue;
+    currentAllowAllCommands = rollbackVal;
+    updateAllowAllCommandsControls(false, {}, rollbackVal);
+    errorBox.hidden = false;
+    errorBox.textContent = (res && res.error) ? String(res.error) : '任意コマンド実行許可の更新に失敗しました';
+  } else {
+    updateAllowAllCommandsControls(false, {}, nextValue);
+  }
+  await refresh({ preserveError: hadError });
+}
+
 function updateAppModeControls(connected, modeSource, storedMode) {
   popupConnected = Boolean(connected);
   const src = modeSource && typeof modeSource === 'object' ? modeSource : {};
@@ -405,6 +461,7 @@ async function refresh(options) {
   const mySeq = ++refreshSeq;
   refreshBtn.disabled = true;
   const storedAllowReorg = await readStoredAllowReorganize();
+  const storedAllowAllCommands = await readStoredAllowAllCommands();
   const storedOpenNewTab = await readStoredOpenNewTab();
   const initialStoredAppModeState = await readStoredAppModeState();
   const initialStoredAppMode = initialStoredAppModeState.hasStored ? initialStoredAppModeState.value : undefined;
@@ -425,6 +482,9 @@ async function refresh(options) {
   }
   if (!popupConnected && mySeq === refreshSeq && typeof storedAllowReorg === 'boolean' && !allowReorganizeUpdating) {
     updateAllowReorganizeControls(popupConnected, {}, storedAllowReorg);
+  }
+  if (!popupConnected && mySeq === refreshSeq && typeof storedAllowAllCommands === 'boolean' && !allowAllCommandsUpdating) {
+    updateAllowAllCommandsControls(popupConnected, {}, storedAllowAllCommands);
   }
   if (!popupConnected && mySeq === refreshSeq && initialStoredAppMode && !appModeUpdating) {
     updateAppModeControls(popupConnected, {}, initialStoredAppMode);
@@ -491,6 +551,16 @@ async function refresh(options) {
         ? res.stored_allow_reorganize
         : storedAllowReorg;
       updateAllowReorganizeControls(false, {}, offlineAllowReorg);
+    }
+  }
+  if (!allowAllCommandsUpdating) {
+    if (connected && typeof binding.allow_all_commands === 'boolean') {
+      updateAllowAllCommandsControls(true, binding);
+    } else {
+      const offlineAllowAllCommands = typeof (res && res.stored_allow_all_commands) === 'boolean'
+        ? res.stored_allow_all_commands
+        : storedAllowAllCommands;
+      updateAllowAllCommandsControls(connected, {}, offlineAllowAllCommands);
     }
   }
   if (!autoVersionUpdating && typeof updateAutoVersionControls === 'function') {

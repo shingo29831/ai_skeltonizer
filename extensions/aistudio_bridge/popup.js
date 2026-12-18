@@ -4,6 +4,8 @@ const OPEN_NEW_TAB_STORAGE_KEY = "aiskel_verify_open_new_tab";
 const OPEN_NEW_TAB_DIRTY_KEY = "aiskel_verify_open_new_tab_dirty";
 const ALLOW_REORGANIZE_STORAGE_KEY = "aiskel_allow_reorganize";
 const ALLOW_REORGANIZE_DIRTY_KEY = "aiskel_allow_reorganize_dirty";
+const ALLOW_ALL_COMMANDS_STORAGE_KEY = "aiskel_allow_all_commands";
+const ALLOW_ALL_COMMANDS_DIRTY_KEY = "aiskel_allow_all_commands_dirty";
 const APP_MODE_STORAGE_KEY = "aiskel_app_mode";
 const APP_MODE_DIRTY_KEY = "aiskel_app_mode_dirty";
 const DEFAULT_APP_MODE = "coding";
@@ -44,6 +46,8 @@ const openNewTabCheckbox = document.getElementById('open-new-tab-checkbox');
 const openNewTabStatus = document.getElementById('open-new-tab-status');
 const allowReorganizeCheckbox = document.getElementById('allow-reorganize-checkbox');
 const allowReorganizeStatus = document.getElementById('allow-reorganize-status');
+const allowAllCommandsCheckbox = document.getElementById('allow-all-commands-checkbox');
+const allowAllCommandsStatus = document.getElementById('allow-all-commands-status');
 const autoVersionEnabledCheckbox = document.getElementById('auto-version-enabled-checkbox');
 const autoVersionCurrentLabel = document.getElementById('auto-version-current-label');
 const autoVersionStatus = document.getElementById('auto-version-status');
@@ -69,6 +73,8 @@ let currentOpenNewTab = true;
 let openNewTabUpdating = false;
 let currentAllowReorganize = false;
 let allowReorganizeUpdating = false;
+let currentAllowAllCommands = false;
+let allowAllCommandsUpdating = false;
 let currentAutoVersionEnabled = Boolean(DEFAULT_AUTO_VERSION_ENABLED);
 let currentAutoVersionPath = String(DEFAULT_VERSION_FILE_PATH || '.aiskel/version.txt');
 let defaultAutoVersionPath = String(DEFAULT_VERSION_FILE_PATH || '.aiskel/version.txt');
@@ -443,6 +449,57 @@ function writeStoredAllowReorganize(value, dirty) {
       payload[ALLOW_REORGANIZE_STORAGE_KEY] = Boolean(value);
       if (typeof dirty === 'boolean') {
         payload[ALLOW_REORGANIZE_DIRTY_KEY] = dirty;
+      }
+      chrome.storage.local.set(payload, () => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError));
+      });
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+function readStoredAllowAllCommandsState() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve({ hasStored: false, value: false, dirty: false });
+        return;
+      }
+      chrome.storage.local.get([ALLOW_ALL_COMMANDS_STORAGE_KEY, ALLOW_ALL_COMMANDS_DIRTY_KEY], (items) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve({ hasStored: false, value: false, dirty: false });
+          return;
+        }
+        const val = items && items[ALLOW_ALL_COMMANDS_STORAGE_KEY];
+        const hasStored = typeof val === 'boolean';
+        resolve({
+          hasStored,
+          value: hasStored ? val : false,
+          dirty: Boolean(items && items[ALLOW_ALL_COMMANDS_DIRTY_KEY]),
+        });
+      });
+    } catch (_err) {
+      resolve({ hasStored: false, value: false, dirty: false });
+    }
+  });
+}
+
+function readStoredAllowAllCommands() {
+  return readStoredAllowAllCommandsState().then((state) => (state.hasStored ? state.value : undefined));
+}
+
+function writeStoredAllowAllCommands(value, dirty) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+        resolve(false);
+        return;
+      }
+      const payload = {};
+      payload[ALLOW_ALL_COMMANDS_STORAGE_KEY] = Boolean(value);
+      if (typeof dirty === 'boolean') {
+        payload[ALLOW_ALL_COMMANDS_DIRTY_KEY] = dirty;
       }
       chrome.storage.local.set(payload, () => {
         resolve(!(chrome.runtime && chrome.runtime.lastError));
@@ -1265,6 +1322,62 @@ async function submitAllowReorganize(nextChecked) {
   await refresh({ preserveError: hadError });
 }
 
+function updateAllowAllCommandsControls(connected, binding, storedVal) {
+  if (!allowAllCommandsCheckbox || !allowAllCommandsStatus) return;
+  popupConnected = Boolean(connected);
+  if (connected && binding && typeof binding.allow_all_commands === 'boolean') {
+    currentAllowAllCommands = binding.allow_all_commands;
+  } else if (typeof storedVal === 'boolean') {
+    currentAllowAllCommands = storedVal;
+  }
+  if (!allowAllCommandsUpdating) {
+    allowAllCommandsCheckbox.checked = Boolean(currentAllowAllCommands);
+  }
+  allowAllCommandsCheckbox.disabled = allowAllCommandsUpdating;
+  if (allowAllCommandsUpdating) {
+    allowAllCommandsStatus.textContent = '更新中...';
+  } else if (!connected) {
+    allowAllCommandsStatus.textContent = currentAllowAllCommands ? '許可 (未接続)' : '確認 (未接続)';
+  } else {
+    allowAllCommandsStatus.textContent = currentAllowAllCommands ? '許可' : '確認';
+  }
+}
+
+async function submitAllowAllCommands(nextChecked) {
+  if (allowAllCommandsUpdating) return;
+  allowAllCommandsUpdating = true;
+  // 先行refresh結果による切替直後のUI上書きを防止
+  ++refreshSeq;
+  const nextValue = Boolean(nextChecked);
+  const prevValue = currentAllowAllCommands;
+  currentAllowAllCommands = nextValue;
+  updateAllowAllCommandsControls(popupConnected, { allow_all_commands: nextValue });
+  const res = await sendRuntimeMessage({
+    type: 'AISKEL_SET_ALLOW_ALL_COMMANDS',
+    allow_all_commands: nextValue,
+  });
+  allowAllCommandsUpdating = false;
+  let hadError = false;
+  if (res && res.connected) {
+    const confirmed = (res.data && typeof res.data.allow_all_commands === 'boolean')
+      ? res.data.allow_all_commands
+      : nextValue;
+    currentAllowAllCommands = confirmed;
+    updateAllowAllCommandsControls(true, Object.assign({}, res.data || {}, { allow_all_commands: confirmed }));
+  } else if (res && res.reachable && !res.connected) {
+    hadError = true;
+    const restoredVal = await readStoredAllowAllCommands();
+    const rollbackVal = typeof restoredVal === 'boolean' ? restoredVal : prevValue;
+    currentAllowAllCommands = rollbackVal;
+    updateAllowAllCommandsControls(false, {}, rollbackVal);
+    errorBox.hidden = false;
+    errorBox.textContent = (res && res.error) ? String(res.error) : '任意コマンド実行許可の更新に失敗しました';
+  } else {
+    updateAllowAllCommandsControls(false, {}, nextValue);
+  }
+  await refresh({ preserveError: hadError });
+}
+
 function updateAppModeControls(connected, modeSource, storedMode) {
   popupConnected = Boolean(connected);
   const src = modeSource && typeof modeSource === 'object' ? modeSource : {};
@@ -1531,6 +1644,7 @@ async function refresh(options) {
   refreshBtn.disabled = true;
   const storedOpenNewTab = await readStoredOpenNewTab();
   const storedAllowReorg = await readStoredAllowReorganize();
+  const storedAllowAllCommands = await readStoredAllowAllCommands();
   const initialStoredAppModeState = await readStoredAppModeState();
   const initialStoredAppMode = initialStoredAppModeState.hasStored ? initialStoredAppModeState.value : undefined;
   const initialStoredAutoVersionState = await readStoredAutoVersionState();
@@ -1550,6 +1664,9 @@ async function refresh(options) {
   }
   if (!popupConnected && mySeq === refreshSeq && typeof storedAllowReorg === 'boolean' && !allowReorganizeUpdating) {
     updateAllowReorganizeControls(popupConnected, {}, storedAllowReorg);
+  }
+  if (!popupConnected && mySeq === refreshSeq && typeof storedAllowAllCommands === 'boolean' && !allowAllCommandsUpdating) {
+    updateAllowAllCommandsControls(popupConnected, {}, storedAllowAllCommands);
   }
   if (!popupConnected && mySeq === refreshSeq && initialStoredAppMode && !appModeUpdating) {
     updateAppModeControls(popupConnected, {}, initialStoredAppMode);
@@ -1621,6 +1738,16 @@ async function refresh(options) {
         ? res.stored_allow_reorganize
         : storedAllowReorg;
       updateAllowReorganizeControls(false, {}, offlineAllowReorg);
+    }
+  }
+  if (!allowAllCommandsUpdating) {
+    if (connected && typeof binding.allow_all_commands === 'boolean') {
+      updateAllowAllCommandsControls(true, binding);
+    } else {
+      const offlineAllowAllCommands = typeof (res && res.stored_allow_all_commands) === 'boolean'
+        ? res.stored_allow_all_commands
+        : storedAllowAllCommands;
+      updateAllowAllCommandsControls(connected, {}, offlineAllowAllCommands);
     }
   }
   if (!autoVersionUpdating && typeof updateAutoVersionControls === 'function') {
@@ -2206,6 +2333,9 @@ if (openNewTabCheckbox) {
   openNewTabCheckbox.addEventListener('change', () => submitOpenNewTab(openNewTabCheckbox.checked));
 }
 allowReorganizeCheckbox.addEventListener('change', () => submitAllowReorganize(allowReorganizeCheckbox.checked));
+if (allowAllCommandsCheckbox) {
+  allowAllCommandsCheckbox.addEventListener('change', () => submitAllowAllCommands(allowAllCommandsCheckbox.checked));
+}
 if (modePrevBtn) modePrevBtn.addEventListener('click', () => submitAppModeCycle(-1));
 if (modeNextBtn) modeNextBtn.addEventListener('click', () => submitAppModeCycle(1));
 maxTabsInput.addEventListener('keydown', (ev) => {
@@ -2275,6 +2405,9 @@ try {
       }
       if (typeof msg.binding.allow_reorganize === 'boolean' && !allowReorganizeUpdating) {
         updateAllowReorganizeControls(true, msg.binding);
+      }
+      if (typeof msg.binding.allow_all_commands === 'boolean' && !allowAllCommandsUpdating) {
+        updateAllowAllCommandsControls(true, msg.binding);
       }
       if ((msg.binding.current_mode || msg.binding.mode) && !appModeUpdating) {
         updateAppModeControls(true, msg.binding);
@@ -2350,6 +2483,12 @@ try {
         const nextVal = changes[ALLOW_REORGANIZE_STORAGE_KEY].newValue;
         if (typeof nextVal === 'boolean' && !allowReorganizeUpdating) {
           updateAllowReorganizeControls(popupConnected, {}, nextVal);
+        }
+      }
+      if (changes[ALLOW_ALL_COMMANDS_STORAGE_KEY]) {
+        const nextVal = changes[ALLOW_ALL_COMMANDS_STORAGE_KEY].newValue;
+        if (typeof nextVal === 'boolean' && !allowAllCommandsUpdating) {
+          updateAllowAllCommandsControls(popupConnected, {}, nextVal);
         }
       }
       if (changes[APP_MODE_STORAGE_KEY]) {
