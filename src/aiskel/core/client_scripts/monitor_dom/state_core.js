@@ -87,14 +87,40 @@
     return true;
   }
 
-  function isRunButtonDisabled(runButton) {
-    if (!runButton || !isElementVisible(runButton)) return true;
-    if (runButton.disabled || runButton.hasAttribute('disabled') || runButton.getAttribute('aria-disabled') === 'true') {
+  function isButtonNodeDisabled(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.disabled || (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled'))) {
       return true;
     }
-    const innerBtn = runButton.querySelector('button');
-    if (innerBtn && (innerBtn.disabled || innerBtn.hasAttribute('disabled') || innerBtn.getAttribute('aria-disabled') === 'true')) {
+    const ariaDisabled = typeof el.getAttribute === 'function'
+      ? (el.getAttribute('aria-disabled') || '').trim().toLowerCase()
+      : '';
+    if (ariaDisabled === 'true') return true;
+    if (el.classList && (el.classList.contains('mat-mdc-button-disabled') || el.classList.contains('ms-button-disabled'))) {
+      return ariaDisabled !== 'false';
+    }
+    return false;
+  }
+
+  function isRunButtonDisabled(runButton) {
+    if (!runButton || !isElementVisible(runButton)) return true;
+    if (isButtonNodeDisabled(runButton)) {
       return true;
+    }
+    // 複数ボタンを持つms-run-buttonでも送信ボタン本体の有効状態を評価する
+    const innerBtn = typeof findSubmitButtonInRunHost === 'function'
+      ? findSubmitButtonInRunHost(runButton)
+      : (typeof runButton.querySelector === 'function' ? runButton.querySelector('button, [role="button"]') : null);
+    if (innerBtn && innerBtn !== runButton) {
+      return !isElementVisible(innerBtn) || isButtonNodeDisabled(innerBtn);
+    }
+    // ホスト内にbutton要素があるのに可視ボタンが無い状態を有効と誤判定しない
+    const isSelfButton = Boolean(runButton.matches && runButton.matches('button, [role="button"]'));
+    if (!isSelfButton && typeof runButton.querySelector === 'function') {
+      const anyInnerBtn = runButton.querySelector('button, [role="button"]');
+      if (anyInnerBtn && (!isElementVisible(anyInnerBtn) || isButtonNodeDisabled(anyInnerBtn))) {
+        return true;
+      }
     }
     return false;
   }
@@ -140,6 +166,48 @@
     return Boolean(loc && loc.isNewChat);
   }
 
+  const MS_USER_TURN_SELECTOR = '.user-turn, .user-prompt-container, ms-prompt-chunk.user-prompt, [data-turn-role="User"]';
+  const MS_MODEL_TURN_SELECTOR = '.agent-turn, .model-turn, .model-prompt-container, [data-turn-role="Model"]';
+  const MS_ANY_TURN_SELECTOR = MS_USER_TURN_SELECTOR + ', ' + MS_MODEL_TURN_SELECTOR;
+
+  function isMsUserTurnElement(turn) {
+    if (!turn || turn.nodeType !== 1) return false;
+    if (typeof turn.matches === 'function' && turn.matches(MS_USER_TURN_SELECTOR)) {
+      return true;
+    }
+    return Boolean(typeof turn.querySelector === 'function' && turn.querySelector(MS_USER_TURN_SELECTOR));
+  }
+
+  function isMsModelTurnElement(turn) {
+    if (!turn || turn.nodeType !== 1) return false;
+    if (typeof turn.matches === 'function' && turn.matches(MS_MODEL_TURN_SELECTOR)) {
+      return true;
+    }
+    return Boolean(typeof turn.querySelector === 'function' && turn.querySelector(MS_MODEL_TURN_SELECTOR));
+  }
+
+  function collectMsChatTurnNodes() {
+    const msTurns = Array.from(document.querySelectorAll('ms-chat-turn')).filter(
+      (el) => !el.closest('[data-aiskel-ui="true"]') && !(el.parentElement && el.parentElement.closest('ms-chat-turn'))
+    );
+    if (msTurns.length) return msTurns;
+    return Array.from(
+      document.querySelectorAll(
+        'ms-chat-session [data-turn-role="User"], ms-chat-session [data-turn-role="Model"], ' +
+        'ms-chat-session .user-turn, ms-chat-session .agent-turn, ms-chat-session .model-turn, ' +
+        '.chat-turn-exchange [data-turn-role="User"], .chat-turn-exchange [data-turn-role="Model"], ' +
+        '.chat-turn-exchange .user-turn, .chat-turn-exchange .agent-turn, .chat-turn-exchange .model-turn, ' +
+        '.chat-turn-exchange .user-prompt-container, .chat-turn-exchange .model-prompt-container, ' +
+        '.chat-session-content .user-turn, .chat-session-content .agent-turn, .chat-session-content .model-turn, ' +
+        '.chat-session-content .user-prompt-container, .chat-session-content .model-prompt-container'
+      )
+    ).filter(
+      (el) =>
+        !el.closest('[data-aiskel-ui="true"]') &&
+        !(el.parentElement && el.parentElement.closest(MS_ANY_TURN_SELECTOR))
+    );
+  }
+
   function isChatConversationEmpty() {
     // 既存スレッドのSPA履歴描画完了前に空チャットと誤判定するのを防ぐためURLパスも検証
     if (!isNewChatUrl(window.location.href)) return false;
@@ -148,13 +216,32 @@
     for (const loader of loaders) {
       if (isElementVisible(loader)) return false;
     }
-    const allTurns = document.querySelectorAll('ms-chat-turn');
+    const allTurns = collectMsChatTurnNodes();
     for (const turn of allTurns) {
-      if (turn.querySelector('[data-turn-role="User"], [data-turn-role="Model"]')) {
+      if (isMsUserTurnElement(turn) || isMsModelTurnElement(turn)) {
         return false;
       }
       if ((turn.textContent || '').trim()) {
         return false;
+      }
+    }
+    const exchanges = document.querySelectorAll('ms-chat-session .chat-turn-exchange, .chat-session-content .chat-turn-exchange, .chat-turn-exchange');
+    for (const ex of exchanges) {
+      if (ex.closest('[data-aiskel-ui="true"]')) continue;
+      if (
+        ex.querySelector('ms-chat-turn, ' + MS_ANY_TURN_SELECTOR) ||
+        (ex.textContent || '').trim()
+      ) {
+        return false;
+      }
+    }
+    const msSessionRoots = document.querySelectorAll('ms-chat-session .chat-session-content, ms-chat-session');
+    for (const msSessionRoot of msSessionRoots) {
+      if (msSessionRoot.closest('[data-aiskel-ui="true"]')) continue;
+      const sessionSpinners = msSessionRoot.querySelectorAll('mat-spinner, mat-progress-spinner, [role="progressbar"]');
+      for (const sp of sessionSpinners) {
+        if (sp.closest('ms-prompt-box, ms-prompt-input-wrapper, footer, [data-aiskel-ui="true"]')) continue;
+        if (isElementVisible(sp)) return false;
       }
     }
     const geminiRoot = getGeminiChatHistoryRoot();
@@ -176,6 +263,7 @@
   }
 
   const STOP_BUTTON_LABEL_RE = /(?:^|\b)(?:stop|cancel|abort|interrupt)(?:\b|$)|停止|中止|中断|キャンセル/i;
+  const RUN_BUTTON_LABEL_RE = /(?:^|\b)(?:run|send|submit)(?:\b|$)|送信|実行/i;
 
   function isSvgStopOrSpinnerIcon(svgEl, allowRectStop = true) {
     if (!svgEl || !isElementVisible(svgEl)) return false;
@@ -234,14 +322,26 @@
     for (const node of progressNodes) {
       if (isElementVisible(node)) return true;
     }
+    let hasVisibleRunLabelEl = false;
+    const runLabelEls = host.querySelectorAll('.run-button-label');
+    for (const el of runLabelEls) {
+      if (!isElementVisible(el)) continue;
+      const txt = (el.textContent || '').trim();
+      if (!txt) continue;
+      if (STOP_BUTTON_LABEL_RE.test(txt)) return true;
+      // 経過秒数や進行中ラベルで<rect>停止SVG検知を誤抑止しないようRun/送信語に限定
+      if (RUN_BUTTON_LABEL_RE.test(txt)) {
+        hasVisibleRunLabelEl = true;
+      }
+    }
     if (runBtn && isElementVisible(runBtn)) {
       const btnText = (runBtn.textContent || '').trim();
       if (btnText && STOP_BUTTON_LABEL_RE.test(btnText)) return true;
     }
     // Run/送信ラベルが明示されている場合、ショートカット枠線等の<rect>SVGによるStop誤認のみ抑止しスピナーは維持
-    const explicitRunLabel = targets.some((el) => {
+    const explicitRunLabel = hasVisibleRunLabelEl || targets.some((el) => {
       const lbl = [el.getAttribute('aria-label') || '', el.getAttribute('title') || '', el.textContent || ''].join(' ');
-      return /(?:^|\b)(?:run|send|submit)(?:\b|$)|送信|実行/i.test(lbl);
+      return RUN_BUTTON_LABEL_RE.test(lbl);
     });
     const svgs = host.querySelectorAll('svg');
     for (const svg of svgs) {
@@ -257,13 +357,13 @@
   }
 
   function getTurnContext() {
-    const msTurns = Array.from(document.querySelectorAll('ms-chat-turn'));
+    const msTurns = collectMsChatTurnNodes();
     if (msTurns.length) {
       let userTurnCount = 0;
       let lastUserIndex = -1;
       const userTurns = [];
       for (let i = 0; i < msTurns.length; i += 1) {
-        if (msTurns[i].querySelector('[data-turn-role="User"]')) {
+        if (isMsUserTurnElement(msTurns[i])) {
           userTurnCount += 1;
           lastUserIndex = i;
           userTurns.push(msTurns[i]);
@@ -272,7 +372,7 @@
       const modelTurns = [];
       const modelIndices = [];
       for (let i = lastUserIndex + 1; i < msTurns.length; i += 1) {
-        if (msTurns[i].querySelector('[data-turn-role="Model"]')) {
+        if (isMsModelTurnElement(msTurns[i])) {
           modelTurns.push(msTurns[i]);
           modelIndices.push(i);
         }
@@ -308,7 +408,9 @@
     const runHosts = document.querySelectorAll('ms-run-button');
     for (const host of runHosts) {
       if (!isElementVisible(host)) continue;
-      const innerBtn = host.querySelector('button, [role="button"]');
+      const innerBtn = typeof findSubmitButtonInRunHost === 'function'
+        ? findSubmitButtonInRunHost(host)
+        : host.querySelector('button, [role="button"]');
       if (hasRunButtonStopSignal(innerBtn || host, host)) {
         return true;
       }
@@ -316,7 +418,9 @@
     // 思考フェーズから本応答への遷移途切れで早期確定しないよう進行中思考・プログレスも継続扱い
     const ctx = getTurnContext();
     for (const turn of ctx.modelTurns) {
-      if (!turn.matches || !turn.matches('ms-chat-turn')) continue;
+      if (!turn || turn.nodeType !== 1) continue;
+      if (turn.matches && turn.matches('model-response')) continue;
+      if (!((turn.matches && turn.matches('ms-chat-turn')) || isMsModelTurnElement(turn))) continue;
       const thinkingNodes = turn.querySelectorAll(
         '.thinking-progress-icon.in-progress, ms-chat-loading-indicator, mat-spinner, mat-progress-spinner, [role="progressbar"], [data-streaming="true"]'
       );

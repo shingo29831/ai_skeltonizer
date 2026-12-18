@@ -1,4 +1,4 @@
-  const COMPOSER_EXCLUDED_SELECTOR = 'ms-chat-turn, ms-system-instructions, ms-run-settings, ms-prompt-options, ms-model-selector, ms-header, ms-toolbar, user-query, model-response, bard-sidenav, header, nav, aside, [role="dialog"], [role="toolbar"], [data-aiskel-ui="true"]';
+  const COMPOSER_EXCLUDED_SELECTOR = 'ms-chat-turn, .chat-turn-exchange, .user-prompt-container, .model-prompt-container, ms-system-instructions, ms-run-settings, ms-prompt-options, ms-model-selector, ms-header, ms-toolbar, user-query, model-response, bard-sidenav, header, nav, aside, [role="dialog"], [role="toolbar"], [data-aiskel-ui="true"]';
 
   function isNonMenuActionButton(btn) {
     if (!btn || btn.nodeType !== 1) return false;
@@ -59,6 +59,9 @@
 
   function findSubmitButtonInRunHost(runHost, eventTarget) {
     if (!runHost || runHost.nodeType !== 1) return null;
+    if (runHost.matches && runHost.matches('button, [role="button"]')) {
+      return runHost;
+    }
     const targetEl = eventTarget && eventTarget.nodeType === 3 ? eventTarget.parentElement : eventTarget;
     if (targetEl && typeof targetEl.closest === 'function') {
       const clickedBtn = targetEl.closest('button, [role="button"]');
@@ -66,9 +69,17 @@
         return clickedBtn;
       }
     }
+    const runLabels = runHost.querySelectorAll('.run-button-label');
+    for (const lbl of runLabels) {
+      const labelBtn = lbl.closest && lbl.closest('button, [role="button"]');
+      if (labelBtn && runHost.contains(labelBtn) && isElementVisible(labelBtn) && isNonMenuActionButton(labelBtn)) {
+        return labelBtn;
+      }
+    }
     // querySelectorAllのDOM出現順でaria-haspopupメニューボタンを誤選択しないよう段階探索
     const prioritySelectors = [
       'button.ctrl-enter-submits, button.cmd-enter-submits, button.meta-enter-submits',
+      'button[ms-button].ms-button-primary:not([aria-haspopup]), button[ms-button].ms-button-primary[aria-haspopup="false"], button.ms-button-primary:not([aria-haspopup]), button.ms-button-primary[aria-haspopup="false"]',
       'button:not([aria-haspopup]), [role="button"]:not([aria-haspopup])',
       'button[aria-haspopup="false"], [role="button"][aria-haspopup="false"]',
       'button, [role="button"]',
@@ -83,16 +94,58 @@
   }
 
   function findPromptRunButton() {
-    const selectors = [
+    const pickFirstVisibleActionButton = (selectorList) => {
+      for (const sel of selectorList) {
+        const buttons = document.querySelectorAll(sel);
+        let fallbackBtn = null;
+        for (const btn of buttons) {
+          if (btn.closest(COMPOSER_EXCLUDED_SELECTOR) || !isElementVisible(btn) || isGeminiMicActionButton(btn)) continue;
+          if (isNonMenuActionButton(btn)) {
+            return btn;
+          }
+          if (!fallbackBtn) fallbackBtn = btn;
+        }
+        if (fallbackBtn) return fallbackBtn;
+      }
+      return null;
+    };
+    const highPrioritySelectors = [
       'ms-prompt-renderer ms-chunk-editor footer ms-prompt-box ms-run-button button.ctrl-enter-submits, ms-prompt-renderer ms-chunk-editor footer ms-prompt-box ms-run-button button.cmd-enter-submits, ms-prompt-renderer ms-chunk-editor footer ms-prompt-box ms-run-button button.meta-enter-submits',
       'ms-prompt-box ms-run-button.composer-send-button button.ctrl-enter-submits, ms-prompt-box ms-run-button.composer-send-button button.cmd-enter-submits, ms-prompt-box ms-run-button.composer-send-button button.meta-enter-submits',
       'ms-run-button.composer-send-button button.ctrl-enter-submits, ms-run-button.composer-send-button button.cmd-enter-submits, ms-run-button.composer-send-button button.meta-enter-submits',
       'ms-run-button button.ctrl-enter-submits, ms-run-button button.cmd-enter-submits, ms-run-button button.meta-enter-submits',
+      'ms-prompt-box button.ctrl-enter-submits, ms-prompt-box button.cmd-enter-submits, ms-prompt-box button.meta-enter-submits',
+    ];
+    const highPriorityHit = pickFirstVisibleActionButton(highPrioritySelectors);
+    if (highPriorityHit) return highPriorityHit;
+    // aria-label/type=submitを持たない最新AI StudioのRunボタンを優先度順に子ラベルから特定する
+    const runLabelSelectors = [
+      'ms-prompt-box ms-run-button.composer-send-button .run-button-label',
+      'ms-run-button.composer-send-button .run-button-label',
+      'ms-prompt-box ms-run-button .run-button-label',
+      'ms-prompt-box .composer-send-button .run-button-label',
+      'ms-prompt-box .run-button-label',
+      'ms-run-button .run-button-label',
+    ];
+    for (const labelSel of runLabelSelectors) {
+      const runLabels = document.querySelectorAll(labelSel);
+      for (const lbl of runLabels) {
+        const btn = lbl.closest && lbl.closest('button, [role="button"]');
+        if (!btn || btn.closest(COMPOSER_EXCLUDED_SELECTOR) || !isElementVisible(btn) || isGeminiMicActionButton(btn) || !isNonMenuActionButton(btn)) continue;
+        return btn;
+      }
+    }
+    const selectors = [
+      'ms-prompt-box ms-run-button.composer-send-button button[ms-button].ms-button-primary, ms-prompt-box ms-run-button.composer-send-button button.ms-button-primary',
+      'ms-run-button.composer-send-button button[ms-button].ms-button-primary, ms-run-button.composer-send-button button.ms-button-primary',
+      'ms-prompt-box ms-run-button.composer-send-button button, ms-prompt-box ms-run-button.composer-send-button [role="button"]',
+      'ms-run-button.composer-send-button button, ms-run-button.composer-send-button [role="button"]',
       'ms-prompt-renderer ms-chunk-editor footer ms-prompt-box ms-run-button button, ms-prompt-renderer ms-chunk-editor footer ms-prompt-box ms-run-button [role="button"]',
       'ms-prompt-renderer ms-chunk-editor footer ms-run-button button, ms-prompt-renderer ms-chunk-editor footer ms-run-button [role="button"]',
       'ms-prompt-renderer ms-prompt-box ms-run-button button, ms-prompt-renderer ms-prompt-box ms-run-button [role="button"]',
       'ms-prompt-input-wrapper ms-run-button button, ms-prompt-input-wrapper ms-run-button [role="button"]',
       'ms-prompt-box ms-run-button button, ms-prompt-box ms-run-button [role="button"]',
+      'ms-prompt-box .composer-send-button button, ms-prompt-box .composer-send-button [role="button"]',
       'ms-prompt-renderer ms-run-button button, ms-chunk-editor ms-run-button button, ms-run-button button, ms-run-button [role="button"]',
       'ms-prompt-box button[type="submit"], ms-prompt-input-wrapper button[type="submit"], ms-chunk-editor button[type="submit"]',
       'input-area-v2 .send-button-container button.send-button',
@@ -107,18 +160,8 @@
       'button.send-button',
       'input-area-v2 button[aria-label*="プロンプトを送信"], input-area-v2 button[aria-label*="送信"], input-area-v2 button[aria-label*="Send message" i], input-area-v2 button[aria-label*="Send prompt" i], input-area-v2 button[aria-label="Send" i], input-container button[aria-label*="プロンプトを送信"], input-container button[aria-label*="送信"], input-container button[aria-label*="Send message" i], input-container button[aria-label*="Send prompt" i], input-container button[aria-label="Send" i], .input-area-container button[aria-label*="プロンプトを送信"], .input-area-container button[aria-label*="送信"], .input-area-container button[aria-label*="Send message" i], .input-area-container button[aria-label*="Send prompt" i], .input-area-container button[aria-label="Send" i]',
     ];
-    for (const sel of selectors) {
-      const buttons = document.querySelectorAll(sel);
-      let fallbackBtn = null;
-      for (const btn of buttons) {
-        if (btn.closest(COMPOSER_EXCLUDED_SELECTOR) || !isElementVisible(btn) || isGeminiMicActionButton(btn)) continue;
-        if (isNonMenuActionButton(btn)) {
-          return btn;
-        }
-        if (!fallbackBtn) fallbackBtn = btn;
-      }
-      if (fallbackBtn) return fallbackBtn;
-    }
+    const matched = pickFirstVisibleActionButton(selectors);
+    if (matched) return matched;
     const isIconVisible = (icon, hostBtn) => (
       typeof isIconElementVisible === 'function' ? isIconElementVisible(icon, hostBtn) : isElementVisible(icon)
     );
@@ -296,6 +339,8 @@
     // DOM出現順で親ラッパーのrole="textbox"より内側.ql-editorを優先するため段階探索
     const preferredSelectors = [
       'textarea[formcontrolname="promptText"]',
+      '.textarea-row .text-wrapper textarea, .textarea-row textarea',
+      'textarea.cdk-textarea-autosize',
       'rich-textarea .ql-editor[contenteditable="true"]:not(.ql-clipboard), rich-textarea .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard), rich-textarea .ql-editor[role="textbox"]:not([contenteditable="false"]):not(.ql-clipboard)',
       '.ql-editor[contenteditable="true"]:not(.ql-clipboard), .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard), .ql-editor[role="textbox"]:not([contenteditable="false"]):not(.ql-clipboard)',
       'rich-textarea [contenteditable="true"]:not(.ql-clipboard), rich-textarea [contenteditable]:not([contenteditable="false"]):not(.ql-clipboard), rich-textarea [role="textbox"]:not([contenteditable="false"]):not(.ql-clipboard)',
@@ -368,7 +413,7 @@
       }
     }
     const preferredFallbacks = document.querySelectorAll(
-      'textarea[formcontrolname="promptText"], rich-textarea .ql-editor[contenteditable="true"]:not(.ql-clipboard), rich-textarea .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard), rich-textarea .ql-editor[role="textbox"]:not([contenteditable="false"]):not(.ql-clipboard), .ql-editor[contenteditable="true"]:not(.ql-clipboard), .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)'
+      'textarea[formcontrolname="promptText"], ms-prompt-box .textarea-row .text-wrapper textarea, ms-prompt-box textarea, rich-textarea .ql-editor[contenteditable="true"]:not(.ql-clipboard), rich-textarea .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard), rich-textarea .ql-editor[role="textbox"]:not([contenteditable="false"]):not(.ql-clipboard), .ql-editor[contenteditable="true"]:not(.ql-clipboard), .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)'
     );
     for (const el of preferredFallbacks) {
       if (isComposerInputCandidate(el)) return el;

@@ -101,6 +101,10 @@
         if (parentEditable) return parentEditable;
       }
     }
+    if (el.matches && el.matches('ms-autosize-textarea') && !el.isContentEditable) {
+      const innerTextarea = el.querySelector('textarea[formcontrolname="promptText"]') || el.querySelector('textarea');
+      if (innerTextarea) return innerTextarea;
+    }
     if (el.matches && el.matches('rich-textarea') && !el.isContentEditable) {
       const qlSelectors = [
         '.ql-editor[contenteditable="true"]:not(.ql-clipboard)',

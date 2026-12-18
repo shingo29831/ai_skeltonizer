@@ -51,7 +51,11 @@
     if (!turn) return null;
     const selectors = [
       '[data-turn-role="Model"] .turn-content',
+      '.model-prompt-container .turn-content',
+      '.agent-turn .turn-content, .model-turn .turn-content',
       '[data-turn-role="Model"]',
+      '.model-prompt-container',
+      '.agent-turn, .model-turn',
       'structured-content-container.model-response-text',
       'message-content',
       '.markdown.markdown-main-panel',
@@ -65,6 +69,14 @@
           return node;
         }
       }
+    }
+    if (
+      turn.matches &&
+      turn.matches('[data-turn-role="Model"], .model-prompt-container, .agent-turn, .model-turn') &&
+      !isInsideThoughtChunk(turn) &&
+      !turn.closest('.response-footer, [data-aiskel-ui="true"]')
+    ) {
+      return turn;
     }
     return null;
   }
@@ -328,7 +340,7 @@
     if (
       node.matches(
         'ms-thought-chunk, model-thoughts, .thoughts-container, ms-chat-loading-indicator, .thinking-progress-icon, [data-aiskel-ui="true"], ' +
-        'ms-code-block-header, .code-block-header, .code-block-decoration, .actions-container, ms-turn-actions, .turn-footer, ' +
+        'ms-code-block-header, .code-block-header, .code-block-decoration, .actions-container, ms-turn-actions, ms-chat-turn-options, .turn-header, .author-label, .turn-footer, ' +
         '.response-footer, .response-container-header, bard-avatar, tts-control, message-actions, .model-response-disclaimer, ' +
         'button, [role="button"], mat-icon, .material-symbols-outlined, svg, style, script, ' +
         '.katex-mathml, .sr-only, .visually-hidden, .cdk-visually-hidden'

@@ -20,8 +20,9 @@
       try { targetEl.focus(); } catch (_e2) {}
     }
     const isWindowUnfocused = typeof document.hasFocus === 'function' && !document.hasFocus();
+    const isTargetFocused = document.activeElement === targetEl;
     // 非フォーカス時にDOM貼り付けしてもフレームワーク側が活性化するようfocus/focusinを補完
-    if (isWindowUnfocused) {
+    if (isWindowUnfocused || !isTargetFocused) {
       try {
         targetEl.dispatchEvent(new FocusEvent('focus', { bubbles: false, composed: true }));
       } catch (_e) {}
@@ -38,9 +39,13 @@
       } else {
         targetEl.value = rawText;
       }
-      const evData = rawText.length <= 256 ? rawText : null;
+      if (targetEl.value !== rawText) {
+        targetEl.value = rawText;
+      }
+      const evInputType = rawText ? 'insertFromPaste' : 'deleteContentBackward';
+      const evData = rawText && rawText.length <= 256 ? rawText : null;
       try {
-        targetEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertFromPaste', data: evData }));
+        targetEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: evInputType, data: evData }));
       } catch (_e) {
         targetEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       }
