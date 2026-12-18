@@ -2,6 +2,38 @@
   const AUTO_RUN_NEW_TAB_AUTH_STABLE_MS = 800;
 __CHECKS_TARGET_GEMINI_JS__
 
+  function findFallbackAiStudioRunButton() {
+    const selectors = [
+      'ms-prompt-box ms-run-button.composer-send-button button',
+      'ms-prompt-box ms-run-button button',
+      'ms-run-button.composer-send-button button',
+      'ms-run-button button',
+      'ms-prompt-box ms-run-button.composer-send-button',
+      'ms-prompt-box ms-run-button',
+      'ms-run-button.composer-send-button',
+      'ms-run-button',
+    ];
+    for (const sel of selectors) {
+      const nodes = document.querySelectorAll(sel);
+      for (const node of nodes) {
+        if (!node || node.nodeType !== 1) continue;
+        if (node.closest && node.closest(AUTO_RUN_GEMINI_EXCLUDED_SELECTOR)) continue;
+        if (!isAutoRunElementVisible(node)) continue;
+        let candidate = node;
+        if (candidate.matches && !candidate.matches('button, [role="button"]')) {
+          const inner = typeof findSubmitButtonInRunHost === 'function'
+            ? findSubmitButtonInRunHost(candidate, null)
+            : (candidate.querySelector ? candidate.querySelector('button[type="submit"], button, [role="button"]') : null);
+          if (inner && isAutoRunElementVisible(inner)) candidate = inner;
+        }
+        if (candidate && isAutoRunElementVisible(candidate)) {
+          return candidate;
+        }
+      }
+    }
+    return null;
+  }
+
   function resolveAutoRunButtonTarget() {
     const isGemini = isGeminiAutoRunContext();
     let runBtn = typeof findPromptRunButton === 'function' ? findPromptRunButton() : null;
@@ -11,6 +43,16 @@ __CHECKS_TARGET_GEMINI_JS__
     }
     if (!runBtn && isGemini) {
       runBtn = findFallbackGeminiSendButton();
+    } else if (!runBtn && !isGemini) {
+      runBtn = findFallbackAiStudioRunButton();
+    }
+    if (runBtn && !isGemini && runBtn.matches && !runBtn.matches('button, [role="button"]')) {
+      const innerBtn = typeof findSubmitButtonInRunHost === 'function'
+        ? findSubmitButtonInRunHost(runBtn, null)
+        : (runBtn.querySelector ? runBtn.querySelector('button[type="submit"], button, [role="button"]') : null);
+      if (innerBtn && isAutoRunElementVisible(innerBtn)) {
+        runBtn = innerBtn;
+      }
     }
     if (runBtn && runBtn.closest) {
       const clickable = runBtn.closest('button, [role="button"]');
@@ -23,7 +65,7 @@ __CHECKS_TARGET_GEMINI_JS__
       }
     }
     const runHost = runBtn && typeof runBtn.closest === 'function'
-      ? (runBtn.closest('ms-run-button') || runBtn)
+      ? (runBtn.closest('ms-run-button, .composer-send-button') || runBtn)
       : runBtn;
     return { runBtn, runHost, isGemini };
   }
@@ -33,14 +75,29 @@ __CHECKS_TARGET_GEMINI_JS__
     if (typeof isRunButtonDisabled === 'function') {
       if (isRunButtonDisabled(runHost) || isRunButtonDisabled(runBtn)) return true;
     }
+    const ariaDisabled = runBtn.getAttribute
+      ? (runBtn.getAttribute('aria-disabled') || '').trim().toLowerCase()
+      : '';
+    if (runBtn.disabled || (runBtn.hasAttribute && runBtn.hasAttribute('disabled')) || ariaDisabled === 'true') {
+      return true;
+    }
+    // aria-disabled="false"明示時は装飾クラス残存による誤無効化を防止する
+    if (
+      runBtn.classList &&
+      (
+        runBtn.classList.contains('disabled') ||
+        runBtn.classList.contains('mat-mdc-button-disabled') ||
+        runBtn.classList.contains('ms-button-disabled')
+      ) &&
+      ariaDisabled !== 'false'
+    ) {
+      return true;
+    }
     const sendContainer = runBtn.closest ? runBtn.closest('.send-button-container') : null;
-    return Boolean(
-      runBtn.disabled ||
-      (runBtn.hasAttribute && runBtn.hasAttribute('disabled')) ||
-      (runBtn.getAttribute && runBtn.getAttribute('aria-disabled') === 'true') ||
-      (runBtn.classList && runBtn.classList.contains('disabled')) ||
-      (sendContainer && sendContainer.getAttribute && sendContainer.getAttribute('aria-disabled') === 'true')
-    );
+    const containerAriaDisabled = sendContainer && sendContainer.getAttribute
+      ? (sendContainer.getAttribute('aria-disabled') || '').trim().toLowerCase()
+      : '';
+    return containerAriaDisabled === 'true';
   }
 
   function hasAutoRunStopSignal(runBtn, runHost) {
@@ -75,9 +132,10 @@ __CHECKS_TARGET_GEMINI_JS__
   function isAutoRunReadinessReady(readiness, runBtn, runHost, isGemini) {
     if (!readiness) return true;
     if (isReadinessReadyToSubmit(readiness)) return true;
-    if (hasBlockingAuthOrInitReadiness(readiness)) return false;
-    if (readiness.composerReady === false) return false;
-    // readiness側がボタン未検出・無効判定でもフォールバック解決で送信可能ならクリック送信へ繋ぐ
+    if (hasBlockingAuthOrInitReadiness(readiness, { allowUnreadyComposer: true })) return false;
+    const hasUsableComposerNow = Boolean(findAutoRunPromptInputElement());
+    if (readiness.composerReady === false && !hasUsableComposerNow) return false;
+    // readiness側がボタンや入力欄を未検出でもフォールバック解決で送信可能ならクリック送信へ繋ぐ
     const reasons = Array.isArray(readiness.reasons) ? readiness.reasons : [];
     const buttonOnlyReasons = [
       'run_button_missing',
@@ -87,10 +145,13 @@ __CHECKS_TARGET_GEMINI_JS__
       'run_button_not_sendable',
       'send_button_not_sendable',
     ];
-    const onlyButtonReason = reasons.length > 0
-      ? reasons.every((r) => buttonOnlyReasons.includes(r))
+    const allowedReasons = hasUsableComposerNow
+      ? buttonOnlyReasons.concat(['composer_unready'])
+      : buttonOnlyReasons;
+    const onlyAllowedReason = reasons.length > 0
+      ? reasons.every((r) => allowedReasons.includes(r))
       : readiness.ready !== false;
-    return Boolean(onlyButtonReason && runBtn && runHost && isAutoRunButtonSendable(runBtn, runHost, isGemini));
+    return Boolean(onlyAllowedReason && runBtn && runHost && isAutoRunButtonSendable(runBtn, runHost, isGemini));
   }
 
   function normalizeAutoRunPromptInput(el) {
@@ -164,7 +225,11 @@ __CHECKS_TARGET_GEMINI_JS__
       'rich-textarea .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
       '.ql-editor[contenteditable="true"]:not(.ql-clipboard)',
       '.ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
+      'ms-prompt-box textarea[formcontrolname="promptText"]',
+      'ms-prompt-input-wrapper textarea[formcontrolname="promptText"]',
+      'textarea[formcontrolname="promptText"]',
       'ms-prompt-box textarea',
+      'ms-prompt-input-wrapper textarea',
       'textarea',
       '[contenteditable="true"][role="textbox"]:not(.ql-clipboard)',
       '[contenteditable]:not([contenteditable="false"])[role="textbox"]:not(.ql-clipboard)',

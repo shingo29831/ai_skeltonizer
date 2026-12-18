@@ -134,6 +134,13 @@
       if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
       return;
     }
+    if (isInferring() || hasRunStartedForContext(ctxSnapshot)) {
+      if (ctxSnapshot && ctxSnapshot.commandOk) clearErrorPanel();
+      return;
+    }
+    if (ctxSnapshot) {
+      ctxSnapshot.domShortcutFallbackAttempted = true;
+    }
     const inputEl = findAutoRunPromptInputElement();
     if (!inputEl) {
       rollbackFailedAutoRunCount(ctxSnapshot);
@@ -159,9 +166,17 @@
     }
     const navPlatform = (typeof navigator !== 'undefined' && ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent)) || '';
     const isMac = /mac/i.test(navPlatform);
-    const prefersCtrlOnMac = isMac &&
-      !document.querySelector('ms-run-button button.cmd-enter-submits, ms-run-button button.meta-enter-submits') &&
-      Boolean(document.querySelector('ms-run-button button.ctrl-enter-submits'));
+    const runBtnLabelEl = document.querySelector('ms-run-button .run-button-label, ms-run-button button');
+    const runBtnLabelText = runBtnLabelEl ? (runBtnLabelEl.textContent || '') : '';
+    const hasCmdSubmitHint = Boolean(
+      document.querySelector('ms-run-button button.cmd-enter-submits, ms-run-button button.meta-enter-submits') ||
+      /[⌘]|cmd/i.test(runBtnLabelText)
+    );
+    const hasCtrlSubmitHint = Boolean(
+      document.querySelector('ms-run-button button.ctrl-enter-submits') ||
+      /\bctrl\b/i.test(runBtnLabelText)
+    );
+    const prefersCtrlOnMac = isMac && !hasCmdSubmitHint && hasCtrlSubmitHint;
     const keyInit = {
       key: 'Enter',
       code: 'Enter',
@@ -199,6 +214,44 @@
         return;
       }
       if (!hasRunStartedForContext(ctxSnapshot)) {
+        const finalTarget = resolveAutoRunButtonTarget();
+        const finalSnap = getAutoRunPromptInputSnapshot(finalTarget.runBtn);
+        if (
+          !(ctxSnapshot && ctxSnapshot.postShortcutClickAttempted) &&
+          finalSnap &&
+          finalSnap.hasContent &&
+          !finalSnap.isAttachmentLoading &&
+          finalTarget.runBtn &&
+          finalTarget.runHost &&
+          isAutoRunButtonSendable(finalTarget.runBtn, finalTarget.runHost, finalTarget.isGemini)
+        ) {
+          if (ctxSnapshot) ctxSnapshot.postShortcutClickAttempted = true;
+          try {
+            if (typeof finalTarget.runBtn.click === 'function') {
+              finalTarget.runBtn.click();
+            }
+          } catch (_e) {}
+          osTriggerRunInFlight = true;
+          autoRunVerifyTimer = window.setTimeout(() => {
+            autoRunVerifyTimer = null;
+            osTriggerRunInFlight = false;
+            if (!isMonitoringActive() || !isAutoRunPostSubmitThreadIntact(ctxSnapshot)) {
+              if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
+              return;
+            }
+            if (!hasRunStartedForContext(ctxSnapshot)) {
+              rollbackFailedAutoRunCount(ctxSnapshot);
+              if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
+              reportBridgeError(
+                'aiskel 自動Run送信エラー',
+                reasonPrefix + '\nDOMショートカット送信後も推論開始を確認できませんでした（手動でRunを押してください）'
+              );
+            } else if (ctxSnapshot.commandOk) {
+              clearErrorPanel();
+            }
+          }, AUTO_RUN_VERIFY_DELAY_MS);
+          return;
+        }
         rollbackFailedAutoRunCount(ctxSnapshot);
         if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
         reportBridgeError(
@@ -261,6 +314,13 @@
     if ((typeof pendingCopyResponseSubmit === 'undefined' || !pendingCopyResponseSubmit) && typeof capturePendingCopyResponseOnSubmit === 'function') {
       capturePendingCopyResponseOnSubmit(true, ctxSnapshot);
     }
+    const inputElForFocus = typeof findAutoRunPromptInputElement === 'function'
+      ? findAutoRunPromptInputElement()
+      : null;
+    // OSネイティブキー送信が空振りしないよう入力欄へ事前にフォーカスを当てる
+    if (inputElForFocus && typeof inputElForFocus.focus === 'function') {
+      try { inputElForFocus.focus({ preventScroll: true }); } catch (_e) { try { inputElForFocus.focus(); } catch (_e2) {} }
+    }
     osTriggerRunInFlight = true;
     dispatchTriggerRun(
       {
@@ -273,8 +333,17 @@
           if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
           return;
         }
+        const canDomFallbackNow = Boolean(
+          !isGeminiAutoRunContext() &&
+          !(ctxSnapshot && ctxSnapshot.domShortcutFallbackAttempted) &&
+          ((document.hasFocus() && document.visibilityState === 'visible') || (ctxSnapshot && ctxSnapshot.allowBackgroundDomSubmit))
+        );
         if (!ok) {
           osTriggerRunInFlight = false;
+          if (canDomFallbackNow && !isInferring() && !hasRunStartedForContext(ctxSnapshot)) {
+            tryAiStudioDomShortcutFallback(ctxSnapshot, reasonPrefix + '\nOS Ctrl+Enterフォールバックも失敗: ' + (msg || '不明なエラー'));
+            return;
+          }
           rollbackFailedAutoRunCount(ctxSnapshot);
           if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
           reportBridgeError(
@@ -294,6 +363,15 @@
             return;
           }
           if (!hasRunStartedForContext(ctxSnapshot)) {
+            const canDomFallbackAfterVerify = Boolean(
+              !isGeminiAutoRunContext() &&
+              !(ctxSnapshot && ctxSnapshot.domShortcutFallbackAttempted) &&
+              ((document.hasFocus() && document.visibilityState === 'visible') || (ctxSnapshot && ctxSnapshot.allowBackgroundDomSubmit))
+            );
+            if (canDomFallbackAfterVerify) {
+              tryAiStudioDomShortcutFallback(ctxSnapshot, reasonPrefix + '\nOS Ctrl+Enter送信後に推論開始を検出できませんでした');
+              return;
+            }
             rollbackFailedAutoRunCount(ctxSnapshot);
             if (typeof clearPendingSubmit === 'function') clearPendingSubmit();
             reportBridgeError(
@@ -378,8 +456,22 @@
       const refreshed = resolveAutoRunButtonTarget();
       targetBtn = refreshed.runBtn;
     }
+    if (
+      targetBtn &&
+      targetBtn.nodeType === 1 &&
+      !isGemini &&
+      targetBtn.matches &&
+      !targetBtn.matches('button, [role="button"]')
+    ) {
+      const innerBtn = typeof findSubmitButtonInRunHost === 'function'
+        ? findSubmitButtonInRunHost(targetBtn, null)
+        : (targetBtn.querySelector ? targetBtn.querySelector('button[type="submit"], button, [role="button"]') : null);
+      if (innerBtn && isAutoRunElementVisible(innerBtn)) {
+        targetBtn = innerBtn;
+      }
+    }
     const runHost = targetBtn && typeof targetBtn.closest === 'function'
-      ? (targetBtn.closest('ms-run-button') || targetBtn)
+      ? (targetBtn.closest('ms-run-button, .composer-send-button') || targetBtn)
       : targetBtn;
     if (preClickReadiness && !isAutoRunReadinessReady(preClickReadiness, targetBtn, runHost, isGemini)) {
       ctxSnapshot.authReadyStableSince = 0;

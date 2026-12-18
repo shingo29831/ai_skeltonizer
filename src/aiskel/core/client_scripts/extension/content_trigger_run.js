@@ -47,9 +47,17 @@
         composed: true,
       };
       if (!isGemini) {
-        const prefersCtrlOnMac = isMac &&
-          !document.querySelector('ms-run-button button.cmd-enter-submits, ms-run-button button.meta-enter-submits') &&
-          Boolean(document.querySelector('ms-run-button button.ctrl-enter-submits'));
+        const runBtnLabelEl = document.querySelector('ms-run-button .run-button-label, ms-run-button button');
+        const runBtnLabelText = runBtnLabelEl ? (runBtnLabelEl.textContent || '') : '';
+        const hasCmdSubmitHint = Boolean(
+          document.querySelector('ms-run-button button.cmd-enter-submits, ms-run-button button.meta-enter-submits') ||
+          /[⌘]|cmd/i.test(runBtnLabelText)
+        );
+        const hasCtrlSubmitHint = Boolean(
+          document.querySelector('ms-run-button button.ctrl-enter-submits') ||
+          /\bctrl\b/i.test(runBtnLabelText)
+        );
+        const prefersCtrlOnMac = isMac && !hasCmdSubmitHint && hasCtrlSubmitHint;
         if (isMac && !prefersCtrlOnMac) keyInit.metaKey = true;
         else keyInit.ctrlKey = true;
       }
@@ -66,26 +74,89 @@
         if (onDone) onDone(false, errMsg);
         return;
       }
+      const hasTriggerSubmitStarted = () => {
+        const resolvedNow = typeof resolveAutoRunButtonTarget === 'function' ? resolveAutoRunButtonTarget() : null;
+        const runBtnNow = (resolvedNow && resolvedNow.runBtn) || (typeof findPromptRunButton === 'function' ? findPromptRunButton() : null);
+        const runHostNow = (resolvedNow && resolvedNow.runHost) || (
+          runBtnNow && runBtnNow.closest ? (runBtnNow.closest('ms-run-button, .composer-send-button') || runBtnNow) : runBtnNow
+        );
+        const stopSignal = Boolean(
+          (runBtnNow && runHostNow && typeof hasAutoRunStopSignal === 'function' && hasAutoRunStopSignal(runBtnNow, runHostNow)) ||
+          (runBtnNow && typeof hasRunButtonStopSignal === 'function' && hasRunButtonStopSignal(runBtnNow, runHostNow))
+        );
+        const inputEmptyNow = Boolean(
+          inputEl.isConnected && (
+            (typeof isPromptInputEmpty === 'function' && isPromptInputEmpty(inputEl)) ||
+            (typeof inputEl.value === 'string' && !inputEl.value.trim())
+          )
+        );
+        return Boolean(
+          (typeof isInferring === 'function' && isInferring()) ||
+          (isGemini && typeof hasGeminiComposerStopSignal === 'function' && hasGeminiComposerStopSignal()) ||
+          stopSignal ||
+          (typeof getTurnContext === 'function' && getTurnContext().userTurnCount > preUserTurnCount) ||
+          inputEmptyNow
+        );
+      };
       window.setTimeout(() => {
         if (!isMonitoringActive()) {
           if (onDone) onDone(false, 'タブが未紐づけのため送信を中止しました');
           return;
         }
-        const runBtnNow = typeof findPromptRunButton === 'function' ? findPromptRunButton() : null;
-        const started = Boolean(
-          (typeof isInferring === 'function' && isInferring()) ||
-          (isGemini && typeof hasGeminiComposerStopSignal === 'function' && hasGeminiComposerStopSignal()) ||
-          (runBtnNow && typeof hasRunButtonStopSignal === 'function' && hasRunButtonStopSignal(runBtnNow)) ||
-          (typeof getTurnContext === 'function' && getTurnContext().userTurnCount > preUserTurnCount) ||
-          (inputEl.isConnected && typeof isPromptInputEmpty === 'function' && isPromptInputEmpty(inputEl))
-        );
-        if (started) {
+        if (hasTriggerSubmitStarted()) {
           if (onDone) onDone(true, 'ブラウザショートカット送信を実行しました');
+          return;
+        }
+        // DOMショートカットが空振りした場合、送信可能なRunボタンが利用できればクリックで救済する
+        const resolvedBtn = typeof resolveAutoRunButtonTarget === 'function' ? resolveAutoRunButtonTarget() : null;
+        let btnToClick = (resolvedBtn && resolvedBtn.runBtn) || (typeof findPromptRunButton === 'function' ? findPromptRunButton() : null);
+        if (btnToClick && !isGemini && btnToClick.matches && !btnToClick.matches('button, [role="button"]')) {
+          const innerBtn = typeof findSubmitButtonInRunHost === 'function'
+            ? findSubmitButtonInRunHost(btnToClick, null)
+            : (btnToClick.querySelector ? btnToClick.querySelector('button[type="submit"], button, [role="button"]') : null);
+          if (innerBtn) btnToClick = innerBtn;
+        }
+        const hostForClick = (resolvedBtn && resolvedBtn.runHost) || (
+          btnToClick && btnToClick.closest ? (btnToClick.closest('ms-run-button, .composer-send-button') || btnToClick) : btnToClick
+        );
+        const btnSendable = Boolean(
+          btnToClick &&
+          hostForClick &&
+          (
+            (typeof isAutoRunButtonSendable === 'function' && isAutoRunButtonSendable(btnToClick, hostForClick, isGemini)) ||
+            (typeof isSendableRunButton === 'function' && isSendableRunButton(btnToClick, hostForClick))
+          )
+        );
+        if (btnSendable && typeof btnToClick.click === 'function') {
+          try { btnToClick.click(); } catch (_e) {}
+          window.setTimeout(() => {
+            if (!isMonitoringActive()) {
+              if (onDone) onDone(false, 'タブが未紐づけのため送信を中止しました');
+              return;
+            }
+            if (hasTriggerSubmitStarted()) {
+              if (onDone) onDone(true, 'ブラウザRunボタンクリック送信を実行しました');
+              return;
+            }
+            if (onDone) onDone(false, errMsg);
+          }, 350);
           return;
         }
         if (onDone) onDone(false, errMsg);
       }, 350);
     };
+    if (document.hasFocus() && document.visibilityState === 'visible' && !(typeof isInferring === 'function' && isInferring())) {
+      const preFocusEl = (
+        (typeof findAutoRunPromptInputElement === 'function' && findAutoRunPromptInputElement()) ||
+        (typeof findPromptInputElement === 'function' && findPromptInputElement())
+      );
+      const editableFocusEl = typeof resolvePromptEditableTarget === 'function'
+        ? resolvePromptEditableTarget(preFocusEl)
+        : preFocusEl;
+      if (editableFocusEl && editableFocusEl.isConnected && typeof editableFocusEl.focus === 'function') {
+        try { editableFocusEl.focus({ preventScroll: true }); } catch (_e) {}
+      }
+    }
     try {
       chrome.runtime.sendMessage({ type: 'AISKEL_TRIGGER_RUN', payload }, (res) => {
         if (!isMonitoringActive()) {

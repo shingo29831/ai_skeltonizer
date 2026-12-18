@@ -47,8 +47,8 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
     let snap = typeof getPromptInputSnapshot === 'function'
       ? getPromptInputSnapshot(primaryAnchor)
       : null;
-    // runBtn起点でコンテナを特定できない新UI配置では.ql-editor起点で補完する
-    if (runBtn && inputEl && inputEl !== runBtn && typeof getPromptInputSnapshot === 'function' && (!snap || !snap.hasContainer)) {
+    // runBtn起点でコンテナまたは内容を特定できない新UI配置では入力要素起点で補完する
+    if (runBtn && inputEl && inputEl !== runBtn && typeof getPromptInputSnapshot === 'function' && (!snap || !snap.hasContainer || !snap.hasContent)) {
       const inputSnap = getPromptInputSnapshot(inputEl);
       if (inputSnap && (inputSnap.hasContainer || inputSnap.hasContent)) {
         snap = inputSnap;
@@ -125,15 +125,21 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
       }
       return effectiveSnap;
     }
-    if (inputEl && !effectiveSnap.hasContainer) {
-      const cleanInputText = stripAutoRunInvisibleChars(typeof inputEl.value === 'string' ? inputEl.value : (inputEl.textContent || ''));
-      const hasInputText = cleanInputText.length > 0;
-      return Object.assign({}, effectiveSnap, {
-        hasContainer: true,
-        hasContent: hasInputText || chipCount > 0,
-        hasText: hasInputText,
-        text: hasInputText ? cleanInputText : '',
-      });
+    if (inputEl) {
+      const rawInputText = typeof getEditableInputText === 'function'
+        ? getEditableInputText(inputEl)
+        : (typeof inputEl.value === 'string' ? inputEl.value : (inputEl.textContent || ''));
+      const cleanInputText = stripAutoRunInvisibleChars(rawInputText);
+      const hasInputText = cleanInputText.length > 0 && !isAutoRunQuillPlaceholderOnly(inputEl, cleanInputText);
+      // getPromptInputSnapshotが最新textarea内の入力値を拾えない場合も直接補完する
+      if (!effectiveSnap.hasContainer || (hasInputText && (!effectiveSnap.hasContent || !cleanSnapText))) {
+        return Object.assign({}, effectiveSnap, {
+          hasContainer: true,
+          hasContent: hasInputText || chipCount > 0,
+          hasText: hasInputText,
+          text: hasInputText ? cleanInputText : (cleanSnapText || ''),
+        });
+      }
     }
     return effectiveSnap;
   }
@@ -180,17 +186,24 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
   function nudgeAiStudioComposerForRunButton(ctxSnapshot) {
     if (!ctxSnapshot) return false;
     const nudgeCount = ctxSnapshot.aiStudioRunButtonNudgeCount || 0;
-    if (nudgeCount >= 2) return false;
+    if (nudgeCount >= 3) return false;
     const inputEl = typeof findAutoRunPromptInputElement === 'function'
       ? findAutoRunPromptInputElement()
       : null;
     if (!inputEl || isAutoRunQuillEditorElement(inputEl)) return false;
+    const cleanText = stripAutoRunInvisibleChars(typeof inputEl.value === 'string' ? inputEl.value : (inputEl.textContent || ''));
+    if (!cleanText) return false;
     ctxSnapshot.aiStudioDisabledRunButtonPolls = (ctxSnapshot.aiStudioDisabledRunButtonPolls || 0) + 1;
-    const requiredPolls = nudgeCount === 0 ? 2 : 3;
+    const requiredPolls = nudgeCount === 0 ? 1 : 2;
     if (ctxSnapshot.aiStudioDisabledRunButtonPolls < requiredPolls) return false;
     ctxSnapshot.aiStudioDisabledRunButtonPolls = 0;
     ctxSnapshot.aiStudioRunButtonNudgeCount = nudgeCount + 1;
-    // Angular変更検知漏れでRunボタンがdisabledのまま固まるケースをinput/change再送で解消する
+    // Angular変更検知漏れでRunボタンがdisabledのまま固まるケースをfocusとinput/change再送で解消する
+    try {
+      if (typeof inputEl.focus === 'function') {
+        inputEl.focus({ preventScroll: true });
+      }
+    } catch (_e) {}
     try {
       inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: false, composed: true, inputType: 'insertText', data: null }));
     } catch (_e) {
@@ -225,6 +238,7 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
       cleanText.indexOf('ファイルパス:') !== -1 ||
       cleanText.indexOf('<ai_architecture_bundle') !== -1 ||
       cleanText.indexOf('=== 前タスクからの引き継ぎ情報 ===') !== -1 ||
+      cleanText.indexOf('--- START OF FILE') !== -1 ||
       /^File:\s+\S+/m.test(cleanText)
     );
   }
@@ -245,8 +259,8 @@ __STANDALONE_PLACEHOLDER_MATCH_JS__
     const chipUpdated = snap.chipSignature !== ctxSnapshot.chipSignatureBefore && (chipCount > chipCountBefore || hasChipContent);
     if (pasteDetected && (textUpdated || chipUpdated)) return true;
     const stablePolls = typeof ctxSnapshot.stableContentPolls === 'number' ? ctxSnapshot.stableContentPolls : 0;
-    // 既存aiskel c出力がチャット欄に存在し複数回安定確認できた場合は未反映扱いにしない
-    if (hasTextContent && hasAiskelContextOutputInText(cleanSnapText) && stablePolls >= 2) {
+    // 既存aiskel c出力または貼り付け前からのテキスト変化が連続確認できた場合は未反映扱いにしない
+    if (hasTextContent && (hasAiskelContextOutputInText(cleanSnapText) || textUpdated) && stablePolls >= 2) {
       return true;
     }
     // 短文貼付・上書き貼付・同一テキスト再貼付も確実に自動送信へ繋ぐ

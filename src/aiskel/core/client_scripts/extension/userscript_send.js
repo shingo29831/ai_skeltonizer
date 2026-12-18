@@ -24,11 +24,15 @@
           }
         } catch (_e) {}
       }
-      const excludedSelector = 'ms-chat-turn, model-response, user-query, ms-system-instructions, [data-aiskel-ui="true"]';
+      const excludedSelector = 'ms-chat-turn, model-response, user-query, ms-system-instructions, ms-run-settings, ms-prompt-options, ms-model-selector, ms-header, ms-toolbar, [role="dialog"], [data-aiskel-ui="true"]';
       const selectors = [
         'rich-textarea .ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
         '.ql-editor[contenteditable]:not([contenteditable="false"]):not(.ql-clipboard)',
         '.ql-editor[role="textbox"]:not([contenteditable="false"]):not(.ql-clipboard)',
+        'ms-prompt-box textarea[formcontrolname="promptText"]:not([disabled]):not([readonly])',
+        'ms-prompt-input-wrapper textarea[formcontrolname="promptText"]:not([disabled]):not([readonly])',
+        'textarea[formcontrolname="promptText"]:not([disabled]):not([readonly])',
+        'ms-prompt-box textarea:not([disabled]):not([readonly])',
         'textarea[aria-label*="prompt" i]:not([disabled]):not([readonly])',
         'textarea[placeholder*="prompt" i]:not([disabled]):not([readonly])',
         'textarea:not([disabled]):not([readonly])',

@@ -56,11 +56,15 @@
       }
     } else {
       const needsAiStudioNudge = Boolean(
-        runBtn && runHost && isAutoRunButtonDisabled(runBtn, runHost) && !hasAutoRunStopSignal(runBtn, runHost)
+        !runBtn || !runHost || (isAutoRunButtonDisabled(runBtn, runHost) && !hasAutoRunStopSignal(runBtn, runHost))
       );
       if (!needsAiStudioNudge) {
         ctxSnapshot.aiStudioDisabledRunButtonPolls = 0;
-      } else if (reflected && !snap.isAttachmentLoading && !hasBlockingAuthOrInitReadiness(readiness)) {
+      } else if (
+        (reflected || (hasStableInput && ctxSnapshot.responsePasted)) &&
+        !snap.isAttachmentLoading &&
+        !hasBlockingAuthOrInitReadiness(readiness, { allowUnreadyComposer: true })
+      ) {
         nudgeAiStudioComposerForRunButton(ctxSnapshot);
       }
     }
@@ -270,12 +274,17 @@
       }
       const diag = lastAutoRunDiagReason || '貼り付け反映待ちがタイムアウトしました';
       const hasStopSignal = Boolean(runBtn && runHost && hasAutoRunStopSignal(runBtn, runHost));
-      const hasConfirmedInput = Boolean(reflected || (hasStableInput && ctxSnapshot.responsePasted));
+      const cleanBeforeText = stripAutoRunInvisibleChars(ctxSnapshot.inputTextBefore);
+      const hasUpdatedTextInput = Boolean(hasStableInput && cleanSnapText && cleanSnapText !== cleanBeforeText);
+      const hasConfirmedInput = Boolean(
+        reflected ||
+        (hasStableInput && (ctxSnapshot.responsePasted || hasUpdatedTextInput || (typeof hasAiskelContextOutputInText === 'function' && hasAiskelContextOutputInText(cleanSnapText))))
+      );
       const allowFallback = Boolean(
         hasConfirmedInput &&
         !snap.isAttachmentLoading &&
         !hasStopSignal &&
-        !hasBlockingAuthOrInitReadiness(readiness)
+        !hasBlockingAuthOrInitReadiness(readiness, { allowUnreadyComposer: hasStableInput })
       );
       clearAutoRunTimer();
       // 認証・初期化未完了、停止表示中および添付処理未完了のタイムアウト時は強行送信を抑止
@@ -316,6 +325,8 @@
       dispatchCtx.aiStudioRunButtonNudgeCount = 0;
       dispatchCtx.stableContentPolls = 0;
       dispatchCtx.buttonClickRetryCount = 0;
+      dispatchCtx.domShortcutFallbackAttempted = false;
+      dispatchCtx.postShortcutClickAttempted = false;
       dispatchCtx.autoRunCounted = false;
       dispatchCtx.hardDeadline = Date.now() + effectiveTimeout + stableHoldMs + 1000;
     }
