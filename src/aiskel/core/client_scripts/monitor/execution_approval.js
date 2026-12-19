@@ -86,6 +86,9 @@
     const command = String(pending.command || data.command || opts.command || '').trim();
     const explanation = String(pending.explanation || data.explanation || opts.explanation || '').trim();
     const reason = String(pending.tier_reason || data.tier_reason || pending.reason || data.reason || '').trim();
+    const allowAllCommands = typeof data.allow_all_commands === 'boolean'
+      ? data.allow_all_commands
+      : (typeof pending.allow_all_commands === 'boolean' ? pending.allow_all_commands : null);
     const actions = Array.isArray(data.approval_actions) && data.approval_actions.length
       ? data.approval_actions.map((a) => String(a))
       : ['approve_once', 'approve_session', 'skip'];
@@ -95,7 +98,7 @@
       : ((data.intent_summary && typeof data.intent_summary === 'object')
         ? data.intent_summary
         : ((opts.intent_summary && typeof opts.intent_summary === 'object') ? opts.intent_summary : null));
-    return { approvalId, command, explanation, reason, actions, tabId, intentSummary };
+    return { approvalId, command, explanation, reason, allowAllCommands, actions, tabId, intentSummary };
   }
 
   function dismissCommandApprovalPrompt(approvalId) {
@@ -221,14 +224,18 @@
       title.textContent = 'コマンド実行の確認';
       title.style.cssText = 'font-size:14px;color:#ffffff;';
       const badge = document.createElement('span');
-      badge.textContent = '確認が必要 (Tier 2)';
+      const isArbitraryModeOff = approvalInfo.allowAllCommands === false;
+      badge.textContent = isArbitraryModeOff ? '任意実行OFF・要許可' : '確認が必要 (Tier 2)';
       badge.style.cssText = 'font-size:11px;padding:2px 8px;border-radius:999px;background:#4e3a16;color:#ffd27d;font-weight:600;';
       header.appendChild(title);
       header.appendChild(badge);
       overlay.appendChild(header);
 
       const desc = document.createElement('div');
-      desc.textContent = approvalInfo.explanation || approvalInfo.reason || 'このコマンドを実行して開発を継続しますか？';
+      const modeNotice = isArbitraryModeOff
+        ? '任意コマンド全実行モードがOFFのため、実行前に許可が必要です。'
+        : '';
+      desc.textContent = approvalInfo.explanation || approvalInfo.reason || modeNotice || 'このコマンドを実行して開発を継続しますか？';
       desc.style.cssText = 'margin-bottom:10px;color:#e3e5e8;';
       overlay.appendChild(desc);
 
@@ -260,9 +267,9 @@
       actionsRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;';
 
       const buttonSpecs = [
-        { action: 'approve_once', label: '実行する', bg: '#248046', color: '#ffffff' },
+        { action: 'approve_once', label: '許可して実行', bg: '#248046', color: '#ffffff' },
         { action: 'approve_session', label: 'このセッション中は以降許可', bg: '#4752c4', color: '#ffffff' },
-        { action: 'skip', label: 'スキップ', bg: '#3f4147', color: '#f2f3f5' },
+        { action: 'skip', label: '拒否・キャンセル', bg: '#3f4147', color: '#f2f3f5' },
       ];
       const buttons = [];
       let submitted = false;
@@ -275,7 +282,7 @@
           btn.style.opacity = '0.6';
           btn.style.cursor = 'wait';
         });
-        statusEl.textContent = action === 'skip' ? 'スキップを送信中...' : 'コマンドを実行中...';
+        statusEl.textContent = action === 'skip' ? '拒否・キャンセルを送信中...' : 'コマンドを実行中...';
         statusEl.style.display = 'block';
         submitCommandApprovalDecision(approvalInfo.approvalId, action, approvalInfo).then((res) => {
           pendingCommandApprovals.delete(approvalInfo.approvalId);
