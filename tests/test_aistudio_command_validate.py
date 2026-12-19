@@ -50,3 +50,19 @@ def test_find_rejects_unquoted_shell_meta(tmp_path: Path, bad_cmd: str) -> None:
     (tmp_path / "src").mkdir()
     with pytest.raises(CommandValidationError, match="危険なシェル記号"):
         build_safe_command_argv([bad_cmd], tmp_path)
+
+def test_allow_all_commands_mode_flag_contract() -> None:
+    from aiskel.core import aistudio_command_tier as tier_mod
+    from aiskel.core import aistudio_command_validate as validate_mod
+
+    assert callable(getattr(validate_mod, "build_safe_command_argv", None))
+    # echo はデフォルトで Tier 1 のため、通常時は要承認(Tier 2)となるコマンドで ON/OFF 差を検証する
+    sample_cmd = "pip install requests"
+    off_decision = tier_mod.classify_command_tier(sample_cmd, allow_all_commands=False)
+    on_decision = tier_mod.classify_command_tier(sample_cmd, allow_all_commands=True)
+    assert off_decision.command == sample_cmd
+    assert on_decision.command == sample_cmd
+    assert off_decision.tier is tier_mod.CommandRiskTier.TIER_2
+    assert off_decision.requires_approval is True
+    assert on_decision.tier is tier_mod.CommandRiskTier.TIER_1
+    assert on_decision.is_auto_allowed is True
