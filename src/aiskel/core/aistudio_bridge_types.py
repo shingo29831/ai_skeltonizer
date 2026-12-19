@@ -10,9 +10,11 @@ from typing import Any, Dict, List, Optional, TextIO, Tuple
 from .aistudio_bridge_payloads import (
     ALLOWED_CHAT_HOSTS,
     ALLOWED_EXTENSION_SCHEMES,
+    ALLOW_ALL_COMMANDS_PAYLOAD_KEYS,
     ALLOW_REORGANIZE_PAYLOAD_KEYS,
     APP_MODE_PAYLOAD_KEYS,
     AUTO_VERSION_ENABLED_PAYLOAD_KEYS,
+    DEFAULT_ALLOW_ALL_COMMANDS,
     DEFAULT_ALLOW_REORGANIZE,
     DEFAULT_NEW_CHAT_URL,
     MAX_SELECTED_TARGET_ITEMS,
@@ -25,6 +27,7 @@ from .aistudio_bridge_payloads import (
     build_auto_version_summary_fields,
     build_mode_switch_response,
     copy_intent_summary_dict,
+    extract_allow_all_commands_option,
     extract_allow_reorganize_option,
     extract_app_mode_option,
     extract_auto_version_update_payload,
@@ -41,6 +44,7 @@ from .aistudio_bridge_payloads import (
     parse_optional_bool_query_param,
     parse_optional_organize_options_query_params,
     record_bridge_intent,
+    resolve_bridge_allow_all_commands,
     resolve_bridge_allow_reorganize,
     resolve_bridge_auto_version_status,
     resolve_bridge_latest_intent,
@@ -63,8 +67,6 @@ MAX_RUNNING_COMMAND_CHARS = 240
 MAX_RECOVERY_COMMAND_CHARS = 4096
 MAX_RECOVERY_SNIPPET_CHARS = 16000
 MAX_PATCH_HANDOFF_MAX_TABS = 999
-DEFAULT_ALLOW_ALL_COMMANDS: bool = False
-ALLOW_ALL_COMMANDS_PAYLOAD_KEYS: Tuple[str, ...] = ("allow_all_commands",)
 SELECTED_DIRS_PAYLOAD_KEYS: Tuple[str, ...] = ("selected_dirs", "target_dirs")
 EMPTY_SPLIT_SELECTION_MESSAGE = "実行対象ファイルが1件も選択されていません"
 EMPTY_ORGANIZE_SELECTION_MESSAGE = "実行対象の整理候補が1件も選択されていません"
